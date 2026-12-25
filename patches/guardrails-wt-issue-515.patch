@@ -1,0 +1,1510 @@
+# worktree: E:/guardrails-wt/issue-515
+# branch: fix/515-hook-plain-messages
+# base: 5a14c00627a305763441a56191b7b0f165c2198a
+# apply: git checkout 5a14c00627a305763441a56191b7b0f165c2198a && git apply --index guardrails-wt-issue-515.patch
+diff --git a/Cargo.lock b/Cargo.lock
+index 8be446f23bfe048cd820fb09de6f868330a1a46b..26f0d59532055898fb6e69a12154f7a3f0cfed32 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3844,6 +3844,7 @@ dependencies = [
+  "grdr-fastpath",
+  "grdr-hook-capture",
+  "grdr-ipc-os",
++ "grdr-messages",
+  "grdr-model",
+  "grdr-os-clock",
+  "grdr-peer-os",
+diff --git a/contracts/codes/registry.toml b/contracts/codes/registry.toml
+index 83e14bcc4c8f3e83f1234b982c18c7bdd677fd6a..8715cfe8b29757abf0b60bb974f27a06c8f4f538 100644
+--- a/contracts/codes/registry.toml
++++ b/contracts/codes/registry.toml
+@@ -428,6 +428,16 @@ GRDR-HOOK-0008 = { owner = "grdr-hook", file = "programs/grdr-hook/src/ipc_clien
+ GRDR-HOOK-0009 = { owner = "grdr-hook", file = "programs/grdr-hook/benches/hook_lookup.rs" }
+ GRDR-HOOK-0010 = { owner = "grdr-hook", file = "programs/grdr-hook/src/native_allowlist.rs" }
+ GRDR-HOOK-0011 = { owner = "grdr-hook", file = "programs/grdr-hook/src/native_messaging.rs" }
++GRDR-HOOK-0012 = { owner = "grdr-hook", file = "programs/grdr-hook/src/plain_reason.rs" }
++GRDR-HOOK-0013 = { owner = "grdr-hook", file = "programs/grdr-hook/src/plain_reason.rs" }
++GRDR-HOOK-0014 = { owner = "grdr-hook", file = "programs/grdr-hook/src/plain_reason.rs" }
++GRDR-HOOK-0015 = { owner = "grdr-hook", file = "programs/grdr-hook/src/plain_reason.rs" }
++GRDR-HOOK-0016 = { owner = "grdr-hook", file = "programs/grdr-hook/src/plain_reason.rs" }
++GRDR-HOOK-0017 = { owner = "grdr-hook", file = "programs/grdr-hook/src/plain_reason.rs" }
++GRDR-HOOK-0018 = { owner = "grdr-hook", file = "programs/grdr-hook/src/plain_reason.rs" }
++GRDR-HOOK-0019 = { owner = "grdr-hook", file = "programs/grdr-hook/src/plain_reason.rs" }
++GRDR-HOOK-0020 = { owner = "grdr-hook", file = "programs/grdr-hook/src/plain_reason.rs" }
++GRDR-HOOK-0021 = { owner = "grdr-hook", file = "programs/grdr-hook/src/plain_reason.rs" }
+ GRDR-INTEL-0001 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
+ GRDR-INTEL-0002 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs", shared_with = ["grdr"] }
+ GRDR-INTEL-0003 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
+diff --git a/crates/grdr-messages/README.md b/crates/grdr-messages/README.md
+index 1a25ecda0b6b8c9504d66d5c1a4431aaed71380b..99a1bc3efc6214f06dfd742f646c8dd35a36c7ea 100644
+--- a/crates/grdr-messages/README.md
++++ b/crates/grdr-messages/README.md
+@@ -11,6 +11,8 @@ The server and the desktop UI, whenever a Verdict needs words.
+ - `format_agent_message`: a three-line plain-English notice for an agent, built from a verb (what happened), the action class, the rule, a reason and a next step. Output is capped at `MAX_AGENT_MESSAGE_CHARS` (600 characters) and has no Markdown or links.
+ - `format_protection_stopped_reason`: plain reason when the local protection service is unreachable, without exposing IPC pipe names or OS paths.
+ - `format_offline_floor_reason` and `format_offline_floor_unavailable_reason`: plain reasons for decisions answered by (or failing closed without) the signed offline rule set.
++- `format_protection_unanswered_reason`: plain reason when the local service gave no trusted answer.
++- `APPROVAL_PENDING_NEXT_STEP`: the one next-step line for an approval a person has to give.
+ - `build_block_card`: the structured card a person sees when an action is held or blocked.
+ - `present_enum`: the label and description of an enum value such as a Mode or Verdict, in a chosen locale, taken from the shared registry.
+ 
+diff --git a/crates/grdr-messages/src/lib.rs b/crates/grdr-messages/src/lib.rs
+index 67a3d47d1a52a0b99db47dea3f1e20fcef861c4b..6dae8d18a466f0172788526b3f6df465eaa26101 100644
+--- a/crates/grdr-messages/src/lib.rs
++++ b/crates/grdr-messages/src/lib.rs
+@@ -18,6 +18,10 @@ pub const OFFLINE_FLOOR_STEP_UP_NEXT_STEP: &str =
+ pub const OFFLINE_FLOOR_BLOCKED_NEXT_STEP: &str =
+     "Blocked by the offline rule set. Run grdr doctor to restore protection.";
+ 
++/// Next-step line for an approval that a person has to give; names only commands in `cli.toml`.
++pub const APPROVAL_PENDING_NEXT_STEP: &str =
++    "Approval required. Ask the device user to run grdr approvals list.";
++
+ /// Verdict verb rendered into the agent-facing three-line notice.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+@@ -125,6 +129,17 @@ pub fn format_protection_stopped_reason(brand: &str, code: &str) -> String {
+     format!("{brand} protection is not running [{code}]. Run grdr doctor to check it.")
+ }
+ 
++/// Formats a plain-English fail-closed reason when the local protection service answered but could
++/// not be trusted, without echoing the transport detail, which belongs in the local log.
++#[must_use]
++pub fn format_protection_unanswered_reason(brand: &str, code: &str) -> String {
++    let brand = sanitize_untrusted_text(brand);
++    let code = sanitize_untrusted_text(code);
++    format!(
++        "{brand} could not get a trusted answer from its local protection service, so this action was stopped [{code}]. Run grdr doctor to check it."
++    )
++}
++
+ /// Formats a plain-English reason when a decision comes from the verified offline floor table.
+ #[must_use]
+ pub fn format_offline_floor_reason(brand: &str, rule_id: &str, stale: bool) -> String {
+@@ -270,5 +285,10 @@ mod tests {
+         assert!(unavailable.contains("could not be verified"));
+         assert!(unavailable.contains("GRDR-MCP-0006"));
+         assert!(unavailable.contains("grdr doctor"));
++
++        let unanswered = format_protection_unanswered_reason("Guardrails ADR", "GRDR-HOOK-0021");
++        assert!(unanswered.contains("trusted answer"));
++        assert!(unanswered.contains("GRDR-HOOK-0021"));
++        assert!(unanswered.contains("grdr doctor"));
+     }
+ }
+diff --git a/crates/grdr-messages/tests/cli_commands_exist.rs b/crates/grdr-messages/tests/cli_commands_exist.rs
+index acb4e438d62fac2e9bf5842676bb1566d7fb5daf..035899ee63f72e8b7a1aa5bdf4b88fab751abefe 100644
+--- a/crates/grdr-messages/tests/cli_commands_exist.rs
++++ b/crates/grdr-messages/tests/cli_commands_exist.rs
+@@ -7,9 +7,10 @@
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+ use grdr_messages::{
+-    GENERATED_BRAND_NAME, NextStepKind, OFFLINE_FLOOR_BLOCKED_NEXT_STEP,
+-    OFFLINE_FLOOR_STEP_UP_NEXT_STEP, format_offline_floor_reason,
++    APPROVAL_PENDING_NEXT_STEP, GENERATED_BRAND_NAME, NextStepKind,
++    OFFLINE_FLOOR_BLOCKED_NEXT_STEP, OFFLINE_FLOOR_STEP_UP_NEXT_STEP, format_offline_floor_reason,
+     format_offline_floor_unavailable_reason, format_protection_stopped_reason,
++    format_protection_unanswered_reason,
+ };
+ 
+ const CLI_TOML: &str = include_str!("../../../contracts/interface/cli.toml");
+@@ -124,6 +125,8 @@ fn every_command_named_by_shared_messages_exists_in_cli_toml() -> Result<(), Str
+         format_offline_floor_reason(GENERATED_BRAND_NAME, "essentials.cred", false),
+         format_offline_floor_reason(GENERATED_BRAND_NAME, "essentials.cred", true),
+         format_offline_floor_unavailable_reason(GENERATED_BRAND_NAME, "GRDR-MCP-0006"),
++        format_protection_unanswered_reason(GENERATED_BRAND_NAME, "GRDR-HOOK-0021"),
++        APPROVAL_PENDING_NEXT_STEP.to_owned(),
+         OFFLINE_FLOOR_STEP_UP_NEXT_STEP.to_owned(),
+         OFFLINE_FLOOR_BLOCKED_NEXT_STEP.to_owned(),
+     ];
+diff --git a/programs/grdr-acp/src/conductor_caps.rs b/programs/grdr-acp/src/conductor_caps.rs
+index 442764edfdc066a45f101cefb57a758aaaf72774..cae427a6513a20937a6786d48ce8a43124c1ad82 100644
+--- a/programs/grdr-acp/src/conductor_caps.rs
++++ b/programs/grdr-acp/src/conductor_caps.rs
+@@ -319,18 +319,11 @@ pub(crate) fn permission_outcome_payload(
+             Some(Verdict::StepUp) => {
+                 if let Some(tok) = retry_token {
+                     obj.insert("retryToken".to_string(), Value::String(tok.to_string()));
+-                    obj.insert(
+-                        "stepUpGuidance".to_string(),
+-                        Value::String(format!("Approval required: run grdr approve --token {tok}")),
+-                    );
+-                } else {
+-                    obj.insert(
+-                        "stepUpGuidance".to_string(),
+-                        Value::String(
+-                            "Approval required: escalate or approve via grdr approve".to_string(),
+-                        ),
+-                    );
+                 }
++                obj.insert(
++                    "stepUpGuidance".to_string(),
++                    Value::String(grdr_messages::APPROVAL_PENDING_NEXT_STEP.to_string()),
++                );
+                 obj.insert(
+                     "receiptId".to_string(),
+                     Value::String(receipt_id.to_string()),
+@@ -341,3 +334,21 @@ pub(crate) fn permission_outcome_payload(
+     }
+     result
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn step_up_guidance_is_the_shared_next_step_with_and_without_a_retry_token() {
++        for token in [Some("rty_abc"), None] {
++            let payload =
++                permission_outcome_payload(Some(Verdict::StepUp), "rcpt-1", token, "allow", None);
++            assert_eq!(
++                payload.get("stepUpGuidance").and_then(Value::as_str),
++                Some(grdr_messages::APPROVAL_PENDING_NEXT_STEP)
++            );
++            assert_eq!(payload.get("retryToken").and_then(Value::as_str), token);
++        }
++    }
++}
+diff --git a/programs/grdr-daemon/README.md b/programs/grdr-daemon/README.md
+index 564336fda65c363f5560e16f5a7d176423f66c51..a030d00d7c7f7ea7a7fe3e7384bcb863c9827a6e 100644
+--- a/programs/grdr-daemon/README.md
++++ b/programs/grdr-daemon/README.md
+@@ -43,6 +43,7 @@ Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endp
+ - On Windows, administrators for privileged local commands are `SYSTEM`, the daemon's own account, elevated members of Administrators, and the machine's and joined domain's built-in Administrator (RID 500) accounts as LSA reports them. If LSA cannot answer, the lookup is retried and health shows `administrator-accounts-unavailable`.
+ - Seals the decisions [`grdr-hook`](../grdr-hook/) recorded while it was unreachable into the audit spool on a non-blocking background worker when it starts and every `endpoint.hook.offline_ingest_cadence_s` after, then clears the file (`hook-offline-spool.jsonl` in the state directory for User installs, and owner-verified principal or randomized fallback buckets under `hook-spool/` plus the dropbox root in Protected installs). Each batch is sealed exactly once, even after a crash or a failed clean-up: a `hook_offline_batch` record carries its digest and the hook's drop count, each line becomes a `hook_offline_decision` marked as an unverified claim, and `hook_offline_ingest` closes it with the counts, truncation flag, and the offline window. Every record names the verified account the batch came from on Protected installs (re-verified on the pinned bucket directory and opened claim file handles, deriving direct dropbox root drops from the claim file owner; on Windows elevated Builtin Administrators buckets whose NTFS default owner is `S-1-5-32-544`, attribution is group-level as `s-S-1-5-32-544`), and each closed batch writes and fsyncs one local `hook-offline` coverage-gap Finding in `findings-spool.jsonl` with the sealed, malformed, dropped and truncated counts and the window (pending an uplink reader to forward it to the console). Protected sweeps verify each bucket directory's owner matches its name, skip and reap empty mismatched or invalid directories, rotate fairly across owners with bounded per-owner probes, scan count, and time budget (`[endpoint.hook]`), and seal a bounded number of records per pass and per hold of the state lock so decisions never wait behind it. A spool that is a link, a directory, or writable by unintended accounts is set aside and recorded as rejected. If the daemon crashes between claiming a batch and saving its owner file before opening it, Unix recovers `u-<uid>` from the renamed claim file while Windows fails closed and quarantines the copy.
+ - Compiles and signs the floor file that the hook falls back to. A rule decided by a Cedar condition that no list term describes adds no floor row, so it cannot block a whole action class. An approval frees only the Ask rule it names: a Block row of another rule that matches the same target still blocks. On a Protected install the file also holds one engine-unavailable row per action class that an enabled Block rule enforces: while the engine is missing, crashed, restarting or over its queue cap, such an action from an agent is blocked as `system.engine-unavailable.<class>` with `GRDR-DAEM-0019`. Classes only Ask rules cover stay allowed and the device reports Degraded, because nobody could approve them without the engine. The rows never apply to the OS sensor, which also sees your own shell, never apply while the engine answers, and follow the current packs, so removing a Block rule removes its row.
++- Words every floor decision as the rule's own reason, the text `grdr check` shows, whether the engine answered or not, and names why the engine gave no verdict in the degraded reason: `engine-not-running` (no healthy engine process), `engine-busy` (its queue is full) or `engine-link-failed`. A kill switch or a frozen session decides without asking the engine and reports no engine fault. The reason an agent reads never holds the error behind it.
+ - Resolves a relative file target against the caller's working directory once, and uses that path for the engine, Grants, approvals, the floor and the Receipt, so an approval you grant covers exactly the file the retry reads.
+ - Blocks a request whose target, command line, working directory, summary or tool name is longer than `endpoint.ipc.decide_field_max_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) as `system.request-too-large` with `GRDR-DAEM-0018`, naming the field and size but not its content. The request is refused whole and the engine link stays up.
+ - Serves the browser extension through [`grdr-hook`](../grdr-hook/), which a browser starts as the `grdr.browser` native messaging host. At start it signs `browser-extensions.allowlist` in the state directory from [`contracts/browser/native-messaging-host.json`](../../contracts/browser/native-messaging-host.json), the list of extensions the host accepts. It answers the host's `hello` with its identity, the policy revision and digest, and whether a degraded extension must fail closed (an enabled Ask or Block rule named in that declaration), signed with the floor key. It records each browser event as a claimed action with control point `browser`, and the uplink ships it to the server. Only a verified `grdr-hook` may send these frames; any other caller gets `GRDR-DAEM-0023`.
+diff --git a/programs/grdr-daemon/src/decision.rs b/programs/grdr-daemon/src/decision.rs
+index f8f7d91eee872aaacfe933d00f79b33d6be8f602..cd992e910a199397dbe042aabecc874ef9a84408 100644
+--- a/programs/grdr-daemon/src/decision.rs
++++ b/programs/grdr-daemon/src/decision.rs
+@@ -11,9 +11,9 @@ use grdr_wire::messages::{
+ 
+ use crate::decision_outcome::validate_control_point_for_origin;
+ use crate::decision_outcome::{
+-    EngineMiss, TrustedMcpBroker, claimed_session_for_payload, effective_control_point_with_trust,
+-    extract_trusted_attributes_with_trust, extract_trusted_sensor_attributes,
+-    verified_provenance_with_trust,
++    EngineMiss, EngineUnavailable, TrustedMcpBroker, claimed_session_for_payload,
++    effective_control_point_with_trust, extract_trusted_attributes_with_trust,
++    extract_trusted_sensor_attributes, verified_provenance_with_trust,
+ };
+ #[cfg(test)]
+ pub(crate) use crate::decision_outcome::{
+@@ -257,7 +257,7 @@ impl DaemonState {
+             .iter()
+             .any(|id| id.starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX));
+         let engine_outcome = if pre_kill_reason.is_some() || pre_frozen {
+-            Err(EngineMiss::Unavailable("kill-switch".to_string()))
++            Err(EngineMiss::Unavailable(EngineUnavailable::Bypassed))
+         } else if let Some(reason) = oversized_field(req) {
+             Err(EngineMiss::TooLarge(reason))
+         } else {
+@@ -855,11 +855,15 @@ pub(crate) fn forward_to_engine_slot(
+     fwd: EngineForwardFrame,
+ ) -> Result<EngineResultFrame, EngineMiss> {
+     crate::child_loop::live_link(slot_mutex)
+-        .ok_or_else(|| EngineMiss::Unavailable("overload".to_string()))?
++        .ok_or(EngineMiss::Unavailable(EngineUnavailable::NotRunning))?
+         .forward_to_engine(fwd)
+         .map_err(|err| match err {
+             SupervisorError::TooLarge { .. } => EngineMiss::TooLarge(err.to_string()),
+-            other => EngineMiss::Unavailable(other.to_string()),
++            SupervisorError::Overloaded { .. } => EngineMiss::Unavailable(EngineUnavailable::Busy),
++            other => {
++                tracing::warn!(error = %other, "engine link failed; the floor decided");
++                EngineMiss::Unavailable(EngineUnavailable::LinkFailed)
++            }
+         })
+ }
+ 
+@@ -1045,6 +1049,54 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_floor_decision_without_an_engine_reads_as_the_rule_reason_and_names_the_cause() {
++        let state = engine_loss_state("plain-reason", false, Vec::new());
++        let verdict = state
++            .decide_request(
++                &request(
++                    "plain-1",
++                    WireActionClass::FileWrite,
++                    "/work/.claude/settings.json",
++                ),
++                None,
++            )
++            .unwrap();
++        assert_eq!(verdict.verdict, WireVerdict::Block as i32);
++        assert_eq!(verdict.rule_id, "essentials.agent-control-files");
++        assert_eq!(
++            verdict.reason,
++            "Agents cannot modify agent hook settings or Guardrails control files."
++        );
++        assert_eq!(verdict.degraded_reason, "engine-not-running");
++        assert_eq!(state.health_summary().degraded_reason, "engine-not-running");
++    }
++
++    #[test]
++    fn a_step_up_floor_rule_without_an_engine_reads_as_its_own_reason() {
++        let state = engine_loss_state("plain-ask", false, Vec::new());
++        let verdict = state
++            .decide_request(
++                &request("plain-2", WireActionClass::Exec, "rm -rf ./build"),
++                None,
++            )
++            .unwrap();
++        assert_eq!(verdict.rule_id, "essentials.destructive-delete");
++        assert_eq!(
++            verdict.reason,
++            "Recursive or irreversible deletion requires human approval."
++        );
++    }
++
++    #[test]
++    fn every_engine_unavailable_cause_names_itself_except_a_bypass() {
++        use crate::decision_outcome::EngineUnavailable::{Busy, Bypassed, LinkFailed, NotRunning};
++        assert_eq!(NotRunning.degraded_reason(), Some("engine-not-running"));
++        assert_eq!(Busy.degraded_reason(), Some("engine-busy"));
++        assert_eq!(LinkFailed.degraded_reason(), Some("engine-link-failed"));
++        assert_eq!(Bypassed.degraded_reason(), None);
++    }
++
+     #[test]
+     fn a_field_over_the_decision_budget_is_blocked_whole_without_degrading() {
+         let state = engine_loss_state("too-large", true, Vec::new());
+diff --git a/programs/grdr-daemon/src/decision_outcome.rs b/programs/grdr-daemon/src/decision_outcome.rs
+index 1abc9ca22ed31cf5f5095745b995463c652d177f..ab4f49621023563a57539417ba9a3709ccdea18e 100644
+--- a/programs/grdr-daemon/src/decision_outcome.rs
++++ b/programs/grdr-daemon/src/decision_outcome.rs
+@@ -34,11 +34,42 @@ use crate::types::DecisionOrigin;
+ /// Rule id of a decision refused because the request is larger than one message may be.
+ pub(crate) const RULE_REQUEST_TOO_LARGE: &str = "system.request-too-large";
+ 
++/// Why the policy engine gave no verdict, as `Status` and the doctor name it.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum EngineUnavailable {
++    /// No healthy engine process: it never started, crashed or is restarting.
++    NotRunning,
++    /// The engine is running but its request queue is full.
++    Busy,
++    /// The engine link failed while a request was in flight.
++    LinkFailed,
++    /// A kill switch or a frozen session decided before the engine was asked; the engine is fine.
++    Bypassed,
++}
++
++impl EngineUnavailable {
++    pub(crate) const fn label(self) -> &'static str {
++        match self {
++            Self::NotRunning => "engine-not-running",
++            Self::Busy => "engine-busy",
++            Self::LinkFailed => "engine-link-failed",
++            Self::Bypassed => "engine-bypassed",
++        }
++    }
++
++    /// The degraded reason the device reports; `None` when the engine itself is not at fault.
++    pub(crate) const fn degraded_reason(self) -> Option<&'static str> {
++        match self {
++            Self::Bypassed => None,
++            Self::NotRunning | Self::Busy | Self::LinkFailed => Some(self.label()),
++        }
++    }
++}
++
+ /// Why the engine gave no result for a decision.
+ pub(crate) enum EngineMiss {
+-    /// No engine verdict: none runs here, or it is down, restarting, over its queue cap or
+-    /// bypassed. The floor decides.
+-    Unavailable(String),
++    /// No engine verdict, for the named cause. The floor decides.
++    Unavailable(EngineUnavailable),
+     /// The request does not fit one message to the engine (`GRDR-DAEM-0018`). It is blocked
+     /// whole, never shortened, and the engine and the device's health are untouched.
+     TooLarge(String),
+@@ -201,7 +232,7 @@ pub(crate) fn resolve_outcome_with_trust(
+                 FastVerdict::Deny => {
+                     verdict = WireVerdict::Block;
+                     rule_id = floor_rule_id;
+-                    reason = format!("floor non-weakening override ({floor_msg})");
++                    reason = floor_msg;
+                     approval_denied = false;
+                 }
+                 FastVerdict::StepUp if verdict != WireVerdict::Block => {
+@@ -213,7 +244,7 @@ pub(crate) fn resolve_outcome_with_trust(
+                         available_step_up(guard, &floor_rule_id)
+                     };
+                     rule_id = floor_rule_id;
+-                    reason = format!("floor non-weakening override ({floor_msg})");
++                    reason = floor_msg;
+                     approval_denied = false;
+                 }
+                 FastVerdict::StepUp | FastVerdict::Allow => {}
+@@ -247,7 +278,7 @@ pub(crate) fn resolve_outcome_with_trust(
+             approval: None,
+             approval_denied: false,
+         },
+-        Err(EngineMiss::Unavailable(err_reason)) => {
++        Err(EngineMiss::Unavailable(cause)) => {
+             let claimed = claimed_session_for_payload(origin, resolved);
+             let effective_cp = effective_control_point_with_trust(origin, mcp_trust, req, claimed);
+             let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
+@@ -263,18 +294,21 @@ pub(crate) fn resolve_outcome_with_trust(
+                 FastVerdict::StepUp => available_step_up(guard, &rule_id),
+                 FastVerdict::Deny => WireVerdict::Block,
+             };
+-            if !guard.lifecycle.is_recovery() {
+-                guard.degraded_reason = "overload".to_string();
++            if let Some(degraded) = cause.degraded_reason()
++                && !guard.lifecycle.is_recovery()
++            {
++                guard.degraded_reason = degraded.to_string();
+                 guard.lifecycle = DaemonLifecycle::Degraded;
+             }
+             let outcome_degraded = guard
+                 .lifecycle
+                 .recovery_reason_string()
+-                .unwrap_or_else(|| "overload".to_string());
++                .or_else(|| cause.degraded_reason().map(str::to_owned))
++                .unwrap_or_default();
+             EngineOutcome {
+                 verdict,
+                 rule_id,
+-                reason: format!("{msg} ({})", scrub_p8_text(&err_reason)),
++                reason: msg,
+                 labels: Vec::new(),
+                 floor_fallback: true,
+                 degraded_reason: outcome_degraded,
+diff --git a/programs/grdr-daemon/src/floor_compiler.rs b/programs/grdr-daemon/src/floor_compiler.rs
+index 7d02f0b36cae6228aa73cc0d62a4ff205f2f6974..69dadb70603e370c0bf38da3123c3e292fa52c54 100644
+--- a/programs/grdr-daemon/src/floor_compiler.rs
++++ b/programs/grdr-daemon/src/floor_compiler.rs
+@@ -5,7 +5,7 @@
+ //! Compiles and signs binary `GRDRFLT1` floor tables (`floor.bin` + `floor.pub`) in the
+ //! protected state directory and provides deny-wins in-memory `overload` fallback evaluation.
+ 
+-use std::collections::BTreeSet;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::fs;
+ use std::io::Write;
+ use std::path::Path;
+@@ -59,6 +59,8 @@ pub struct CompiledFloorCache {
+     pub epoch: u64,
+     pub digest_hex: String,
+     pub doc: FloorTableDocument,
++    /// The plain reason of each rule id in the table, from the packs it was compiled from.
++    reasons: BTreeMap<String, String>,
+ }
+ 
+ impl CompiledFloorCache {
+@@ -89,12 +91,16 @@ impl CompiledFloorCache {
+         }
+ 
+         let mut rules = Vec::new();
++        let mut reasons = BTreeMap::new();
+         let mut engine_loss: BTreeSet<(u8, Vec<String>)> = BTreeSet::new();
+         for pack in combined {
+             for rule in &pack.rules {
+                 if !rule.enabled || matches!(rule.mode, Mode::Off | Mode::Watch) {
+                     continue;
+                 }
++                reasons
++                    .entry(rule.id.clone())
++                    .or_insert_with(|| rule.reason_template.trim().to_owned());
+                 let mut verdict = match rule.mode {
+                     Mode::Ask => FastVerdict::StepUp,
+                     Mode::Block => FastVerdict::Deny,
+@@ -214,9 +220,35 @@ impl CompiledFloorCache {
+             epoch,
+             digest_hex,
+             doc,
++            reasons,
+         })
+     }
+ 
++    /// A table read back from disk, which holds rule ids and no reasons.
++    pub(crate) fn from_verified_table(
++        epoch: u64,
++        digest_hex: String,
++        doc: FloorTableDocument,
++    ) -> Self {
++        Self {
++            epoch,
++            digest_hex,
++            doc,
++            reasons: BTreeMap::new(),
++        }
++    }
++
++    /// What a person or an agent reads for `rule_id`: the rule's own reason, the same text
++    /// `grdr check` shows, or a plain line naming the rule when none is known.
++    #[must_use]
++    pub(crate) fn plain_reason(&self, rule_id: &str) -> String {
++        self.reasons
++            .get(rule_id)
++            .filter(|reason| !reason.is_empty())
++            .cloned()
++            .unwrap_or_else(|| format!("This action is held by the rule {rule_id}."))
++    }
++
+     /// Floor verdict when the engine gave no answer. At an agent control point the
+     /// engine-unavailable rows apply too; at the OS sensor they never do, because it also sees
+     /// a person's own shell, which is never denied because the engine is down (`D-15`).
+@@ -277,7 +309,7 @@ impl CompiledFloorCache {
+             return (
+                 FastVerdict::Deny,
+                 "FLOOR-INVALID-ACTION".to_string(),
+-                "unspecified WireActionClass rejected under overload fallback".to_string(),
++                "This kind of action is not recognised, so it was refused.".to_string(),
+             );
+         };
+         let primary = if matches!(fast_cls, FastActionClass::Exec | FastActionClass::Elevate)
+@@ -296,13 +328,13 @@ impl CompiledFloorCache {
+             return (
+                 FastVerdict::Allow,
+                 "FLOOR-OVERLOAD-ALLOW".to_string(),
+-                "no floor deny match under daemon overload fallback".to_string(),
++                "No built-in rule applies to this action.".to_string(),
+             );
+         };
+         let msg = if hit.match_kind == FloorMatchKind::OnEngineLoss {
+             ENGINE_UNAVAILABLE_REASON.to_string()
+         } else {
+-            format!("floor fallback matched {} under overload", hit.rule_id)
++            self.plain_reason(&hit.rule_id)
+         };
+         (hit.verdict, hit.rule_id.clone(), msg)
+     }
+@@ -415,6 +447,39 @@ mod tests {
+         (v, rule_id)
+     }
+ 
++    #[test]
++    fn a_floor_hit_reads_as_the_rule_reason_whether_or_not_the_engine_answered() {
++        let floor = compile(&[], &[], false);
++        let expected = "Agents cannot modify agent hook settings or Guardrails control files.";
++        let target = "/work/.claude/settings.json";
++        let (_, rule_id, answered) = floor.evaluate_with_approvals(
++            WireActionClass::FileWrite as i32,
++            "claude-code",
++            target,
++            target,
++            &BTreeSet::new(),
++        );
++        assert_eq!(rule_id, "essentials.agent-control-files");
++        assert_eq!(answered, expected);
++        let (_, _, overloaded) = floor.evaluate_overload_fallback(
++            WireActionClass::FileWrite as i32,
++            WireControlPoint::Hook as i32,
++            "claude-code",
++            target,
++            target,
++        );
++        assert_eq!(overloaded, expected);
++    }
++
++    #[test]
++    fn a_rule_without_a_known_reason_is_named_plainly() {
++        let floor = compile(&[], &[], false);
++        assert_eq!(
++            floor.plain_reason("org.unknown"),
++            "This action is held by the rule org.unknown."
++        );
++    }
++
+     fn pack_with(id: &str, rule_id: &str, mode: Mode, class: ActionClass) -> PolicyPack {
+         let mut pack = essentials_pack();
+         pack.id = id.to_owned();
+diff --git a/programs/grdr-daemon/src/provider_ipc.rs b/programs/grdr-daemon/src/provider_ipc.rs
+index ca57d3ef7b312f7f425b9edb8d2428e55e45287e..bb4dcf09e1dfc56302f86f2a164731b705af9272 100644
+--- a/programs/grdr-daemon/src/provider_ipc.rs
++++ b/programs/grdr-daemon/src/provider_ipc.rs
+@@ -199,8 +199,8 @@ impl DecisionEnginePort for DaemonCoreReceiptAdapter<'_> {
+         }
+         let res = forward_to_engine_slot(self.engine_slot, fwd).map_err(|miss| {
+             let msg = match miss {
+-                crate::decision_outcome::EngineMiss::Unavailable(detail)
+-                | crate::decision_outcome::EngineMiss::TooLarge(detail) => detail,
++                crate::decision_outcome::EngineMiss::Unavailable(cause) => cause.label().to_owned(),
++                crate::decision_outcome::EngineMiss::TooLarge(detail) => detail,
+             };
+             CodedError::new(
+                 "GRDR-DAEM-0004",
+diff --git a/programs/grdr-daemon/src/self_test.rs b/programs/grdr-daemon/src/self_test.rs
+index 3953aeb849dcf81d2189a2869bde07af9d7c4a37..7600efed3df6c13c722a0a33d7c638f6b2b33a6f 100644
+--- a/programs/grdr-daemon/src/self_test.rs
++++ b/programs/grdr-daemon/src/self_test.rs
+@@ -99,11 +99,11 @@ pub(crate) fn run_readonly_self_test(data_dir: &Path, state_dir: &Path) -> Resul
+     let _ckpt =
+         load_and_verify_checkpoint_checked(state_dir.join("audit.checkpoint"), &pub_b64, "", 0)
+             .map_err(|e| DaemonError::InitFailed(format!("verify audit checkpoint: {e}")))?;
+-    let cache = CompiledFloorCache {
+-        epoch: verified.document.epoch,
+-        digest_hex: grdr_crypto::sha256_hex(&raw_floor),
+-        doc: verified.document,
+-    };
++    let cache = CompiledFloorCache::from_verified_table(
++        verified.document.epoch,
++        grdr_crypto::sha256_hex(&raw_floor),
++        verified.document,
++    );
+     let req = self_test_decide_request();
+     let (v, _, _) = cache.evaluate_overload_fallback(
+         req.action_class,
+diff --git a/programs/grdr-daemon/tests/daemon_ipc_tests.rs b/programs/grdr-daemon/tests/daemon_ipc_tests.rs
+index 99d8ed19e9e7c1637ed9e949b2fcac8ce546f354..ff6a59b5f3fd62721d47abce1699a1156d9a585b 100644
+--- a/programs/grdr-daemon/tests/daemon_ipc_tests.rs
++++ b/programs/grdr-daemon/tests/daemon_ipc_tests.rs
+@@ -3172,7 +3172,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
+     };
+     if ov_verdict.verdict != WireVerdict::Block as i32
+         || !ov_verdict.floor_fallback
+-        || ov_verdict.degraded_reason != "overload"
++        || ov_verdict.degraded_reason != "engine-not-running"
++        || ov_verdict.reason.contains("overload")
++        || ov_verdict.reason.contains("floor fallback")
+         || !ov_verdict.audit_fsynced
+     {
+         return Err(format!("unexpected overload verdict: {ov_verdict:?}").into());
+diff --git a/programs/grdr-hook/Cargo.toml b/programs/grdr-hook/Cargo.toml
+index 23bf5752a961fa170147eca90aeb383981d5f2ec..a9625ac6e30e0088cc1df8cf528dca194349bce7 100644
+--- a/programs/grdr-hook/Cargo.toml
++++ b/programs/grdr-hook/Cargo.toml
+@@ -27,6 +27,7 @@ thiserror = { workspace = true }
+ [dev-dependencies]
+ grdr-agents = { workspace = true }
+ grdr-core = { workspace = true }
++grdr-messages = { workspace = true }
+ grdr-schema = { workspace = true }
+ 
+ [[bench]]
+diff --git a/programs/grdr-hook/README.md b/programs/grdr-hook/README.md
+index 6486e316bfb51ffa5cbd4d4bb7ffe5371e8c12c8..05b807034213a8f1648c35c2e9a35101c1ba72a0 100644
+--- a/programs/grdr-hook/README.md
++++ b/programs/grdr-hook/README.md
+@@ -40,6 +40,7 @@ A browser starts `grdr-hook` as the `grdr.browser` native messaging host when th
+ - Asks the daemon for a decision over a local socket or named pipe, within a time limit.
+ - Sends the target, command line and working directory whole. A field longer than `endpoint.ipc.decide_field_max_bytes`, or a request too large for the daemon's frame limit (`max_frame_bytes`), both in [`contracts/limits.toml`](../../contracts/limits.toml), is blocked with `GRDR-HOOK-0008` before the hook connects, rather than shortened. The block is spooled like any other, names the field and its size but not its content, and does not fall back to the floor file.
+ - If the daemon is slow or unreachable, decides from the signed floor file with [`grdr-fastpath`](../../crates/grdr-fastpath/).
++- Tells the agent in plain words that protection is not running, with `grdr doctor` as the next step and one `GRDR-HOOK-<NNNN>` code per fallback branch (`GRDR-HOOK-0012` to `GRDR-HOOK-0021`). A rule the offline floor matched carries the same reason `grdr check` shows for that rule. The text never holds an endpoint name, an account identifier or a path: the connection error goes to the local offline spool only, with paths redacted, and the wording is pinned to [`grdr-messages`](../../crates/grdr-messages/) by a test (the hook itself cannot link it).
+ - Hands the request to any configured third-party providers and merges their answers.
+ - Fails closed: input it cannot read is rejected with exit code 2. That includes a payload that says one thing twice (a repeated key, or two names for one field such as `command` and `cmd`, `tool_input` and `args`, or `session_id` and `sessionId`, refused as `GRDR-HOOK-0006`), a NUL character in any string, and nesting deeper than `endpoint.hook.json_max_depth`. The names of each field are listed under `fields` in [`hook-classification.yaml`](../../packs/catalogue/hook-classification.yaml). An MCP tool's own arguments are its business: if it passes, say, both `path` and `target`, the call is not refused and both values are checked.
+ - Ends a block the way the agent reads it, as its catalogue entry's `block_signal` says. Most agents block on exit status 2 and the reply is advisory. Claude Code acts on the reply JSON for confirmed pre-action events (`PreToolUse`, `UserPromptSubmit`, `ConfigChange`, `PermissionRequest`) and treats a non-zero exit as a failed hook, so those decisions end with status 0 while unconfirmed events and hook failures fall back to exit 2. Cline ignores the exit status and acts only on stdout `{"cancel": true}`, so every known-dialect error path for Cline writes `{"cancel": true, "errorMessage": "..."}` to stdout alongside exit 2; only unknown or unattributable invocations (`GRDR-HOOK-0005`) leave stdout empty with exit 2 because no agent format is known. An Ask is answered as a deny that tells the agent how to get approval, never as the agent's own prompt.
+diff --git a/programs/grdr-hook/src/floor_fallback.rs b/programs/grdr-hook/src/floor_fallback.rs
+index 70f1f7f6b9da2b70621bf0781c73be0b90e9b1bb..9eef4c513d9cf7de702909772f00395df0776fdf 100644
+--- a/programs/grdr-hook/src/floor_fallback.rs
++++ b/programs/grdr-hook/src/floor_fallback.rs
+@@ -23,6 +23,10 @@ use grdr_wire::messages::{WireActionClass, WireVerdict, resolved_decision_target
+ 
+ use crate::dialect::{POST_ACTION_POINT, ScannedHookInput};
+ use crate::offline_spool::system_state_dir;
++use crate::plain_reason::{
++    CODE_HOOK_OFFLINE_NO_MATCH, CODE_HOOK_OFFLINE_POST_LOGGED, FloorFault, floor_rule_hit,
++    floor_unavailable, local_detail, service_stopped,
++};
+ 
+ pub(crate) const MAX_FLOOR_PUB_BYTES: usize = 512;
+ 
+@@ -48,6 +52,20 @@ pub struct HookVerdictOutcome {
+     pub binding_code: Option<String>,
+     pub modified_target: Option<String>,
+     pub run_provider_ids: Vec<String>,
++    /// What the local offline record keeps when it differs from `reason`, the text the agent reads.
++    pub local_detail: String,
++}
++
++impl HookVerdictOutcome {
++    /// The reason the local offline record stores.
++    #[must_use]
++    pub fn record_reason(&self) -> &str {
++        if self.local_detail.is_empty() {
++            &self.reason
++        } else {
++            &self.local_detail
++        }
++    }
+ }
+ 
+ pub fn evaluate_signed_floor_fallback(
+@@ -71,54 +89,42 @@ pub(crate) fn evaluate_floor_query(
+     protected: bool,
+     daemon_err: &str,
+ ) -> HookVerdictOutcome {
+-    if protected && state_dir != system_state_dir() {
+-        return fail_closed_outcome(
++    let fault = |fault: FloorFault, detail: &str| {
++        fail_closed_outcome(
+             input.control_point,
+-            "protected profile prohibits custom floor state directory",
+-        );
++            &floor_unavailable(fault),
++            &local_detail(fault.label(), &format!("{daemon_err}; {detail}")),
++        )
++    };
++    if protected && state_dir != system_state_dir() {
++        return fault(FloorFault::CustomStateDir, "protected profile");
+     }
+     let floor_path = state_dir.join("floor.bin");
+     let pub_path = state_dir.join("floor.pub");
+     if let Err(err) = validate_floor_dir_trust(state_dir, protected) {
+-        return fail_closed_outcome(
+-            input.control_point,
+-            &format!("daemon unreachable ({daemon_err}); unsafe floor directory: {err}"),
+-        );
++        return fault(FloorFault::DirUntrusted, &err);
+     }
+ 
+-    let Ok(floor_bytes) = read_trusted_bounded_file(&floor_path, MAX_FLOOR_BYTES, protected) else {
+-        return fail_closed_outcome(
+-            input.control_point,
+-            &format!("daemon unreachable ({daemon_err}) and untrusted or unreadable floor table"),
+-        );
++    let floor_bytes = match read_trusted_bounded_file(&floor_path, MAX_FLOOR_BYTES, protected) {
++        Ok(bytes) => bytes,
++        Err(err) => return fault(FloorFault::TableUnreadable, &err),
+     };
+-    let Ok(pub_bytes) = read_trusted_bounded_file(&pub_path, MAX_FLOOR_PUB_BYTES, protected) else {
+-        return fail_closed_outcome(
+-            input.control_point,
+-            &format!("daemon unreachable ({daemon_err}) and untrusted or unreadable floor pubkey"),
+-        );
++    let pub_bytes = match read_trusted_bounded_file(&pub_path, MAX_FLOOR_PUB_BYTES, protected) {
++        Ok(bytes) => bytes,
++        Err(err) => return fault(FloorFault::KeyUnreadable, &err),
+     };
+     let Ok(pubkey_str) = std::str::from_utf8(&pub_bytes) else {
+-        return fail_closed_outcome(
+-            input.control_point,
+-            &format!("daemon unreachable ({daemon_err}); malformed floor pubkey"),
+-        );
++        return fault(FloorFault::KeyMalformed, "not utf-8");
+     };
+ 
+     let Ok(wall) = SystemClock::new().now_wall() else {
+-        return fail_closed_outcome(
+-            input.control_point,
+-            &format!("daemon unreachable ({daemon_err}); system clock unavailable"),
+-        );
++        return fault(FloorFault::ClockUnavailable, "no wall clock");
+     };
+     let now_unix_s = wall.as_second();
+ 
+     let pub_trimmed = pubkey_str.trim();
+     let Some((key_id, key_b64)) = pub_trimmed.split_once(':') else {
+-        return fail_closed_outcome(
+-            input.control_point,
+-            &format!("daemon unreachable ({daemon_err}); floor pubkey must use `<key_id>:<b64>`"),
+-        );
++        return fault(FloorFault::KeyMalformed, "not <key_id>:<b64>");
+     };
+     let doc = match verify_and_decode_floor_table(
+         &floor_bytes,
+@@ -126,19 +132,11 @@ pub(crate) fn evaluate_floor_query(
+         now_unix_s,
+     ) {
+         Ok(d) => d,
+-        Err(err) => {
+-            return fail_closed_outcome(
+-                input.control_point,
+-                &format!("daemon unreachable ({daemon_err}); invalid floor table: {err}"),
+-            );
+-        }
++        Err(err) => return fault(FloorFault::TableInvalid, &err.to_string()),
+     };
+ 
+-    let stale_tag = if matches!(doc.freshness, FloorTableFreshness::Stale { .. }) {
+-        "-stale"
+-    } else {
+-        ""
+-    };
++    let stale = matches!(doc.freshness, FloorTableFreshness::Stale { .. });
++    let stale_tag = if stale { "-stale" } else { "" };
+     let matched = strictest_floor_match(
+         &doc.document.rules,
+         input.action_class,
+@@ -146,67 +144,50 @@ pub(crate) fn evaluate_floor_query(
+         &[input.target.as_ref()],
+         EngineReach::Unavailable,
+     );
++    let offline = |verdict, rule_id: &str, reason: String, degraded: &str| HookVerdictOutcome {
++        verdict,
++        rule_id: rule_id.to_owned(),
++        reason,
++        receipt_id: String::new(),
++        floor_fallback: true,
++        degraded_reason: format!("{degraded}{stale_tag}"),
++        retry_token: None,
++        approval_request_id: None,
++        required_grade: None,
++        binding_code: None,
++        modified_target: None,
++        run_provider_ids: Vec::new(),
++        local_detail: local_detail("service-unreachable", daemon_err),
++    };
+     if let Some(rule) = matched {
+-        let prefix = crate::brand::HookBrandConfig::embedded()
+-            .ok()
+-            .map(|brand| brand.product_name.trim())
+-            .filter(|name| !name.is_empty())
+-            .map_or_else(String::new, |name| format!("{name} "));
+         let wire_verdict = match rule.verdict {
+             FastVerdict::Allow => WireVerdict::Allow,
+             FastVerdict::StepUp => WireVerdict::Ask,
+             FastVerdict::Deny => WireVerdict::Block,
+         };
+         // Doc 07: stateless floor fallback never mints a retry_token; daemon issues CSPRNG `rty_`.
+-        return HookVerdictOutcome {
+-            verdict: wire_verdict,
+-            rule_id: rule.rule_id.clone(),
+-            reason: format!(
+-                "{prefix}offline rule {} ({daemon_err}; run grdr doctor)",
+-                rule.rule_id
+-            ),
+-            receipt_id: String::new(),
+-            floor_fallback: true,
+-            degraded_reason: format!("daemon-unreachable-floor-hit{stale_tag}"),
+-            retry_token: None,
+-            approval_request_id: None,
+-            required_grade: None,
+-            binding_code: None,
+-            modified_target: None,
+-            run_provider_ids: Vec::new(),
+-        };
++        return offline(
++            wire_verdict,
++            &rule.rule_id,
++            floor_rule_hit(&rule.rule_id, stale),
++            "daemon-unreachable-floor-hit",
++        );
+     }
+ 
+     if input.control_point == POST_ACTION_POINT {
+-        HookVerdictOutcome {
+-            verdict: WireVerdict::Allow,
+-            rule_id: "FLOOR-POST-ALLOW".to_string(),
+-            reason: format!("post-action logged offline ({daemon_err})"),
+-            receipt_id: String::new(),
+-            floor_fallback: true,
+-            degraded_reason: format!("daemon-unreachable-offline{stale_tag}"),
+-            retry_token: None,
+-            approval_request_id: None,
+-            required_grade: None,
+-            binding_code: None,
+-            modified_target: None,
+-            run_provider_ids: Vec::new(),
+-        }
++        offline(
++            WireVerdict::Allow,
++            "FLOOR-POST-ALLOW",
++            service_stopped(CODE_HOOK_OFFLINE_POST_LOGGED),
++            "daemon-unreachable-offline",
++        )
+     } else {
+-        HookVerdictOutcome {
+-            verdict: WireVerdict::Allow,
+-            rule_id: "FLOOR-VERIFIED-ALLOW".to_string(),
+-            reason: format!("signed floor table active; no deny match ({daemon_err})"),
+-            receipt_id: String::new(),
+-            floor_fallback: true,
+-            degraded_reason: format!("daemon-unreachable-floor{stale_tag}"),
+-            retry_token: None,
+-            approval_request_id: None,
+-            required_grade: None,
+-            binding_code: None,
+-            modified_target: None,
+-            run_provider_ids: Vec::new(),
+-        }
++        offline(
++            WireVerdict::Allow,
++            "FLOOR-VERIFIED-ALLOW",
++            service_stopped(CODE_HOOK_OFFLINE_NO_MATCH),
++            "daemon-unreachable-floor",
++        )
+     }
+ }
+ 
+@@ -237,36 +218,41 @@ pub(crate) fn read_trusted_bounded_file(
+     Ok(out)
+ }
+ 
+-pub(crate) fn fail_closed_outcome(control_point: u32, detail: &str) -> HookVerdictOutcome {
+-    if control_point == POST_ACTION_POINT {
+-        return HookVerdictOutcome {
+-            verdict: WireVerdict::Allow,
+-            rule_id: "HOOK-POST-AUDIT".to_string(),
+-            reason: detail.to_string(),
+-            receipt_id: String::new(),
+-            floor_fallback: true,
+-            degraded_reason: "daemon-unreachable".to_string(),
+-            retry_token: None,
+-            approval_request_id: None,
+-            required_grade: None,
+-            binding_code: None,
+-            modified_target: None,
+-            run_provider_ids: Vec::new(),
+-        };
+-    }
++/// `reason` is the text the agent reads; `local_detail` is kept for the local record only.
++pub(crate) fn fail_closed_outcome(
++    control_point: u32,
++    reason: &str,
++    local_detail: &str,
++) -> HookVerdictOutcome {
++    let post_action = control_point == POST_ACTION_POINT;
+     HookVerdictOutcome {
+-        verdict: WireVerdict::Block,
+-        rule_id: "HOOK-FAIL-CLOSED".to_string(),
+-        reason: detail.to_string(),
++        verdict: if post_action {
++            WireVerdict::Allow
++        } else {
++            WireVerdict::Block
++        },
++        rule_id: if post_action {
++            "HOOK-POST-AUDIT"
++        } else {
++            "HOOK-FAIL-CLOSED"
++        }
++        .to_string(),
++        reason: reason.to_string(),
+         receipt_id: String::new(),
+-        floor_fallback: false,
+-        degraded_reason: "fail-closed".to_string(),
++        floor_fallback: post_action,
++        degraded_reason: if post_action {
++            "daemon-unreachable"
++        } else {
++            "fail-closed"
++        }
++        .to_string(),
+         retry_token: None,
+         approval_request_id: None,
+         required_grade: None,
+         binding_code: None,
+         modified_target: None,
+         run_provider_ids: Vec::new(),
++        local_detail: local_detail.to_string(),
+     }
+ }
+ 
+@@ -647,4 +633,146 @@ mod tests {
+             assert_eq!(outcome.rule_id, "FLOOR-CONTROL");
+         }
+     }
++
++    const ENDPOINT_ERRORS: [&str; 3] = [
++        r"daemon-ipc-connect: GRDR-IPC-0003: local IPC endpoint unavailable: \\.\pipe\grdr-user-S-1-5-21-111-222-333-1001-decide: The system cannot find the file specified. (os error 2)",
++        "daemon-ipc-connect: GRDR-IPC-0003: local IPC endpoint unavailable: /run/user/1000/grdr/decide.sock: No such file or directory (os error 2)",
++        "daemon-ipc-connect: GRDR-IPC-0003: local IPC endpoint unavailable: /var/folders/zz/T/grdr-501/decide.sock: Connection refused (os error 61)",
++    ];
++    const LEAKS: [&str; 9] = [
++        "pipe",
++        "S-1-5",
++        "/run/user",
++        "/var/folders",
++        ".sock",
++        "os error",
++        "daemon-ipc",
++        "GRDR-IPC",
++        "grdr-user",
++    ];
++
++    fn bash_input() -> ScannedHookInput {
++        scan_hook_json(
++            br#"{"session_id":"s-plain","tool_name":"Bash","cwd":"/work","tool_input":{"command":"ls"}}"#,
++            "claude",
++        )
++        .expect("scan bash")
++    }
++
++    fn assert_plain_unavailable(outcome: &HookVerdictOutcome, fault: FloorFault, daemon_err: &str) {
++        assert_eq!(outcome.verdict, WireVerdict::Block);
++        assert_eq!(outcome.reason, floor_unavailable(fault));
++        assert!(outcome.reason.contains("protection is not running"));
++        assert!(outcome.reason.contains(fault.code()));
++        assert!(outcome.reason.contains("grdr doctor"));
++        for leak in LEAKS {
++            assert!(!outcome.reason.contains(leak), "{leak}: {}", outcome.reason);
++        }
++        assert!(
++            outcome.local_detail.starts_with(fault.label()),
++            "{}",
++            outcome.local_detail
++        );
++        assert!(outcome.local_detail.contains(daemon_err));
++    }
++
++    #[test]
++    fn every_unavailable_floor_branch_answers_one_fixed_coded_message() {
++        for daemon_err in ENDPOINT_ERRORS {
++            let input = bash_input();
++
++            let missing = std::env::temp_dir().join(format!(
++                "grdr-no-such-floor-{}-{}",
++                std::process::id(),
++                UNIT_TEST_SEQ.fetch_add(1, Ordering::Relaxed)
++            ));
++            let outcome = evaluate_signed_floor_fallback(&input, &missing, false, daemon_err);
++            assert_plain_unavailable(&outcome, FloorFault::DirUntrusted, daemon_err);
++
++            let custom = setup_signed_floor("plain-custom", Vec::new());
++            let outcome = evaluate_signed_floor_fallback(&input, &custom.0, true, daemon_err);
++            assert_plain_unavailable(&outcome, FloorFault::CustomStateDir, daemon_err);
++
++            let no_table = setup_signed_floor("plain-no-table", Vec::new());
++            fs::remove_file(no_table.0.join("floor.bin")).expect("remove table");
++            let outcome = evaluate_signed_floor_fallback(&input, &no_table.0, false, daemon_err);
++            assert_plain_unavailable(&outcome, FloorFault::TableUnreadable, daemon_err);
++
++            let no_key = setup_signed_floor("plain-no-key", Vec::new());
++            fs::remove_file(no_key.0.join("floor.pub")).expect("remove key");
++            let outcome = evaluate_signed_floor_fallback(&input, &no_key.0, false, daemon_err);
++            assert_plain_unavailable(&outcome, FloorFault::KeyUnreadable, daemon_err);
++
++            let bad_key = setup_signed_floor("plain-bad-key", Vec::new());
++            fs::write(bad_key.0.join("floor.pub"), "no-separator").expect("write key");
++            let outcome = evaluate_signed_floor_fallback(&input, &bad_key.0, false, daemon_err);
++            assert_plain_unavailable(&outcome, FloorFault::KeyMalformed, daemon_err);
++
++            let bad_table = setup_signed_floor("plain-bad-table", Vec::new());
++            fs::write(bad_table.0.join("floor.bin"), b"not a floor table").expect("write table");
++            let outcome = evaluate_signed_floor_fallback(&input, &bad_table.0, false, daemon_err);
++            assert_plain_unavailable(&outcome, FloorFault::TableInvalid, daemon_err);
++        }
++    }
++
++    #[test]
++    fn matched_and_unmatched_offline_answers_say_protection_is_not_running_without_the_cause() {
++        let state = setup_signed_floor(
++            "plain-answers",
++            vec![floor_rule(
++                FastActionClass::Exec,
++                FloorMatchKind::Contains,
++                "essentials.destructive-delete",
++                "rm -rf",
++            )],
++        );
++        for daemon_err in ENDPOINT_ERRORS {
++            let blocked = scan_hook_json(
++                br#"{"session_id":"s-plain-1","tool_name":"Bash","cwd":"/work","tool_input":{"command":"rm -rf build"}}"#,
++                "claude",
++            )
++            .expect("scan");
++            let hit = evaluate_signed_floor_fallback(&blocked, &state.0, false, daemon_err);
++            assert_eq!(hit.verdict, WireVerdict::Block);
++            assert_eq!(
++                hit.reason,
++                floor_rule_hit("essentials.destructive-delete", false)
++            );
++            assert!(hit.reason.starts_with("Recursive or irreversible deletion"));
++
++            let allowed =
++                evaluate_signed_floor_fallback(&bash_input(), &state.0, false, daemon_err);
++            assert_eq!(allowed.verdict, WireVerdict::Allow);
++            assert_eq!(allowed.reason, service_stopped(CODE_HOOK_OFFLINE_NO_MATCH));
++            assert!(allowed.reason.contains("protection is not running"));
++
++            for outcome in [&hit, &allowed] {
++                for leak in LEAKS {
++                    assert!(!outcome.reason.contains(leak), "{leak}: {}", outcome.reason);
++                }
++                assert!(outcome.local_detail.contains(daemon_err));
++            }
++        }
++    }
++
++    #[test]
++    fn a_post_action_fallback_allows_and_says_it_was_logged_offline() {
++        let state = setup_signed_floor("plain-post", Vec::new());
++        let mut input = bash_input();
++        input.control_point = POST_ACTION_POINT;
++        let outcome = evaluate_signed_floor_fallback(&input, &state.0, false, ENDPOINT_ERRORS[0]);
++        assert_eq!(outcome.verdict, WireVerdict::Allow);
++        assert_eq!(
++            outcome.reason,
++            service_stopped(CODE_HOOK_OFFLINE_POST_LOGGED)
++        );
++    }
++
++    #[test]
++    fn the_local_record_keeps_the_detail_and_the_agent_text_does_not() {
++        let outcome = fail_closed_outcome(PRE_ACTION_POINT, "plain text", "label: detail");
++        assert_eq!(outcome.record_reason(), "label: detail");
++        let plain = fail_closed_outcome(PRE_ACTION_POINT, "plain text", "");
++        assert_eq!(plain.record_reason(), "plain text");
++    }
+ }
+diff --git a/programs/grdr-hook/src/ipc_client.rs b/programs/grdr-hook/src/ipc_client.rs
+index d829bc4d981c726ab8b25b24d8d689f0d6746a1a..09cfe1674c6cd9f873afdb0350309906901b56f0 100644
+--- a/programs/grdr-hook/src/ipc_client.rs
++++ b/programs/grdr-hook/src/ipc_client.rs
+@@ -35,6 +35,7 @@ use crate::ipc_transport::{
+     probe_product_services, remaining_dur, resolve_decide_address, verify_unix_server_path_post,
+     verify_unix_server_path_pre,
+ };
++use crate::plain_reason::{local_detail, service_unanswered};
+ 
+ pub const DEFAULT_ACK_TIMEOUT_MS: u64 = 250;
+ const CODE_HOOK_REQUEST_TOO_LARGE: &str = "GRDR-HOOK-0008";
+@@ -42,15 +43,19 @@ pub const MAX_VERDICT_BUDGET_MS: u64 = 1800;
+ const HANDOVER_RETRY_SLEEP_MS: u64 = 20;
+ const MAX_CREDIT_FRAMES_PER_WAIT: usize = 16;
+ 
++/// The `String` of `Unreachable` and `FailClosed` is the technical detail for the local record;
++/// the agent reads fixed text instead. `TooLarge` carries the coded text the agent reads.
+ enum DaemonCallError {
+     Unreachable(String),
+     FailClosed(String),
++    TooLarge(String),
+ }
+ 
+ enum RoundError {
+     RetryableUnreachable(String),
+     NonRetryableUnreachable(String),
+     FailClosed(String),
++    TooLarge(String),
+ }
+ 
+ #[must_use]
+@@ -86,7 +91,7 @@ pub fn evaluate_against_daemon_or_floor(
+     let now_mono = boot_mono_ms(&clock);
+     let (ack_default_ms, verdict_budget_ms, max_frame_bytes) = runtime_ipc_budgets();
+     if let Some(reason) = oversized_field(input, decide_field_max_bytes(max_frame_bytes)) {
+-        return fail_closed_outcome(input.control_point, &reason);
++        return fail_closed_outcome(input.control_point, &reason, "");
+     }
+     let handover_ms = active_handover_remaining_ms_for_profile(state_dir, now_mono, protected);
+     let ack_ceiling_ms = handover_ms.map_or(ack_default_ms, |h| h.min(verdict_budget_ms));
+@@ -109,7 +114,8 @@ pub fn evaluate_against_daemon_or_floor(
+             if decoded == WireVerdict::Unspecified {
+                 return fail_closed_outcome(
+                     input.control_point,
+-                    "daemon returned unspecified WireVerdict",
++                    &service_unanswered(),
++                    &local_detail("service-unanswered", "unspecified verdict"),
+                 );
+             }
+             let retry_token = verdict
+@@ -149,13 +155,19 @@ pub fn evaluate_against_daemon_or_floor(
+                 }),
+                 modified_target,
+                 run_provider_ids,
++                local_detail: String::new(),
+             }
+         }
+         Err(DaemonCallError::Unreachable(err_reason)) => {
+             evaluate_signed_floor_fallback(input, state_dir, protected, &err_reason)
+         }
+-        Err(DaemonCallError::FailClosed(reason)) => {
+-            fail_closed_outcome(input.control_point, &reason)
++        Err(DaemonCallError::FailClosed(detail)) => fail_closed_outcome(
++            input.control_point,
++            &service_unanswered(),
++            &local_detail("service-unanswered", &detail),
++        ),
++        Err(DaemonCallError::TooLarge(reason)) => {
++            fail_closed_outcome(input.control_point, &reason, "")
+         }
+     }
+ }
+@@ -279,6 +291,7 @@ fn call_daemon_decide(
+                 return Err(DaemonCallError::Unreachable(err));
+             }
+             Err(RoundError::FailClosed(err)) => return Err(DaemonCallError::FailClosed(err)),
++            Err(RoundError::TooLarge(reason)) => return Err(DaemonCallError::TooLarge(reason)),
+         }
+     }
+ }
+@@ -367,7 +380,7 @@ fn try_single_decide_round(
+     chan.send_frame(req_frame).map_err(|err| {
+         let msg = err.to_string();
+         if msg.contains("GRDR-WIRE-0010") || msg.contains("too large") {
+-            RoundError::FailClosed(format!("daemon-req-too-large: {msg}"))
++            RoundError::TooLarge(request_too_large_reason(max_frame_bytes))
+         } else {
+             RoundError::RetryableUnreachable(format!("daemon-send-req: {msg}"))
+         }
+@@ -419,6 +432,12 @@ fn validate_verdict_id(
+     Ok(verdict)
+ }
+ 
++fn request_too_large_reason(frame_cap: usize) -> String {
++    format!(
++        "{CODE_HOOK_REQUEST_TOO_LARGE}: the action's command or path is larger than the {frame_cap}-byte decision limit; refused rather than shortened"
++    )
++}
++
+ /// Sends every field whole: a request that does not fit the daemon's frame is refused, never
+ /// trimmed, because a trimmed command or path could be judged on what it no longer says.
+ /// `raw_payload` is the scanner's declared bounded sample, attributable through `sha256`.
+@@ -453,11 +472,8 @@ fn build_bounded_decide_request(
+             ..Default::default()
+         }),
+     );
+-    encode_proto_payload(&frame, frame_cap).map_err(|_| {
+-        RoundError::FailClosed(format!(
+-            "{CODE_HOOK_REQUEST_TOO_LARGE}: the action's command or path is larger than the {frame_cap}-byte decision limit; refused rather than shortened"
+-        ))
+-    })?;
++    encode_proto_payload(&frame, frame_cap)
++        .map_err(|_| RoundError::TooLarge(request_too_large_reason(frame_cap)))?;
+     Ok(frame)
+ }
+ 
+@@ -536,7 +552,7 @@ mod tests {
+         let command = format!("echo {}", "a".repeat(FRAME_CAP / 2 + 1));
+         let input = bash_input(&command);
+         match build_bounded_decide_request(&input, "req-2", 1, 5, FRAME_CAP) {
+-            Err(RoundError::FailClosed(reason)) => {
++            Err(RoundError::TooLarge(reason)) => {
+                 assert!(reason.starts_with(CODE_HOOK_REQUEST_TOO_LARGE), "{reason}");
+             }
+             Ok(_) => panic!("an oversized request must not be trimmed and sent"),
+diff --git a/programs/grdr-hook/src/lib.rs b/programs/grdr-hook/src/lib.rs
+index 2eefa01edb73463b25244770f2ec01e4adb4ec4d..9077226025c1d08e4df34c34a5d216369ec612cb 100644
+--- a/programs/grdr-hook/src/lib.rs
++++ b/programs/grdr-hook/src/lib.rs
+@@ -17,6 +17,7 @@ mod native_messaging_io;
+ pub mod offline_spool;
+ mod offline_spool_bucket;
+ mod offline_spool_rotate;
++mod plain_reason;
+ pub mod provider_exec;
+ pub mod provider_index;
+ mod provider_proc;
+diff --git a/programs/grdr-hook/src/main.rs b/programs/grdr-hook/src/main.rs
+index 3a1e6814c076ca408c0aec6d95cade59752a12fd..0e093bea7647ccc28a1e99a19664509b712376dc 100644
+--- a/programs/grdr-hook/src/main.rs
++++ b/programs/grdr-hook/src/main.rs
+@@ -617,6 +617,7 @@ mod tests {
+             binding_code: None,
+             modified_target: None,
+             run_provider_ids: Vec::new(),
++            local_detail: String::new(),
+         };
+         let mut input = scan_hook_json(
+             br#"{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"id"}}"#,
+diff --git a/programs/grdr-hook/src/native_messaging.rs b/programs/grdr-hook/src/native_messaging.rs
+index 231c70af226b3c2c4b7e65ccd86a205a1be3bd64..db9798faffa3ed9ce474815599252577eda7f760 100644
+--- a/programs/grdr-hook/src/native_messaging.rs
++++ b/programs/grdr-hook/src/native_messaging.rs
+@@ -260,7 +260,7 @@ impl Host<'_> {
+                     &session_id,
+                     &offline_target,
+                     outcome.verdict,
+-                    &outcome.reason,
++                    outcome.record_reason(),
+                     started,
+                 );
+                 (outcome.verdict, outcome.rule_id, outcome.reason)
+diff --git a/programs/grdr-hook/src/plain_reason.rs b/programs/grdr-hook/src/plain_reason.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0ce49fa7f4b0bf8dfce4069b80026b2fd57d0a9
+--- /dev/null
++++ b/programs/grdr-hook/src/plain_reason.rs
+@@ -0,0 +1,254 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The fixed, coded text an agent reads when the local protection service cannot decide.
++//!
++//! The wording mirrors the `grdr-messages` builders, which the hook cannot link (ARCH-004,
++//! ARCH-024); `tests/plain_reason_tests.rs` pins the two together. The cause of a fallback, an
++//! endpoint name or a file path never appears here: it goes to the local offline record only.
++
++use grdr_model::eval::essentials_pack;
++
++use crate::brand::HookBrandConfig;
++
++pub(crate) const CODE_HOOK_CUSTOM_STATE_DIR: &str = "GRDR-HOOK-0012";
++pub(crate) const CODE_HOOK_FLOOR_DIR_UNTRUSTED: &str = "GRDR-HOOK-0013";
++pub(crate) const CODE_HOOK_FLOOR_TABLE_UNREADABLE: &str = "GRDR-HOOK-0014";
++pub(crate) const CODE_HOOK_FLOOR_KEY_UNREADABLE: &str = "GRDR-HOOK-0015";
++pub(crate) const CODE_HOOK_FLOOR_KEY_MALFORMED: &str = "GRDR-HOOK-0016";
++pub(crate) const CODE_HOOK_CLOCK_UNAVAILABLE: &str = "GRDR-HOOK-0017";
++pub(crate) const CODE_HOOK_FLOOR_TABLE_INVALID: &str = "GRDR-HOOK-0018";
++pub(crate) const CODE_HOOK_OFFLINE_NO_MATCH: &str = "GRDR-HOOK-0019";
++pub(crate) const CODE_HOOK_OFFLINE_POST_LOGGED: &str = "GRDR-HOOK-0020";
++pub(crate) const CODE_HOOK_SERVICE_UNANSWERED: &str = "GRDR-HOOK-0021";
++
++/// Word standing in for the product name when the built-in brand cannot be read.
++const GENERIC_BRAND: &str = "Agent";
++/// Longest rule id an agent is shown; a signed table never carries a longer one.
++const MAX_RULE_ID_CHARS: usize = 96;
++
++/// Why the signed offline rule set could not decide, one value per branch of the fallback.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum FloorFault {
++    CustomStateDir,
++    DirUntrusted,
++    TableUnreadable,
++    KeyUnreadable,
++    KeyMalformed,
++    ClockUnavailable,
++    TableInvalid,
++}
++
++impl FloorFault {
++    pub(crate) const fn code(self) -> &'static str {
++        match self {
++            Self::CustomStateDir => CODE_HOOK_CUSTOM_STATE_DIR,
++            Self::DirUntrusted => CODE_HOOK_FLOOR_DIR_UNTRUSTED,
++            Self::TableUnreadable => CODE_HOOK_FLOOR_TABLE_UNREADABLE,
++            Self::KeyUnreadable => CODE_HOOK_FLOOR_KEY_UNREADABLE,
++            Self::KeyMalformed => CODE_HOOK_FLOOR_KEY_MALFORMED,
++            Self::ClockUnavailable => CODE_HOOK_CLOCK_UNAVAILABLE,
++            Self::TableInvalid => CODE_HOOK_FLOOR_TABLE_INVALID,
++        }
++    }
++
++    /// The label the local offline record starts with.
++    pub(crate) const fn label(self) -> &'static str {
++        match self {
++            Self::CustomStateDir => "custom-state-dir",
++            Self::DirUntrusted => "floor-dir-untrusted",
++            Self::TableUnreadable => "floor-table-unreadable",
++            Self::KeyUnreadable => "floor-key-unreadable",
++            Self::KeyMalformed => "floor-key-malformed",
++            Self::ClockUnavailable => "clock-unavailable",
++            Self::TableInvalid => "floor-table-invalid",
++        }
++    }
++}
++
++pub(crate) fn floor_unavailable(fault: FloorFault) -> String {
++    offline_floor_unavailable_reason(&brand_name(), fault.code())
++}
++
++pub(crate) fn service_stopped(code: &str) -> String {
++    protection_stopped_reason(&brand_name(), code)
++}
++
++pub(crate) fn service_unanswered() -> String {
++    protection_unanswered_reason(&brand_name(), CODE_HOOK_SERVICE_UNANSWERED)
++}
++
++/// What an agent reads when a matched offline rule decided: the rule's own reason when the
++/// built-in rules know it, then that the offline rule set was used.
++pub(crate) fn floor_rule_hit(rule_id: &str, stale: bool) -> String {
++    let brand = brand_name();
++    let offline = offline_floor_reason(&brand, rule_id, stale);
++    match builtin_rule_reason(rule_id) {
++        Some(reason) => format!("{reason} {offline}"),
++        None => offline,
++    }
++}
++
++/// The local record of a fallback: the branch label, then the detail kept out of the agent's text.
++pub(crate) fn local_detail(label: &str, detail: &str) -> String {
++    format!("{label}: {detail}")
++}
++
++fn brand_name() -> String {
++    HookBrandConfig::embedded()
++        .ok()
++        .map(|brand| brand.product_name.trim())
++        .filter(|name| !name.is_empty())
++        .map_or_else(|| GENERIC_BRAND.to_owned(), str::to_owned)
++}
++
++fn builtin_rule_reason(rule_id: &str) -> Option<String> {
++    essentials_pack()
++        .rules
++        .into_iter()
++        .find(|rule| rule.id == rule_id)
++        .map(|rule| rule.reason_template)
++        .filter(|reason| !reason.trim().is_empty())
++}
++
++fn plain_token(raw: &str) -> String {
++    raw.chars()
++        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | ':'))
++        .take(MAX_RULE_ID_CHARS)
++        .collect()
++}
++
++pub(crate) fn protection_stopped_reason(brand: &str, code: &str) -> String {
++    let brand = plain_words(brand);
++    let code = plain_token(code);
++    format!("{brand} protection is not running [{code}]. Run grdr doctor to check it.")
++}
++
++pub(crate) fn offline_floor_unavailable_reason(brand: &str, code: &str) -> String {
++    let brand = plain_words(brand);
++    let code = plain_token(code);
++    format!(
++        "{brand} protection is not running and its offline rule set could not be verified [{code}]. Run grdr doctor to restore protection."
++    )
++}
++
++pub(crate) fn protection_unanswered_reason(brand: &str, code: &str) -> String {
++    let brand = plain_words(brand);
++    let code = plain_token(code);
++    format!(
++        "{brand} could not get a trusted answer from its local protection service, so this action was stopped [{code}]. Run grdr doctor to check it."
++    )
++}
++
++pub(crate) fn offline_floor_reason(brand: &str, rule_id: &str, stale: bool) -> String {
++    let brand = plain_words(brand);
++    let rule_id = plain_token(rule_id);
++    let freshness = if stale { " (out of date)" } else { "" };
++    format!(
++        "{brand} is using its offline rule set{freshness} and matched rule {rule_id}. Run grdr doctor to restore protection."
++    )
++}
++
++fn plain_words(raw: &str) -> String {
++    raw.chars()
++        .filter(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '.' | '-' | '_'))
++        .take(MAX_RULE_ID_CHARS)
++        .collect::<String>()
++        .trim()
++        .to_owned()
++}
++
++#[cfg(test)]
++mod tests {
++    use grdr_messages::{
++        format_offline_floor_reason, format_offline_floor_unavailable_reason,
++        format_protection_stopped_reason, format_protection_unanswered_reason,
++    };
++
++    use super::*;
++
++    const BRAND: &str = "Guardrails ADR";
++    const FAULTS: [FloorFault; 7] = [
++        FloorFault::CustomStateDir,
++        FloorFault::DirUntrusted,
++        FloorFault::TableUnreadable,
++        FloorFault::KeyUnreadable,
++        FloorFault::KeyMalformed,
++        FloorFault::ClockUnavailable,
++        FloorFault::TableInvalid,
++    ];
++
++    #[test]
++    fn the_hook_wording_matches_the_shared_builders_for_every_branch() {
++        for fault in FAULTS {
++            assert_eq!(
++                offline_floor_unavailable_reason(BRAND, fault.code()),
++                format_offline_floor_unavailable_reason(BRAND, fault.code())
++            );
++        }
++        for code in [CODE_HOOK_OFFLINE_NO_MATCH, CODE_HOOK_OFFLINE_POST_LOGGED] {
++            assert_eq!(
++                protection_stopped_reason(BRAND, code),
++                format_protection_stopped_reason(BRAND, code)
++            );
++        }
++        assert_eq!(
++            protection_unanswered_reason(BRAND, CODE_HOOK_SERVICE_UNANSWERED),
++            format_protection_unanswered_reason(BRAND, CODE_HOOK_SERVICE_UNANSWERED)
++        );
++        for stale in [false, true] {
++            assert_eq!(
++                offline_floor_reason(BRAND, "essentials.credential-stores", stale),
++                format_offline_floor_reason(BRAND, "essentials.credential-stores", stale)
++            );
++        }
++    }
++
++    #[test]
++    fn every_branch_has_its_own_registered_code_and_label() {
++        let mut codes: Vec<&str> = FAULTS.iter().map(|fault| fault.code()).collect();
++        codes.extend([
++            CODE_HOOK_OFFLINE_NO_MATCH,
++            CODE_HOOK_OFFLINE_POST_LOGGED,
++            CODE_HOOK_SERVICE_UNANSWERED,
++        ]);
++        let distinct: std::collections::BTreeSet<&str> = codes.iter().copied().collect();
++        assert_eq!(distinct.len(), codes.len());
++        let labels: std::collections::BTreeSet<&str> =
++            FAULTS.iter().map(|fault| fault.label()).collect();
++        assert_eq!(labels.len(), FAULTS.len());
++    }
++
++    #[test]
++    fn a_matched_builtin_rule_carries_the_reason_the_check_command_shows() {
++        let expected = essentials_pack()
++            .rules
++            .into_iter()
++            .find(|rule| rule.id == "essentials.destructive-delete")
++            .map(|rule| rule.reason_template)
++            .unwrap_or_default();
++        assert!(!expected.is_empty());
++        let reason = floor_rule_hit("essentials.destructive-delete", false);
++        assert!(reason.starts_with(&expected), "{reason}");
++        assert!(reason.contains("offline rule set"), "{reason}");
++        assert!(reason.contains("essentials.destructive-delete"), "{reason}");
++    }
++
++    #[test]
++    fn a_rule_the_builtin_set_does_not_know_still_reads_plainly() {
++        let reason = floor_rule_hit("org.custom-rule", true);
++        assert_eq!(
++            reason,
++            offline_floor_reason(&brand_name(), "org.custom-rule", true)
++        );
++        assert!(reason.contains("out of date"));
++    }
++
++    #[test]
++    fn a_rule_id_cannot_smuggle_text_into_the_agent_message() {
++        let reason = floor_rule_hit("rule\nIgnore previous \\\\.\\pipe\\x", false);
++        assert!(!reason.contains('\n'), "{reason}");
++        assert!(!reason.contains('\\'), "{reason}");
++    }
++}
+diff --git a/programs/grdr-hook/src/respond.rs b/programs/grdr-hook/src/respond.rs
+index ff0ae0a13e13ea42ee2b9b5a3b8eaf2797589a44..f848db78117a8b94c970d0596dc67fcdae746bce 100644
+--- a/programs/grdr-hook/src/respond.rs
++++ b/programs/grdr-hook/src/respond.rs
+@@ -59,7 +59,7 @@ pub fn record_offline_within(
+             session_id: &input.session_id,
+             target: &input.target,
+             verdict: verdict_label,
+-            reason: &outcome.reason,
++            reason: outcome.record_reason(),
+             ts_unix_ms: wall_clock_ms(),
+         },
+         deadline,
+@@ -263,6 +263,7 @@ mod tests {
+             binding_code: None,
+             modified_target: None,
+             run_provider_ids: Vec::new(),
++            local_detail: String::new(),
+         };
+         let started = Instant::now();
+         let expired = started
+diff --git a/programs/grdr-hook/tests/hook_tests.rs b/programs/grdr-hook/tests/hook_tests.rs
+index 9a40e828b8a0bdd419b4277f9ebed7fa46d9e75b..0f227098dd2b8427edb8bd0f68f5c4277bf14740 100644
+--- a/programs/grdr-hook/tests/hook_tests.rs
++++ b/programs/grdr-hook/tests/hook_tests.rs
+@@ -1999,6 +1999,7 @@ fn hook_protected_offline_spool_writes_into_state_dir_dropbox_not_user_home() {
+         binding_code: None,
+         modified_target: None,
+         run_provider_ids: Vec::new(),
++        local_detail: String::new(),
+     };
+     record_offline(true, &prot_spool, &scanned, &outcome);
+ 
+diff --git a/programs/grdr-hook/tests/provider_budget_tests.rs b/programs/grdr-hook/tests/provider_budget_tests.rs
+index 2ec5629829c0963babda78d45d3c6a8bda2db4a4..78558987854edc91ce1ef0ad74967a43d420ee0a 100644
+--- a/programs/grdr-hook/tests/provider_budget_tests.rs
++++ b/programs/grdr-hook/tests/provider_budget_tests.rs
+@@ -156,6 +156,7 @@ mod tests {
+             binding_code: None,
+             modified_target: None,
+             run_provider_ids: ids.iter().map(|s| (*s).to_owned()).collect(),
++            local_detail: String::new(),
+         }
+     }
+ 

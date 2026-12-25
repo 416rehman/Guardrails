@@ -1,0 +1,17 @@
+# worktree: E:/guardrails-build/wt-1245-src
+# branch: fix/1245-hardening
+# base: 4af91ec597d55ee4696639058a365eca3f63c11c
+# apply: git checkout 4af91ec597d55ee4696639058a365eca3f63c11c && git apply --index guardrails-build-wt-1245-src.patch
+diff --git a/docs/product/reference/_generated/error-codes.md b/docs/product/reference/_generated/error-codes.md
+index ca6c110b945c3047d11e1d1b3539e3bbaa4570ff..b84270c719a9332f933ada87e514c2e80830b7f1 100644
+--- a/docs/product/reference/_generated/error-codes.md
++++ b/docs/product/reference/_generated/error-codes.md
+@@ -19,7 +19,7 @@ title: Registered Error Codes
+ 
+ # Registered Error Codes (`contracts/codes/registry.toml`)
+ 
+-Generated automatically from `contracts/codes/registry.toml` (773 registered codes).
++Generated automatically from `contracts/codes/registry.toml` (774 registered codes).
+ 
+ | Code | Owner Crate | Source File |
+ | --- | --- | --- |

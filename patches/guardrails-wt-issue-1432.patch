@@ -1,0 +1,875 @@
+# worktree: E:/guardrails-wt/issue-1432
+# branch: chore/1432-untrack-generated-files
+# base: 0f01a4febc704bb87bcea2b656b53aa3b73d6437
+# apply: git checkout 0f01a4febc704bb87bcea2b656b53aa3b73d6437 && git apply --index guardrails-wt-issue-1432.patch
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 736d866ce49951e7dc7b0f675d690316b86f2c40..f5d30e06c2b3f651e8f35293da94fc44e70e2f1f 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -1484,8 +1484,10 @@ jobs:
+           RELEASES: ${{ inputs.releases_json || '[]' }}
+         run: |
+           crates=$(cargo metadata --locked --no-deps --format-version 1 \
+-            | jq -c '[.packages[] | {name, version, dir: (.manifest_path | sub("/Cargo.toml$"; ""))}]')
++            | jq -c '[.packages[] | {name, version, dir: (.manifest_path | sub("/Cargo.toml$"; "")), sources: (.metadata.grdr.package_sources // {})}]')
+           args=()
++          staged_args=()
++          staged_dirs=()
+           : > crate-map.tsv
+           while IFS='|' read -r path tag; do
+             [ -z "$path" ] && continue
+@@ -1498,12 +1500,29 @@ jobs:
+             if [ -n "$match" ]; then
+               pkg_name="${match%%|*}"
+               pkg_ver="${match#*|}"
+-              args+=(--package "$pkg_name")
++              sources=$(jq -r --arg dir "$target_dir" '.[] | select(.dir == $dir) | .sources | to_entries[] | "\(.key)|\(.value)"' <<< "$crates")
++              if [ -n "$sources" ]; then
++                while IFS='|' read -r dest src; do
++                  rm -rf "${target_dir:?}/$dest"
++                  mkdir -p "$target_dir/$dest"
++                  (cd "$GITHUB_WORKSPACE/$src" && find . -type f -name '*.proto' -exec cp --parents {} "$target_dir/$dest/" \;)
++                  staged_dirs+=("$target_dir/$dest")
++                done <<< "$sources"
++                staged_args+=(--package "$pkg_name")
++              else
++                args+=(--package "$pkg_name")
++              fi
+               printf '%s|%s|%s\n' "$pkg_name" "$pkg_ver" "$tag" >> crate-map.tsv
+             fi
+           done < <(jq -r '.[] | "\(.path)|\(.tag)"' <<< "$RELEASES")
+-          if [ "${#args[@]}" -gt 0 ]; then
+-            cargo package --locked --no-verify "${args[@]}"
++          if [ "${#args[@]}" -gt 0 ] || [ "${#staged_args[@]}" -gt 0 ]; then
++            if [ "${#args[@]}" -gt 0 ]; then
++              cargo package --locked --no-verify "${args[@]}"
++            fi
++            if [ "${#staged_args[@]}" -gt 0 ]; then
++              cargo package --locked "${staged_args[@]}"
++              rm -rf "${staged_dirs[@]}"
++            fi
+             while IFS='|' read -r pkg_name pkg_ver tag; do
+               [ -z "$pkg_name" ] && continue
+               crate="target/package/${pkg_name}-${pkg_ver}.crate"
+diff --git a/.gitignore b/.gitignore
+index bcda765abf64372cfe528e81ad3a8bcae6b0dfc4..6a318739ee89f636f41aa24cc431154b20be52d7 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -28,3 +28,4 @@ resources/docs/blob-report/
+ 
+ # Build output derived from committed sources; each is regenerated where it is used
+ docs/product/reference/_generated/
++crates/grdr-proto/proto/
+diff --git a/Cargo.lock b/Cargo.lock
+index cc9d98313ddbc2362fae63326b9a3de2cfa13b49..b5d609ef8040e1957a872e3135f892bbcc8435b9 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4510,6 +4510,7 @@ dependencies = [
+  "grdr-model",
+  "grdr-proto",
+  "grdr-schema",
++ "protox",
+  "serde",
+  "serde_json",
+  "thiserror 2.0.21",
+diff --git a/crates/grdr-kit-schema/build.rs b/crates/grdr-kit-schema/build.rs
+index d904fa578dc34b6d35e3ea1e3222fb971e8c47f2..c652368c3e2cd9c5a996b3f451ee034a9969dd8d 100644
+--- a/crates/grdr-kit-schema/build.rs
++++ b/crates/grdr-kit-schema/build.rs
+@@ -6,8 +6,20 @@
+ 
+ include!("../grdr-proto/build_descriptor.rs");
+ 
++use std::env;
++use std::path::PathBuf;
++
++const WORKSPACE_PROTO_DIR: &str = "../../contracts/proto";
++const DESCRIPTOR_FILE: &str = "proto.binpb";
++
+ fn main() -> Result<(), Box<dyn Error>> {
++    let proto_root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?).join(WORKSPACE_PROTO_DIR);
+     println!("cargo:rerun-if-changed=build.rs");
+     println!("cargo:rerun-if-changed=../grdr-proto/build_descriptor.rs");
+-    write_descriptor_set()
++    println!("cargo:rerun-if-changed={}", proto_root.display());
++    fs::write(
++        PathBuf::from(env::var("OUT_DIR")?).join(DESCRIPTOR_FILE),
++        compile_descriptor_set(&proto_root)?,
++    )?;
++    Ok(())
+ }
+diff --git a/crates/grdr-proto/AGENTS.md b/crates/grdr-proto/AGENTS.md
+index 5006da8907bfa42031e339e8ae2fff56fcf694c6..d142ebee08370159f090bf7be479eac370f450bb 100644
+--- a/crates/grdr-proto/AGENTS.md
++++ b/crates/grdr-proto/AGENTS.md
+@@ -16,7 +16,7 @@ Generated Rust types for every `grdr.*` protobuf package (design/03 section 2).
+ - No panic path in non-test code: the workspace clippy deny lints (`unwrap_used`, `expect_used`, `panic`, `indexing_slicing` and the rest of the root table).
+ - No `unsafe`: the workspace lints forbid it.
+ - Formats no text a person or an agent reads (`renders = "none"`).
+-- `build.rs` compiles `contracts/proto` into the embedded descriptor set (ADR-0060): no copy is committed, and a `.proto` file that does not compile fails the build.
++- `build.rs` compiles `contracts/proto` into the embedded descriptor set (ADR-0060): no copy is committed, and a `.proto` file that does not compile fails the build. In a packaged crate it reads the `proto/` folder the release job stages instead; delete a stale `proto/` from a clone, because it shadows `contracts/proto`.
+ - Its generated protobuf codec is the one decoder ARCH-004 admits in every privileged closure (`architecture.toml` `[[arch004.decoder]]`).
+ 
+ ## Allowed dependencies
+diff --git a/crates/grdr-proto/Cargo.toml b/crates/grdr-proto/Cargo.toml
+index 1ec8e04c11796b60c721b9f1c0bf589887c438f5..22c00f1b1db5edfe4540440516cf961294c5fedf 100644
+--- a/crates/grdr-proto/Cargo.toml
++++ b/crates/grdr-proto/Cargo.toml
+@@ -4,6 +4,7 @@ version = "0.1.0"
+ edition = "2024"
+ license = "Apache-2.0"
+ readme = "README.md"
++include = ["/src", "/proto", "/build.rs", "/build_descriptor.rs", "/README.md"]
+ 
+ [package.metadata.grdr]
+ layer = 0
+@@ -11,6 +12,9 @@ privilege = "none"
+ surface = "public"
+ renders = "none"
+ 
++[package.metadata.grdr.package_sources]
++proto = "contracts/proto"
++
+ [dependencies]
+ prost = { workspace = true }
+ serde = { workspace = true }
+diff --git a/crates/grdr-proto/build.rs b/crates/grdr-proto/build.rs
+index cf2c7f8e4b53d8261153c2f4050aa6f7d21ed7d3..16bc6f38c7ea97004c3a2c85db89bcf4c257724b 100644
+--- a/crates/grdr-proto/build.rs
++++ b/crates/grdr-proto/build.rs
+@@ -1,12 +1,35 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-//! Builds the embedded protobuf descriptor set from `contracts/proto`.
++//! Builds the embedded protobuf descriptor set from the `.proto` sources (ADR-0060).
++//!
++//! A packaged crate carries its own sources in `proto/`, staged by the release job; the workspace
++//! reads `contracts/proto`. Both are located from `CARGO_MANIFEST_DIR`, so a vendored copy never
++//! compiles the sources of the project that vendors it.
+ 
+ include!("build_descriptor.rs");
+ 
++use std::env;
++use std::path::PathBuf;
++
++const PACKAGED_PROTO_DIR: &str = "proto";
++const WORKSPACE_PROTO_DIR: &str = "../../contracts/proto";
++const DESCRIPTOR_FILE: &str = "proto.binpb";
++
+ fn main() -> Result<(), Box<dyn Error>> {
++    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
++    let packaged = manifest_dir.join(PACKAGED_PROTO_DIR);
++    let proto_root = if packaged.is_dir() {
++        packaged
++    } else {
++        manifest_dir.join(WORKSPACE_PROTO_DIR)
++    };
+     println!("cargo:rerun-if-changed=build.rs");
+     println!("cargo:rerun-if-changed=build_descriptor.rs");
+-    write_descriptor_set()
++    println!("cargo:rerun-if-changed={}", proto_root.display());
++    fs::write(
++        PathBuf::from(env::var("OUT_DIR")?).join(DESCRIPTOR_FILE),
++        compile_descriptor_set(&proto_root)?,
++    )?;
++    Ok(())
+ }
+diff --git a/crates/grdr-proto/build_descriptor.rs b/crates/grdr-proto/build_descriptor.rs
+index 88f0bd45874e00a2f3cd07b65255515b20bc963a..85044da682da15c4e4dfd5ef54a76bab3928657c 100644
+--- a/crates/grdr-proto/build_descriptor.rs
++++ b/crates/grdr-proto/build_descriptor.rs
+@@ -1,36 +1,28 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-// Compiles `contracts/proto` into one `FileDescriptorSet` at `$OUT_DIR/proto.binpb`, with imports
+-// and source info kept. Included by the build script of every crate that embeds the descriptor, so
+-// the set is a pure function of the `.proto` sources and no copy is committed.
++// Compiles a tree of `.proto` sources into one encoded `FileDescriptorSet`, with imports and source
++// info kept. Included by the build scripts of the crates that embed the descriptor and by
++// `grdr-schema-lint`, which compiles each tree it checks, so the set is a pure function of the
++// sources and no copy is committed.
+ 
+-use std::env;
+ use std::error::Error;
+ use std::fs;
+-use std::path::{Path, PathBuf};
++use std::path::Path;
+ 
+-const PROTO_ROOT_REL: &str = "../../contracts/proto";
+ const PROTO_EXTENSION: &str = "proto";
+-const DESCRIPTOR_FILE: &str = "proto.binpb";
+ 
+-fn write_descriptor_set() -> Result<(), Box<dyn Error>> {
+-    println!("cargo:rerun-if-changed={PROTO_ROOT_REL}");
+-    let proto_root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?).join(PROTO_ROOT_REL);
++pub(crate) fn compile_descriptor_set(proto_root: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+     let mut files = Vec::new();
+-    collect_proto_files(&proto_root, &proto_root, &mut files)?;
++    collect_proto_files(proto_root, proto_root, &mut files)?;
+     files.sort();
+     if files.is_empty() {
+         return Err(format!("no .proto files under {}", proto_root.display()).into());
+     }
+-    let mut compiler = protox::Compiler::new([&proto_root])?;
++    let mut compiler = protox::Compiler::new([proto_root])?;
+     compiler.include_imports(true).include_source_info(true);
+     compiler.open_files(&files)?;
+-    fs::write(
+-        PathBuf::from(env::var("OUT_DIR")?).join(DESCRIPTOR_FILE),
+-        compiler.encode_file_descriptor_set(),
+-    )?;
+-    Ok(())
++    Ok(compiler.encode_file_descriptor_set())
+ }
+ 
+ fn collect_proto_files(
+diff --git a/crates/grdr-proto/src/common/enum_tables.rs b/crates/grdr-proto/src/common/enum_tables.rs
+index 8ad8abb27c53f1c1e13eb4130c9b823984b77936..33c2fd6efb62e55ad5a770870ca37ce304b4c894 100644
+--- a/crates/grdr-proto/src/common/enum_tables.rs
++++ b/crates/grdr-proto/src/common/enum_tables.rs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+-// @generated by grdr-proto enum_codegen from descriptors/proto.binpb; do not edit.
++// @generated by grdr-proto enum_codegen from contracts/proto; do not edit.
+ use crate::enum_table::{EnumValueEntry, EnumValueTable, FilterableEnumField};
+ 
+ pub static ACTION_CLASS_VALUES: EnumValueTable = EnumValueTable {
+diff --git a/crates/grdr-proto/src/enum_codegen.rs b/crates/grdr-proto/src/enum_codegen.rs
+index 35afc140eccfbaba4bd4efaf75a28e443ee047ca..b1dee76ab80f42a3feba62f3e58e0f67772e057e 100644
+--- a/crates/grdr-proto/src/enum_codegen.rs
++++ b/crates/grdr-proto/src/enum_codegen.rs
+@@ -16,7 +16,7 @@ const COMMON_PACKAGE_DOT: &str = ".grdr.common.v1alpha1.";
+ const SPDX_LICENCE: &str = concat!("SPDX-", "License-Identifier");
+ const SPDX_COPYRIGHT: &str = concat!("SPDX-", "FileCopyrightText");
+ const GENERATED_HEADER: &str =
+-    "// @generated by grdr-proto enum_codegen from descriptors/proto.binpb; do not edit.\n";
++    "// @generated by grdr-proto enum_codegen from contracts/proto; do not edit.\n";
+ 
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ struct CollectedValue {
+diff --git a/crates/grdr-schema-lint/Cargo.toml b/crates/grdr-schema-lint/Cargo.toml
+index 4754252ea29dca6e88d87aff944df19696763d5c..ca8b6430cc33d47a1541f40ef164ff1560f28475 100644
+--- a/crates/grdr-schema-lint/Cargo.toml
++++ b/crates/grdr-schema-lint/Cargo.toml
+@@ -15,6 +15,7 @@ cedar-policy = { workspace = true }
+ grdr-model = { workspace = true }
+ grdr-proto = { workspace = true }
+ grdr-schema = { workspace = true, features = ["cedar"] }
++protox = { workspace = true }
+ serde = { workspace = true }
+ serde_json = { workspace = true }
+ thiserror = { workspace = true }
+diff --git a/crates/grdr-schema-lint/src/descriptor_compile.rs b/crates/grdr-schema-lint/src/descriptor_compile.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..de968874ad71dbc58f76de066200d923fa64f273
+--- /dev/null
++++ b/crates/grdr-schema-lint/src/descriptor_compile.rs
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++//! Compiles the `contracts/proto` of the tree being checked, with the compiler `grdr-proto` embeds
++//! (ADR-0060), so a descriptor is always a function of that tree's sources.
++
++use std::path::Path;
++
++use grdr_proto::descriptor::{DescriptorSet, decode_descriptor_set};
++
++use crate::LintError;
++
++mod shared {
++    include!("../../grdr-proto/build_descriptor.rs");
++}
++
++pub(crate) fn compile_proto_root(proto_root: &Path) -> Result<DescriptorSet, LintError> {
++    let proto_violation = |detail: String| LintError::ProtoViolation {
++        file: "contracts/proto".into(),
++        detail,
++    };
++    let encoded = shared::compile_descriptor_set(proto_root)
++        .map_err(|error| proto_violation(error.to_string()))?;
++    decode_descriptor_set(&encoded).map_err(|error| proto_violation(error.to_string()))
++}
+diff --git a/crates/grdr-schema-lint/src/io_safe.rs b/crates/grdr-schema-lint/src/io_safe.rs
+index fe7b0a895f56fd42324603bb060d00b5b1460660..f7c3318555637851316b8c2bf374ed4bdd385029 100644
+--- a/crates/grdr-schema-lint/src/io_safe.rs
++++ b/crates/grdr-schema-lint/src/io_safe.rs
+@@ -5,12 +5,11 @@
+ use std::fs;
+ use std::path::Path;
+ 
+-use grdr_proto::descriptor::load_embedded_descriptor_set;
+-
+ use crate::capture_toml::{
+     CaptureConfig, ReclassificationEntry, parse_capture_toml, parse_reclassifications_toml,
+     validate_capture_sl13,
+ };
++use crate::descriptor_compile::compile_proto_root;
+ use crate::descriptor_env::ResolvedSchemaContext;
+ use crate::descriptor_lint::check_descriptor_set;
+ pub(crate) use crate::io_safe_fs::{
+@@ -58,10 +57,7 @@ pub(crate) fn run_descriptor_and_capture_checks(
+     let mut disk_paths = Vec::new();
+     collect_proto_rel_paths(&canon_proto, &canon_proto, 0, &mut disk_paths)?;
+ 
+-    let set = load_embedded_descriptor_set().map_err(|e| LintError::ProtoViolation {
+-        file: "contracts/proto".into(),
+-        detail: e.to_string(),
+-    })?;
++    let set = compile_proto_root(&canon_proto)?;
+ 
+     let foreign_raw = read_bounded_regular_file(
+         canon_root,
+@@ -165,6 +161,12 @@ fn collect_proto_rel_paths(
+             && path.extension().and_then(|s| s.to_str()) == Some("proto")
+             && let Ok(rel) = path.strip_prefix(base)
+         {
++            if meta.len() > MAX_LINT_FILE_BYTES {
++                return Err(LintError::Io {
++                    path: path.display().to_string(),
++                    detail: format!("proto source exceeds {MAX_LINT_FILE_BYTES} bytes"),
++                });
++            }
+             out.push(rel.to_string_lossy().replace('\\', "/"));
+         }
+     }
+diff --git a/crates/grdr-schema-lint/src/lib.rs b/crates/grdr-schema-lint/src/lib.rs
+index 75c3faaceba523de2df6a72627e5ef2048f48dbb..6702f9ee57f4ee04a195780e61236dfd47f7b68f 100644
+--- a/crates/grdr-schema-lint/src/lib.rs
++++ b/crates/grdr-schema-lint/src/lib.rs
+@@ -7,6 +7,7 @@ pub mod capture_toml;
+ pub mod cedar_lint;
+ pub mod codegen;
+ mod codegen_capture;
++mod descriptor_compile;
+ pub mod descriptor_env;
+ pub(crate) mod descriptor_env_checks;
+ pub mod descriptor_lint;
+diff --git a/crates/grdr-schema-lint/src/proto_lint.rs b/crates/grdr-schema-lint/src/proto_lint.rs
+index a83f76bcb2b2a06d25ce896588ea9e22832418c6..251141a1f0b8fe37a05b0926e5dd907671d3ed79 100644
+--- a/crates/grdr-schema-lint/src/proto_lint.rs
++++ b/crates/grdr-schema-lint/src/proto_lint.rs
+@@ -158,7 +158,7 @@ pub fn lint_proto_source_with_namespace(
+ }
+ 
+ #[allow(clippy::too_many_arguments)]
+-pub(crate) fn check_proto_sources_against_descriptors(
++pub fn check_proto_sources_against_descriptors(
+     canon_proto: &Path,
+     set: &DescriptorSet,
+     namespace: &str,
+diff --git a/crates/grdr-schema-lint/tests/adversarial_r3.rs b/crates/grdr-schema-lint/tests/adversarial_r3.rs
+index 380c76ad78dc49445eed2bb2edd154e4fbc0716e..4d96451504e08a45100878322e18d49de6968995 100644
+--- a/crates/grdr-schema-lint/tests/adversarial_r3.rs
++++ b/crates/grdr-schema-lint/tests/adversarial_r3.rs
+@@ -13,6 +13,7 @@ use grdr_schema_lint::{
+     ReclassificationEntry, check_capture_only, check_descriptor_set, check_manifests,
+     check_registry_only, compare_schemas_sl12, generate_capture_rs, generate_registry_rs,
+     lint_repo_root, parse_capture_toml, parse_reclassifications_toml,
++    proto_lint::check_proto_sources_against_descriptors,
+ };
+ 
+ type TestRes = Result<(), Box<dyn Error>>;
+@@ -672,7 +673,7 @@ fn rejects_dot_dir_mapentry_transitive_content_off_prefix_and_source_drift() ->
+         ),
+     )?;
+ 
+-    // Copy real repo files into temp dir and test (a) off-prefix .proto and (b) source vs embedded descriptor option drift.
++    // Copy real repo files into temp dir and test (a) off-prefix .proto and (b) a source edit the generated artifacts do not follow.
+     let root = repo_root();
+     let tmp = std::env::temp_dir().join(format!("grdr_lint_parity_{}", std::process::id()));
+     let _ = fs::remove_dir_all(&tmp);
+@@ -711,7 +712,7 @@ fn rejects_dot_dir_mapentry_transitive_content_off_prefix_and_source_drift() ->
+     )?;
+     let _ = fs::remove_dir_all(tmp.join("contracts/proto/rogue"));
+ 
+-    // (b) Source vs embedded descriptor drift: change a field number in a source .proto the descriptor was not built from.
++    // (b) A source edit that the generated artifacts do not follow: change a field number in a source .proto.
+     let target_proto = tmp.join("contracts/proto/grdr/common/v1alpha1/ids.proto");
+     let orig = fs::read_to_string(&target_proto)?;
+     let mutated_src = orig
+@@ -722,7 +723,7 @@ fn rejects_dot_dir_mapentry_transitive_content_off_prefix_and_source_drift() ->
+     let rep_drift = lint_repo_root(&tmp)?;
+     check(
+         !rep_drift.is_clean(),
+-        "source vs embedded descriptor drift must fail lint_repo_root",
++        "a source edit without its generated artifacts must fail lint_repo_root",
+     )?;
+ 
+     let _ = fs::remove_dir_all(&tmp);
+@@ -1076,6 +1077,19 @@ fn round4_source_parity_rpc_oneof_extendee_whitespace_boundary_and_suffix() -> T
+         "baseline parity copy must be clean",
+     )?;
+ 
++    // A tree's own descriptor is compiled from its sources, so each mutated source is compared
++    // with the descriptor of the unmutated tree to exercise the text parser against it.
++    let (base_set, base_paths, foreign, brand, surfaces, _) = live_raw()?;
++    let base_ctx = check_descriptor_set(
++        &base_set,
++        &base_paths,
++        &foreign,
++        &brand,
++        &surfaces,
++        &mut Vec::new(),
++    )?;
++    let canon_proto = fs::canonicalize(tmp.join("contracts/proto"))?;
++
+     let check_mutation = |rel: &str, find: &str, replace: &str, needle: &str| -> TestRes {
+         let p = tmp.join(rel);
+         let orig = fs::read_to_string(&p)?;
+@@ -1084,14 +1098,21 @@ fn round4_source_parity_rpc_oneof_extendee_whitespace_boundary_and_suffix() -> T
+             format!("pattern `{find}` missing in `{rel}`"),
+         )?;
+         fs::write(&p, orig.replacen(find, replace, 1))?;
+-        let rep = lint_repo_root(&tmp)?;
++        let mut findings = Vec::new();
++        let parity = check_proto_sources_against_descriptors(
++            &canon_proto,
++            &base_set,
++            &base_ctx.namespace,
++            &base_ctx.options_ext,
++            &base_ctx.dc_wire_to_num,
++            &base_ctx.ck_wire_to_num,
++            &mut findings,
++        );
+         fs::write(&p, &orig)?;
++        parity?;
+         check(
+-            !rep.is_clean() && rep.findings.iter().any(|f| f.message.contains(needle)),
+-            format!(
+-                "expected `{needle}` on `{rel}` mutation, got {:?}",
+-                rep.findings
+-            ),
++            findings.iter().any(|f| f.message.contains(needle)),
++            format!("expected `{needle}` on `{rel}` mutation, got {findings:?}"),
+         )
+     };
+ 
+diff --git a/crates/grdr-schema-lint/tests/compare_roots.rs b/crates/grdr-schema-lint/tests/compare_roots.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0f04a8f0c732559855379c9b7abef445c4c878f
+--- /dev/null
++++ b/crates/grdr-schema-lint/tests/compare_roots.rs
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++//! `compare_roots` builds each tree's descriptor from that tree's own `contracts/proto` (ADR-0060),
++//! so SL12 sees a field-level change between a base tree and a head tree.
++
++use std::collections::BTreeSet;
++use std::error::Error;
++use std::fs;
++use std::path::{Path, PathBuf};
++
++use grdr_schema_lint::{SchemaCompareReport, compare_roots};
++
++type TestRes = Result<(), Box<dyn Error>>;
++
++const TRACE_CONTEXT_PROTO: &str = "contracts/proto/grdr/common/v1alpha1/ids.proto";
++const RECLASSIFICATIONS: &str = "crates/grdr-schema/reclassifications.toml";
++const TRACE_ID_TARGET: &str = "grdr.common.v1alpha1.TraceContext.trace_id";
++const ACCEPTED_RFC: &str = "0099";
++
++const COPIED_PATHS: [&str; 5] = [
++    "contracts/proto",
++    "contracts/surfaces.toml",
++    "contracts/interface/brand/brand.toml",
++    "crates/grdr-schema",
++    "crates/grdr-schema-lint/foreign_files.toml",
++];
++
++struct StagedTree(PathBuf);
++
++impl StagedTree {
++    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
++        let dir =
++            std::env::temp_dir().join(format!("grdr_compare_roots_{label}_{}", std::process::id()));
++        let _ = fs::remove_dir_all(&dir);
++        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
++        for rel in COPIED_PATHS {
++            copy_path(&root.join(rel), &dir.join(rel))?;
++        }
++        Ok(Self(dir))
++    }
++
++    fn path(&self) -> &Path {
++        &self.0
++    }
++
++    fn replace_in(&self, rel: &str, from: &str, to: &str) -> TestRes {
++        let file = self.0.join(rel);
++        let original = fs::read_to_string(&file)?;
++        let edited = original.replacen(from, to, 1);
++        if edited == original {
++            return Err(format!("`{from}` not found in {rel}").into());
++        }
++        fs::write(file, edited)?;
++        Ok(())
++    }
++
++    fn append_to(&self, rel: &str, extra: &str) -> TestRes {
++        let file = self.0.join(rel);
++        let mut text = fs::read_to_string(&file)?;
++        text.push_str(extra);
++        fs::write(file, text)?;
++        Ok(())
++    }
++}
++
++impl Drop for StagedTree {
++    fn drop(&mut self) {
++        let _ = fs::remove_dir_all(&self.0);
++    }
++}
++
++fn copy_path(src: &Path, dst: &Path) -> TestRes {
++    if src.is_dir() {
++        fs::create_dir_all(dst)?;
++        for entry in fs::read_dir(src)? {
++            let entry = entry?;
++            copy_path(&entry.path(), &dst.join(entry.file_name()))?;
++        }
++    } else {
++        if let Some(parent) = dst.parent() {
++            fs::create_dir_all(parent)?;
++        }
++        fs::copy(src, dst)?;
++    }
++    Ok(())
++}
++
++fn check(condition: bool, message: String) -> TestRes {
++    if condition {
++        Ok(())
++    } else {
++        Err(message.into())
++    }
++}
++
++fn accepted() -> BTreeSet<String> {
++    BTreeSet::from([ACCEPTED_RFC.to_owned()])
++}
++
++fn sl12_messages(report: &SchemaCompareReport) -> Vec<&str> {
++    report
++        .findings
++        .iter()
++        .filter(|finding| finding.message.starts_with("SL12:"))
++        .map(|finding| finding.message.as_str())
++        .collect()
++}
++
++fn reclassify_trace_id_entry() -> String {
++    format!(
++        "\n[[field]]\ntarget = \"{TRACE_ID_TARGET}\"\nfrom = \"structural\"\nto = \"derived\"\nrfc = \"{ACCEPTED_RFC}\"\nseat = \"persona-privacy-officer\"\njustification = \"trace ids are derived from the request\"\n"
++    )
++}
++
++fn reclassify_trace_id(tree: &StagedTree) -> TestRes {
++    tree.replace_in(
++        TRACE_CONTEXT_PROTO,
++        "string trace_id = 1 [(data_class) = DATA_CLASS_STRUCTURAL]",
++        "string trace_id = 1 [(data_class) = DATA_CLASS_DERIVED]",
++    )
++}
++
++#[test]
++fn identical_trees_have_no_sl12_finding() -> TestRes {
++    let base = StagedTree::new("same_base")?;
++    let head = StagedTree::new("same_head")?;
++    let report = compare_roots(base.path(), head.path(), &accepted())?;
++    let messages = sl12_messages(&report);
++    check(
++        messages.is_empty(),
++        format!("expected no SL12 finding, got {messages:?}"),
++    )
++}
++
++#[test]
++fn head_data_class_change_needs_a_reclassification_entry() -> TestRes {
++    let base = StagedTree::new("class_base")?;
++    let head = StagedTree::new("class_head")?;
++    reclassify_trace_id(&head)?;
++    let report = compare_roots(base.path(), head.path(), &accepted())?;
++    let messages = sl12_messages(&report);
++    check(
++        messages
++            .iter()
++            .any(|message| message.contains("requires explicit `[[field]]` entry")),
++        format!("expected an SL12 reclassification finding, got {messages:?}"),
++    )
++}
++
++#[test]
++fn head_data_class_change_with_an_accepted_entry_passes() -> TestRes {
++    let base = StagedTree::new("entry_base")?;
++    let head = StagedTree::new("entry_head")?;
++    reclassify_trace_id(&head)?;
++    head.append_to(RECLASSIFICATIONS, &reclassify_trace_id_entry())?;
++    let report = compare_roots(base.path(), head.path(), &accepted())?;
++    let messages = sl12_messages(&report);
++    check(
++        messages.is_empty(),
++        format!("expected no SL12 finding, got {messages:?}"),
++    )
++}
++
++#[test]
++fn head_wire_tag_reuse_is_reported() -> TestRes {
++    let base = StagedTree::new("tag_base")?;
++    let head = StagedTree::new("tag_head")?;
++    head.replace_in(
++        TRACE_CONTEXT_PROTO,
++        "string trace_id = 1 [",
++        "string renamed_trace_id = 1 [",
++    )?;
++    let report = compare_roots(base.path(), head.path(), &accepted())?;
++    let messages = sl12_messages(&report);
++    check(
++        messages
++            .iter()
++            .any(|message| message.contains("cannot be reused")),
++        format!("expected an SL12 wire tag finding, got {messages:?}"),
++    )
++}
+diff --git a/docs/crates/README.md b/docs/crates/README.md
+index 00181e9c14f927ea0e562e558aa1a442c515cc37..d641394fd27b169dcb0cd6551607a48058afd040 100644
+--- a/docs/crates/README.md
++++ b/docs/crates/README.md
+@@ -11,4 +11,4 @@ Every crate under `crates/` declares `[package.metadata.grdr]` (`layer`, `privil
+ | `4` | `grdr`, `grdr-acp`, `grdr-approve`, `grdr-daemon`, `grdr-engine`, `grdr-hook`, `grdr-infer`, `grdr-interface-gen`, `grdr-mcp`, `grdr-proxy`, `grdr-run`, `grdr-server`, `grdr-tray`, `grdr-updater`, `grdr-uplink` | Endpoint supervisor, CLI, split Console/Operator server host, hook shim, MCP proxy, approval prompt, tray indicator, and updater binaries. |
+ | `tool` | `grdr-conformance`, `grdr-policy-ref`, `grdr-schema-lint` | Workspace conformance runner, policy reference generator, and Cedar schema validation tools. |
+ 
+-See [Workspace Crate Layers](../product/reference/_generated/crate-layers.md) for the live contract index generated from `contracts/architecture.toml`.
++The layer of every crate and its allowed dependencies are declared in [`contracts/architecture.toml`](../../contracts/architecture.toml); `node scripts/check-docs-gen.mjs --write` renders them as a crate-layers page under `docs/product/reference/_generated/`.
+diff --git a/docs/decisions/ADR-0060-generated-descriptor-and-reference-pages-are-built-not-committed.md b/docs/decisions/ADR-0060-generated-descriptor-and-reference-pages-are-built-not-committed.md
+index 0759bfb44c1eca9f380efbcca553303cdde22751..2940070f0284bf1d26528b4beed075d3fbb442b1 100644
+--- a/docs/decisions/ADR-0060-generated-descriptor-and-reference-pages-are-built-not-committed.md
++++ b/docs/decisions/ADR-0060-generated-descriptor-and-reference-pages-are-built-not-committed.md
+@@ -5,7 +5,7 @@
+ - Decided by: chief architect
+ - Spine: D-38, D-60, P14, P17
+ - Requires: [ADR-0052](ADR-0052-grdr-common-v1alpha1-options-and-sp1-crates-adopted-by-rfc-0006.md)
+-- RFC: not required: no public contract changes; the `.proto` sources and the descriptor content are unchanged
++- RFC: not required: the `.proto` sources and the wire format do not change. The embedded descriptor set does change in one respect: `protox` bundles older copies of `google/protobuf/descriptor.proto`, `timestamp.proto` and `duration.proto` than `buf` did, so the three SL10 digests in `crates/grdr-schema-lint/foreign_files.toml` are re-pinned to the copies of `protox` 0.10.0 (RFC 0006 R14a). The chief architect accepts the re-pin in this ADR, and `Cargo.lock` pins the compiler version.
+ - Work items: #1432
+ 
+ ## Context
+@@ -16,18 +16,22 @@ Two generated files were committed although each is a pure function of a committ
+ ## Decision
+ 1. `grdr-proto` and `grdr-kit-schema` compile `contracts/proto` into the descriptor set in their `build.rs`, with the pure-Rust `protox` compiler, keeping imports and source info as the `buf` output did. Readers use `include_bytes!` on `$OUT_DIR/proto.binpb` or the public `grdr_proto::descriptor::FILE_DESCRIPTOR_SET_BYTES`. `grdr-kit-schema` keeps no dependency edge to `grdr-proto` (ADR-0058): both build scripts include one source file, `crates/grdr-proto/build_descriptor.rs`.
+ 2. `scripts/check-docs-gen.mjs` writes the reference pages under `docs/product/reference/_generated/`, which is ignored by git. `node scripts/check-docs.mjs` writes them before it reads the docs tree. The drift check is replaced by two checks: every source parses, and two runs of the generator give identical output.
+-3. `scripts/dev/proto-gate.mjs` no longer builds a descriptor. `buf lint` and `buf breaking` read the sources, and a source that does not compile fails every `cargo build` of the two crates.
+-4. A generated file stays committed only when it has a reader outside the build or is a per-file output that conflicts only where its source does: the OpenAPI descriptions under `contracts/proto/gen/openapi/`, the SDK and interface catalogue outputs, and the enum tables that web code reads.
++3. `grdr-schema-lint` compiles the `contracts/proto` of the tree it checks with the same function, through `protox` as a normal dependency of the tool layer. `check` and `compare` therefore read each tree's own descriptor, and SL12 compares base against head. The embedded set serves product readers only.
++4. `grdr-proto` is a release package and its signed `.crate` must build on its own (design/26, D-41). Its manifest `include` lists a `proto/` folder, and `[package.metadata.grdr.package_sources]` names the repository folder staged there. The release job copies only the `.proto` files into it, packages the crate with verification, and deletes the folder. `build.rs` reads `proto/` when it exists and `../../contracts/proto` otherwise, both located from `CARGO_MANIFEST_DIR` and never by searching upward, so a vendored copy never compiles the sources of the project that vendors it. The folder is ignored by git because a stale one in a clone would shadow the sources. `grdr-kit-schema` is not published and reads the repository folder only.
++5. `scripts/dev/proto-gate.mjs` no longer builds a descriptor. `buf lint` and `buf breaking` read the sources, and a source that does not compile fails every `cargo build` of the two crates.
++6. A generated file stays committed only when it has a reader outside the build or is a per-file output that conflicts only where its source does: the OpenAPI descriptions under `contracts/proto/gen/openapi/`, the SDK and interface catalogue outputs, and the enum tables that web code reads.
+ 
+ ## Enforced by
+ - `scripts/dev/generated-files.test.mjs`: none of the named files is tracked, the generated docs folder is ignored, and two synthetic branches that each add an error code and change a `.proto` conflict only in source files.
+ - `scripts/dev/proto-gate.test.mjs`: the gate never writes a descriptor set.
++- `crates/grdr-schema-lint/tests/compare_roots.rs`: a head tree that reclassifies a field or reuses a wire tag fails SL12 against its base tree, and passes with an accepted `reclassifications.toml` entry.
+ - `crates/grdr-proto/tests/descriptor_parity.rs` and `crates/grdr-kit-schema/tests/descriptor_parity.rs`: the built descriptor matches the Rust codecs and method tables.
+ 
+ ## Consequences
+ - Adding an error code or changing a `.proto` file can no longer conflict through a generated file.
+ - A build host needs no `buf` to compile or test Rust; `buf` stays the lint and compatibility tool of the gate.
+-- `protox` and its closure are admitted as build-time dependencies in `security/supply-chain/admissions.toml`.
++- `protox` and its closure are admitted in `security/supply-chain/admissions.toml`: as a build-time dependency of `grdr-proto` and `grdr-kit-schema`, and as a normal dependency of `grdr-schema-lint`.
++- The release job stages `proto/` in `grdr-proto` before `cargo package`, so that crate is packaged with verification and the other crates keep `--no-verify`.
+ 
+ ## Alternatives rejected
+ - A `build.rs` that runs `buf`: needs a downloaded Go binary at compile time.
+diff --git a/docs/design/04-event-model-and-schemas.md b/docs/design/04-event-model-and-schemas.md
+index 234dc6932815edef2f23104bdb44881da7fa3feb..4ecc567cbe0266f5eceea0a02edaeb28099077d6 100644
+--- a/docs/design/04-event-model-and-schemas.md
++++ b/docs/design/04-event-model-and-schemas.md
+@@ -68,7 +68,7 @@ Naming rules, enforced by `buf lint` (STANDARD) plus `grdr-schema-lint`:
+ 4. No `google.protobuf.Any`, no `Struct`, no free-form map except `native` (the untouched harness payload, class content). No floating point in any field marked `policy_readable`.
+ 5. Field numbers 1 to 15 are kept for envelope and hot payload fields. Field numbers 900 to 999 in every message are reserved for the sealed-field and third-party-proof seams (D-35, D-39) and are used by nothing else.
+ 6. One file per message family; a file never exceeds one category (except `options.proto`, which declares the descriptor-option extensions alongside `DataClass` and `ContentKind` to avoid an import cycle; every other shared family in `grdr.common.v1alpha1` takes its own file and imports `options.proto`; RFC 0006 R1 to R4).
+-7. One options file and import-driven options package (RFC 0006 R1 to R6, SL10). Descriptor-option extensions appear solely at the top level of `proto/<namespace>/common/<version>/options.proto` (never inside a message; the package root comes from `[identity] namespace` in `brand/brand.toml`, `grdr` today, D-66), which declares no messages and imports only `google/protobuf/descriptor.proto`. Every other file in the namespace imports `options.proto` directly (neither `public` nor `weak`) and never imports `google/protobuf/descriptor.proto`. Tools and generators resolve `<options package>.<option>` by full name from the imported options file's package in a committed descriptor set, never by a hard-coded version or option number. The extensions describe the schema and carry no `data_class` (RFC 0006 R8).
++7. One options file and import-driven options package (RFC 0006 R1 to R6, SL10). Descriptor-option extensions appear solely at the top level of `proto/<namespace>/common/<version>/options.proto` (never inside a message; the package root comes from `[identity] namespace` in `brand/brand.toml`, `grdr` today, D-66), which declares no messages and imports only `google/protobuf/descriptor.proto`. Every other file in the namespace imports `options.proto` directly (neither `public` nor `weak`) and never imports `google/protobuf/descriptor.proto`. Tools and generators resolve `<options package>.<option>` by full name from the imported options file's package in the descriptor set compiled from `contracts/proto` (ADR-0060), never by a hard-coded version or option number. The extensions describe the schema and carry no `data_class` (RFC 0006 R8).
+ 8. Foreign imports (RFC 0006 R14a, SL10). Files outside `<namespace>` are admitted solely through `crates/grdr-schema-lint/foreign_files.toml` matched by SHA-256 digest of their `FileDescriptorProto`: `google/protobuf/descriptor.proto` (options file only), `google/protobuf/timestamp.proto` and `google/protobuf/duration.proto`. Imported leaves inherit the holding namespace field's class in the field registry.
+ 
+ Codec: one codec that preserves unknown fields generates `grdr-proto`. First choice `buffa`; fallback `prost` with the rule that ingest and relays never re-encode an event and always forward the original bytes. Spike SP-1 decides, evaluating `buffa` and `prost` behind mutually exclusive optional features (`sp1-buffa` and `sp1-prost`) compiled solely from the descriptor set that the `grdr-proto` build script builds from `contracts/proto` with `protox`, keeping imports (ADR-0060; no copy is committed), without invoking `protoc` or `buf`, while `grdr-schema-lint` decodes that descriptor set with `buffa-descriptor` (RFC 0006 R21, R24 to R26).
+@@ -515,7 +515,7 @@ The two design points of D-52 (5,000 and 100,000) bracket this range. Fleet sizi
+ 8. Integrity hashes are computed from the bytes as first encoded (section 10 derives the per-class inputs by walking them); nothing downstream re-encodes before verifying.
+ 9. During `v1alpha1` a breaking change needs an RFC, regenerated golden vectors and a `schema_rev` bump. At the freeze before the server's first release the package is renamed `v1` and breaking changes are refused.
+ 
+-Rules 1 to 8 are brief 23's; rule 9 is ours. `options.proto` changes only by RFC (D-61), `surfaces.toml` is the sole source of a package's stability class (RFC 0006 R15 to R16), and `buf` runs strictly offline against root `buf.yaml` (`version: v2`, top-level `lint: STANDARD` with `disallow_comment_ignores: true`, top-level `breaking: WIRE_JSON` in `v1alpha1` and `FILE` after freeze and on `grdr/kit/v1alpha1` (`#980`), one `{ path: proto }` module, and no bypass keys; RFC 0006 R18 to R23). Security-gating schema checks (`schema-gate`) run from the **base** commit's build using the base-pinned toolchain after pre-cargo tree checks (`check_tree.py` on head object id, refusing `refs/replace/` with exit 2 `GRDR-GATE-0007`), reading verified regular-file git blobs by object id with no `git archive`, running `cargo metadata --no-deps --offline` outside the head tree, and failing on any non-zero exit including exit 2 (RFC 0006 section 7). `grdr-kit-schema` independently checks `grdr.kit.v1alpha1` descriptor parity against `proto.binpb` and fails if any reachable message imports `grdr.decision`, `grdr.finding`, or `grdr.assurance`.
++Rules 1 to 8 are brief 23's; rule 9 is ours. `options.proto` changes only by RFC (D-61), `surfaces.toml` is the sole source of a package's stability class (RFC 0006 R15 to R16), and `buf` runs strictly offline against root `buf.yaml` (`version: v2`, top-level `lint: STANDARD` with `disallow_comment_ignores: true`, top-level `breaking: WIRE_JSON` in `v1alpha1` and `FILE` after freeze and on `grdr/kit/v1alpha1` (`#980`), one `{ path: proto }` module, and no bypass keys; RFC 0006 R18 to R23). Security-gating schema checks (`schema-gate`) run from the **base** commit's build (`grdr-schema-lint` compiles the `contracts/proto` of each tree it reads, so `compare` sees base and head separately, ADR-0060) using the base-pinned toolchain after pre-cargo tree checks (`check_tree.py` on head object id, refusing `refs/replace/` with exit 2 `GRDR-GATE-0007`), reading verified regular-file git blobs by object id with no `git archive`, running `cargo metadata --no-deps --offline` outside the head tree, and failing on any non-zero exit including exit 2 (RFC 0006 section 7). `grdr-kit-schema` independently checks `grdr.kit.v1alpha1` descriptor parity against `proto.binpb` and fails if any reachable message imports `grdr.decision`, `grdr.finding`, or `grdr.assurance`.
+ 
+ | Check | Tool | Gate |
+ |---|---|---|
+diff --git a/docs/design/34-documentation-support-and-lifecycle.md b/docs/design/34-documentation-support-and-lifecycle.md
+index d3e526bd095f0f2f5f5a57359a16f9bb0e0ce8fc..199391fe30c16237a2877bf2774b97c55aa724e1 100644
+--- a/docs/design/34-documentation-support-and-lifecycle.md
++++ b/docs/design/34-documentation-support-and-lifecycle.md
+@@ -7,7 +7,7 @@ _Status: draft 1 against spine version 2, revised by a second reader, updated to
+ This document makes Guardrails ADR usable, supportable and predictable over time. Key choices:
+ 
+ 1. **User documentation in `resources/docs` and internal material in `dev-docs/`**, built with Fumadocs on TanStack Start (allowed only in `resources/`; MIT, checked 2026-12-07) into static, versioned files with built-in client-side static search, an in-site API reference and playground route, and no analytics, cookies or third-party requests.
+-2. **All reference is generated** from protobuf descriptors, the Cedar schema, the configuration schema, the CLI tree and the registries, committed, and regenerated in CI, which fails on drift.
++2. **All reference is generated** from protobuf descriptors, the Cedar schema, the configuration schema, the CLI tree and the registries. The pages are built by the docs generator on every run and never committed (ADR-0060); CI fails when a source does not parse or two runs differ.
+ 3. **Pages declare the surfaces they cover**; changing a covered surface without touching its page fails CI unless a reviewed waiver is recorded.
+ 4. **An agent-readable index per version**: `llms.txt`, `llms-full.txt`, raw Markdown per page, `docs-index.json`.
+ 5. **The block message is a contract** (`BlockNotice`, the typed form of 07's `reason`): component, decision, rule, reference code, approver and the person's route to an exception within one second on every surface, never blaming absent software; the agent-facing text is 28 §11's.
+@@ -43,7 +43,7 @@ This document makes Guardrails ADR usable, supportable and predictable over time
+ 
+ | Path | Content | Rule |
+ |---|---|---|
+-| `resources/docs/` (user content) | User-facing prose by Diátaxis type (`tutorials`, `how-to`, `concepts`, `operate`, `embed`, `lifecycle`; https://diataxis.fr/), public runbooks (section 5), learning paths and labs (section 16), committed generated reference (`_generated/`), and locale translations (section 15) | Prose front matter: `id`, `type`, `personas`, `shapes`, `covers`, `owner_squad`, `stability`; generated files carry a "Do not edit" header and hand edits fail CI; runbooks and labs use structured front matter and oracles run nightly; translations never block a release |
++| `resources/docs/` (user content) | User-facing prose by Diátaxis type (`tutorials`, `how-to`, `concepts`, `operate`, `embed`, `lifecycle`; https://diataxis.fr/), public runbooks (section 5), learning paths and labs (section 16), generated reference (`_generated/`, built and never committed, ADR-0060), and locale translations (section 15) | Prose front matter: `id`, `type`, `personas`, `shapes`, `covers`, `owner_squad`, `stability`; generated files carry a "Do not edit" header and are rewritten by the next run; runbooks and labs use structured front matter and oracles run nightly; translations never block a release |
+ | `resources/docs/` (site app) | User-facing docs site (top-level `resources/` holds all user-facing material), built with Fumadocs on TanStack Start (allowed only in `resources/`, 27 section 11). Its CSS variables, Prism and Mermaid themes are token outputs (27 section 10); MDX components, admonitions, tables, tabs, code blocks and plan cards use `@grdr/kit` or `@grdr/ui` where available; screenshots are generated from the pattern stories; `/codes/<code>` pages use the product's own language tokens; the Storybook static build is served at `/design/` | Prerendered static output only; built in an isolated CI job with no secrets; never in a product package |
+ | `dev-docs/` | Internal material only: `design/`, `decisions/`, `team/`, `spec/`, `audits/`, `references/`, `research/`, `governance/` and `plan/` prose | Never published on the user docs site; `website/` is deleted |
+ | `lifecycle.toml`, `contracts/lifecycle/` | `lifecycle.toml` (line dates and windows), `deprecations.toml`, `known-issues.toml` | Schemas in `grdr-schema`; signed into release metadata beside 32's `upgrade-path.json`, which holds hops, required stops and the avoid list |
+@@ -67,7 +67,7 @@ flowchart LR
+   R[registries: errors, health, fields, surfaces, support] --> G
+   L[lifecycle data and work items] --> N[release notes and upgrade guides]
+   G --> D[reference/_generated]
+-  D --> V{CI: regenerate, diff, covers, samples, links, vocabulary}
++  D --> V{CI: regenerate, determinism, covers, samples, links, vocabulary}
+   N --> V
+   V -->|pass| S["resources/docs: static prerender, versions, search index, llms.txt, docs-index.json"]
+   V -->|fail| X[merge blocked]
+@@ -96,7 +96,7 @@ All run in CI on every pull request unless marked nightly; a failing nightly che
+ 
+ | # | Fails when |
+ |---|---|
+-| F1 | Regenerated reference differs from the committed bytes |
++| F1 | A reference source does not parse, or two generator runs differ |
+ | F2 | A surface in `surfaces.toml`, command, configuration key, error code, health code or metric has no page or anchor |
+ | F3 | A change alters a surface named in a page's `covers` list without touching that page, unless the work item carries `docs: no-impact` with a reason the evaluator accepted |
+ | F4 | A `grdr-test` code block fails: CLI blocks run against a standalone install in a container; Cedar, TOML, JSON and YAML blocks validate against their schemas; API blocks run against an `embedded` server (requires the server) |
+diff --git a/fuzz/Cargo.lock b/fuzz/Cargo.lock
+index 323e943a3ecd59d45b134a2566cb4d23a8e2aeaa..64262c4be31800a8fa3a3fc4f8f3610dc0cb0113 100644
+--- a/fuzz/Cargo.lock
++++ b/fuzz/Cargo.lock
+@@ -1409,6 +1409,7 @@ dependencies = [
+  "grdr-model",
+  "grdr-proto",
+  "grdr-schema",
++ "protox",
+  "serde",
+  "serde_json",
+  "thiserror",
+diff --git a/scripts/dev/generated-files.test.mjs b/scripts/dev/generated-files.test.mjs
+index 96f67ae76d6804e44771a42f2fedc3be6b32cbc1..dd41d62d55bbd50dfe11ce8b7196662c1bc937d7 100644
+--- a/scripts/dev/generated-files.test.mjs
++++ b/scripts/dev/generated-files.test.mjs
+@@ -5,10 +5,11 @@ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+-import { dirname, join } from "node:path";
++import { dirname, join, resolve } from "node:path";
+ import { test } from "node:test";
+ 
+ import { REPO_ROOT, writeGeneratedDocs } from "../check-docs-gen.mjs";
++import { relativeDestinations } from "../markdown-links.mjs";
+ 
+ const UNTRACKED_GENERATED = [
+   "docs/product/reference/_generated/error-codes.md",
+@@ -92,6 +93,22 @@ test("no generated file named by the issue is tracked, and the generated docs fo
+   assert.equal(ignored.status, 0);
+ });
+ 
++test("no tracked README links to a generated page, which check-readmes does not build first", () => {
++  const readmes = git(REPO_ROOT, ["ls-files", "--", "*README.md"]).stdout.split("\n").filter(Boolean);
++  const generatedDir = resolve(REPO_ROOT, GENERATED_DOCS_REL);
++  const offenders = [];
++  for (const readme of readmes) {
++    const file = resolve(REPO_ROOT, readme);
++    for (const { pathname } of relativeDestinations(readFileSync(file, "utf8"))) {
++      const target = resolve(dirname(file), decodeURIComponent(pathname));
++      if (target === generatedDir || target.startsWith(`${generatedDir}/`) || target.startsWith(`${generatedDir}\\`)) {
++        offenders.push(`${readme} -> ${pathname}`);
++      }
++    }
++  }
++  assert.deepEqual(offenders, []);
++});
++
+ test("two branches that each add an error code and change a .proto conflict only in source files", (t) => {
+   const dir = mkdtempSync(join(tmpdir(), "grdr-generated-files-"));
+   t.after(() => rmSync(dir, { recursive: true, force: true }));
+diff --git a/security/supply-chain/admissions.toml b/security/supply-chain/admissions.toml
+index b5cd9c794adb1620ff3b40cec5f82e53a2c4ec0d..c4cb0f89d9c33db7f9c00e4d7b3e5096c65bde69 100644
+--- a/security/supply-chain/admissions.toml
++++ b/security/supply-chain/admissions.toml
+@@ -792,19 +792,30 @@ crates = ["protox"]
+ consumers = [
+   { crate = "grdr-proto", kind = "build", issue = 1432 },
+   { crate = "grdr-kit-schema", kind = "build", issue = 1432 },
++  { crate = "grdr-schema-lint", kind = "normal", issue = 1432 },
+ ]
+ resolver = "cargo 1.99.1, resolver 3, protox 0.10.0 default features (its `bin` feature, clap and miette/fancy, stays off)"
+ checked = [
+   "cargo-deny 0.21.0 --config security/deny.toml check on the tree with this change: exit 0 (advisories, bans, licenses and sources ok)",
+   "crates.io API, 2026-12-22: protox 0.10.0, protox-parse 0.10.0, prost-reflect 0.16.5 and prost-types 0.14.6 are unyanked and each checksum equals its Cargo.lock entry; the newest, prost-types 0.14.6, was published 2026-11-12",
+   "source read of the four extracted archives: no build.rs, no proc macro, no `unsafe` keyword in any src/ file",
++  "source read of logos-codegen 0.16.1, logos-derive 0.16.1 and miette-derive 7.6.0: no build.rs and no `unsafe` keyword",
++  "cargo-deny does not read web/wasm/ui-model/Cargo.lock, so each entry the row adds there was compared by name, version and checksum with the root Cargo.lock, which cargo-deny checked",
+ ]
+ # Pure-Rust protobuf compiler that replaces the committed `buf build` output with a descriptor set
+-# built from contracts/proto in the build scripts of grdr-proto and grdr-kit-schema (ADR-0060). It
+-# runs on the build host only and is not linked into any shipped binary. miette, logos and prost
+-# were already in Cargo.lock through other consumers and are not part of this row.
++# built from contracts/proto in the build scripts of grdr-proto and grdr-kit-schema, and compiled
++# again from each checked tree by the grdr-schema-lint tool (ADR-0060). It runs on build and CI
++# hosts only and is not linked into any shipped binary.
++# The closure differs per lockfile, and cargo-deny reads the root one only:
++# - Cargo.lock, desktop/grdr-desktop/Cargo.lock and fuzz/Cargo.lock already locked logos, miette
++#   and the proc macros logos-derive and miette-derive, so the row adds only the four crates
++#   below. Their logos is 0.16.1.
++# - web/wasm/ui-model/Cargo.lock locked none of them. It also adds logos 0.16.1, logos-codegen,
++#   logos-derive, miette 7.6.0, miette-derive, fnv 1.0.7, cfg-if 1.0.5 and unicode-width 0.1.14,
++#   at the versions and checksums of the root lock. logos-derive and miette-derive are the two
++#   proc macros this row brings; both run on the build host.
+ build_scripts = []
+-proc_macros = []
++proc_macros = ["logos-derive", "miette-derive"]
+ closure = [
+   { name = "protox", version = "0.10.0", licence = "MIT OR Apache-2.0", checksum = "f43240d7f22cf77d1625885e547acf874dd63cd2790f29f4a38e86256f41996f" },
+   { name = "protox-parse", version = "0.10.0", licence = "MIT OR Apache-2.0", checksum = "34efee6fad0cf6d71642d20a66bfe0c281919c9577e7c66d20360dfcb7549272" },
+diff --git a/security/trust-core.paths b/security/trust-core.paths
+index 4bf3859b39f3461583b23903f440f721e0dce2b9..f9cc937b420eddeff18fbfa56dd8a083442f90c3 100644
+--- a/security/trust-core.paths
++++ b/security/trust-core.paths
+@@ -135,6 +135,7 @@ security/**
+ **/.gitattributes
+ **/.gitmodules
+ **/build.rs
++crates/grdr-proto/build_descriptor.rs
+ **/deny.toml
+ **/deny.*.toml
+ **/.deny.toml
+diff --git a/web/packages/api/src/enum_tables.ts b/web/packages/api/src/enum_tables.ts
+index 74c223336c941249a5c86cf38ef20ad3cab2d2b3..06db0edcca2d8f34035571bc0d73fd75dced3b4d 100644
+--- a/web/packages/api/src/enum_tables.ts
++++ b/web/packages/api/src/enum_tables.ts
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+-// @generated by grdr-proto enum_codegen from descriptors/proto.binpb; do not edit.
++// @generated by grdr-proto enum_codegen from contracts/proto; do not edit.
+ export interface ProtoEnumValueEntry<
+   TProto extends string = string,
+   TWire extends string = string,
+diff --git a/website/README.md b/website/README.md
+index 14414a9a2dd449420a143e8749ab0cd33afcbffb..87b9cbef3a89e832f3327affed367e24fb59e8da 100644
+--- a/website/README.md
++++ b/website/README.md
+@@ -19,6 +19,8 @@ Anyone reading the docs, and contributors who change the site's look or navigati
+ 
+ You need Node.js 22 or newer and `pnpm`.
+ 
++The reference pages under `docs/product/reference/_generated/` are not committed. Write them before the first `start` or `build`: `node scripts/check-docs-gen.mjs --write`.
++
+ ```sh
+ pnpm --dir website install --frozen-lockfile
+ pnpm --dir website run start       # live preview

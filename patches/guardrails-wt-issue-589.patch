@@ -1,0 +1,2069 @@
+# worktree: E:/guardrails-wt/issue-589
+# branch: feat/589-lineage-oracle
+# base: 5a14c00627a305763441a56191b7b0f165c2198a
+# apply: git checkout 5a14c00627a305763441a56191b7b0f165c2198a && git apply --index guardrails-wt-issue-589.patch
+diff --git a/Cargo.lock b/Cargo.lock
+index 8be446f23bfe048cd820fb09de6f868330a1a46b..2202f712bd937f6a4f903527ac6b867ed98a75ce 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4239,6 +4239,7 @@ dependencies = [
+  "grdr-os-clock",
+  "grdr-ports",
+  "grdr-schema",
++ "grdr-session-join",
+  "grdr-wire",
+  "jiff 1.1.0",
+  "libc",
+diff --git a/contracts/codes/registry.toml b/contracts/codes/registry.toml
+index 83e14bcc4c8f3e83f1234b982c18c7bdd677fd6a..757202217318dede107c96e9c9bf847e05fa6d98 100644
+--- a/contracts/codes/registry.toml
++++ b/contracts/codes/registry.toml
+@@ -576,6 +576,11 @@ GRDR-PEER-0006 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.r
+ GRDR-PEER-0007 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
+ GRDR-PEER-0008 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
+ GRDR-PEER-0009 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/win_session_host.rs" }
++GRDR-PEER-0010 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lineage_oracle.rs" }
++GRDR-PEER-0011 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lineage_oracle.rs" }
++GRDR-PEER-0012 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lineage_oracle.rs" }
++GRDR-PEER-0013 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lineage_oracle.rs" }
++GRDR-PEER-0014 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lineage_oracle.rs" }
+ GRDR-PG-0001 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/src/config.rs" }
+ GRDR-PG-0002 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/src/config.rs" }
+ GRDR-PG-0003 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/src/config.rs" }
+@@ -691,6 +696,7 @@ GRDR-SESS-0002 = { owner = "grdr-session-join", file = "crates/grdr-session-join
+ GRDR-SESS-0003 = { owner = "grdr-session-join", file = "crates/grdr-session-join/src/graph.rs", shared_with = ["grdr-discover"] }
+ GRDR-SESS-0004 = { owner = "grdr-session-join", file = "crates/grdr-session-join/src/reconcile.rs" }
+ GRDR-SESS-0005 = { owner = "grdr-session-join", file = "crates/grdr-session-join/src/spill.rs" }
++GRDR-SESS-0006 = { owner = "grdr-session-join", file = "crates/grdr-session-join/src/containers.rs" }
+ GRDR-STORE-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
+ GRDR-STORE-0002 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
+ GRDR-STORE-0003 = { owner = "grdr-server", file = "programs/grdr-server/src/store/profile.rs" }
+diff --git a/crates/grdr-agents/src/lineage.rs b/crates/grdr-agents/src/lineage.rs
+index bb432ea287ff64893bf2b557c164f175920d23ef..23a7e37a5d13a3a439f05a6be01180e7955188a8 100644
+--- a/crates/grdr-agents/src/lineage.rs
++++ b/crates/grdr-agents/src/lineage.rs
+@@ -10,9 +10,8 @@
+ 
+ use std::time::Duration;
+ 
+-use grdr_peer_os::lineage::{
+-    AgentMarkers, CmdlineRead, LineageFinding, chain_indicates_agent_or_untrusted, walk_finding,
+-};
++use grdr_peer_os::lineage::{AgentMarkers, CmdlineRead, LineageFinding};
++use grdr_peer_os::lineage_host::host_caller_finding;
+ use grdr_peer_os::lineage_probe::cmdline_reader;
+ use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, ParentChain, PeerReader, ProcessKey};
+ 
+@@ -108,11 +107,12 @@ impl AgentMarkers for EmbeddedCatalogueMarkers {
+ /// stops short of an OS root.
+ #[must_use]
+ pub fn ancestor_chain_indicates_agent_or_untrusted(chain: &ParentChain) -> bool {
+-    chain_indicates_agent_or_untrusted(
+-        chain,
++    host_caller_finding(
++        Ok(chain.clone()),
+         &EmbeddedCatalogueMarkers::default(),
+         grdr_peer_os::lineage::read_proc_cmdline_lower,
+     )
++    .is_some()
+ }
+ 
+ /// True when an agent environment marker is set, or the parent chain indicates an agent. An
+@@ -151,7 +151,7 @@ pub fn caller_lineage_finding(is_interpreter: fn(&str) -> bool) -> Option<Lineag
+                 .collect()
+         })
+         .unwrap_or_default();
+-    walk_finding(
++    host_caller_finding(
+         walk,
+         &EmbeddedCatalogueMarkers::with_interpreters(is_interpreter),
+         without_own_arguments(own, cmdline_reader(&nodes, deadline)),
+@@ -189,6 +189,7 @@ fn without_own_arguments(
+ 
+ #[cfg(test)]
+ mod tests {
++    use grdr_peer_os::lineage::chain_indicates_agent_or_untrusted;
+     use grdr_peer_os::{ChainEnd, ParentChainNode, TrustBasis};
+ 
+     use super::*;
+diff --git a/crates/grdr-agents/tests/lineage_rule_tests.rs b/crates/grdr-agents/tests/lineage_rule_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2a191be9bf365e30c15558ec21d1aac8b887965
+--- /dev/null
++++ b/crates/grdr-agents/tests/lineage_rule_tests.rs
+@@ -0,0 +1,168 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The lineage rule holds no agent identity of its own: every agent comes from the catalogue, and
++//! the catalogue and the broker pack drive the membership record the same way on every system.
++
++use grdr_agents::AgentCatalogue;
++use grdr_agents::lineage::EmbeddedCatalogueMarkers;
++use grdr_peer_os::ProcessKey;
++use grdr_peer_os::lineage::CmdlineRead;
++use grdr_peer_os::lineage_oracle::{LineageOracle, Membership};
++use grdr_peer_os::membership_ledger::{BrokerHops, MembershipLedger, ProcessStart};
++use grdr_session_join::AttributionHopsPack;
++
++const RULE_SOURCES: [(&str, &str); 6] = [
++    (
++        "lineage.rs",
++        include_str!("../../grdr-peer-os/src/lineage.rs"),
++    ),
++    (
++        "lineage_oracle.rs",
++        include_str!("../../grdr-peer-os/src/lineage_oracle.rs"),
++    ),
++    (
++        "lineage_host.rs",
++        include_str!("../../grdr-peer-os/src/lineage_host.rs"),
++    ),
++    (
++        "membership_ledger.rs",
++        include_str!("../../grdr-peer-os/src/membership_ledger.rs"),
++    ),
++    (
++        "linux_cgroup_oracle.rs",
++        include_str!("../../grdr-peer-os/src/linux_cgroup_oracle.rs"),
++    ),
++    (
++        "win_job_oracle.rs",
++        include_str!("../../grdr-peer-os/src/win_job_oracle.rs"),
++    ),
++];
++const SHORTEST_NAME: usize = 4;
++
++fn catalogue_names() -> Vec<String> {
++    let catalogue = AgentCatalogue::embedded().expect("catalogue loads");
++    let mut names = Vec::new();
++    for agent in catalogue.agents() {
++        names.push(agent.id.clone());
++        names.extend(agent.aliases.iter().cloned());
++        names.extend(agent.routes.binaries.iter().cloned());
++        names.extend(agent.routes.windows_exes.iter().cloned());
++        names.extend(agent.routes.cmdline_markers.iter().cloned());
++    }
++    names
++        .into_iter()
++        .map(|name| name.to_ascii_lowercase())
++        .filter(|name| name.len() >= SHORTEST_NAME)
++        .collect()
++}
++
++fn string_literals(non_test_source: &str) -> Vec<String> {
++    non_test_source
++        .lines()
++        .filter(|line| !line.trim_start().starts_with("//"))
++        .flat_map(|line| {
++            line.split('"')
++                .skip(1)
++                .step_by(2)
++                .map(str::to_ascii_lowercase)
++        })
++        .collect()
++}
++
++#[test]
++fn the_lineage_rule_and_its_adapters_hold_no_agent_name_literal() {
++    let names = catalogue_names();
++    assert!(!names.is_empty());
++    for (file, source) in RULE_SOURCES {
++        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
++        for literal in string_literals(production) {
++            if let Some(name) = names.iter().find(|name| literal.contains(name.as_str())) {
++                panic!("{file} holds a literal {literal:?} naming catalogue entry {name:?}");
++            }
++        }
++    }
++}
++
++fn ledger_over_the_embedded_data(capacity: usize) -> MembershipLedger {
++    MembershipLedger::new(
++        capacity,
++        Box::new(EmbeddedCatalogueMarkers::default()),
++        Box::new(AttributionHopsPack::embedded().expect("hops pack").clone()),
++    )
++}
++
++fn key(pid: u32) -> ProcessKey {
++    ProcessKey {
++        pid,
++        started_at_ticks: u64::from(pid) * 10,
++    }
++}
++
++fn start(pid: u32, creator: u32, image: &str, cmdline: CmdlineRead) -> ProcessStart {
++    ProcessStart {
++        process: key(pid),
++        creator_pid: Some(creator),
++        declared_parent_pid: 4,
++        image: image.to_owned(),
++        cmdline,
++    }
++}
++
++fn first_agent_binary() -> String {
++    let catalogue = AgentCatalogue::embedded().expect("catalogue loads");
++    catalogue
++        .agents()
++        .iter()
++        .find_map(|agent| agent.routes.binaries.first().cloned())
++        .expect("the catalogue names at least one binary")
++}
++
++#[test]
++fn a_catalogue_agent_and_a_task_started_through_a_broker_after_its_request_share_a_session() {
++    let ledger = ledger_over_the_embedded_data(64);
++    assert!(ledger.adopt(key(4), "System", Membership::NonMember));
++    assert!(ledger.adopt(key(900), "svchost.exe", Membership::NonMember));
++    assert!(ledger.adopt(key(50), "explorer.exe", Membership::NonMember));
++    let Membership::Member(session) = ledger.record_start(
++        start(100, 50, &first_agent_binary(), CmdlineRead::Unsupported),
++        0,
++    ) else {
++        panic!("a catalogue binary roots a session");
++    };
++    assert!(ledger.record_broker_request(900, key(100), 1_000));
++    let task = ledger.record_start(
++        start(
++            300,
++            900,
++            "C:\\Windows\\System32\\cmd.exe",
++            CmdlineRead::Unsupported,
++        ),
++        2_000,
++    );
++    assert_eq!(task, Membership::Member(session));
++    assert_eq!(ledger.membership(key(300)), task);
++}
++
++#[test]
++fn a_task_started_by_the_same_broker_with_no_member_request_belongs_to_no_session() {
++    let ledger = ledger_over_the_embedded_data(64);
++    assert!(ledger.adopt(key(900), "svchost.exe", Membership::NonMember));
++    let task = ledger.record_start(
++        start(
++            300,
++            900,
++            "C:\\Windows\\System32\\cmd.exe",
++            CmdlineRead::Unsupported,
++        ),
++        2_000,
++    );
++    assert_eq!(task, Membership::NonMember);
++}
++
++#[test]
++fn the_hops_pack_gives_the_ledger_a_window_for_each_broker_it_names() {
++    let pack = AttributionHopsPack::embedded().expect("hops pack");
++    assert!(pack.window_ms("wmiprvse").is_some());
++    assert!(pack.longest_window_ms() > 0);
++}
+diff --git a/crates/grdr-peer-os/Cargo.toml b/crates/grdr-peer-os/Cargo.toml
+index 53bfd5358a2b2980a78432ba337ad46eef18488b..0760234f64e5ae0d37dac906a32610f042a7c3fe 100644
+--- a/crates/grdr-peer-os/Cargo.toml
++++ b/crates/grdr-peer-os/Cargo.toml
+@@ -15,6 +15,7 @@ base64 = { workspace = true }
+ grdr-crypto = { workspace = true }
+ grdr-model = { workspace = true }
+ grdr-ports = { workspace = true }
++grdr-session-join = { workspace = true }
+ grdr-wire = { version = "0.1.0", path = "../grdr-wire", default-features = false }
+ jiff = { workspace = true }
+ serde = { workspace = true }
+diff --git a/crates/grdr-peer-os/README.md b/crates/grdr-peer-os/README.md
+index c49c52628908e30c5f9d093787ea07da15be8ec0..d6c6b194714a830acaf09144d6f469da4d54090a 100644
+--- a/crates/grdr-peer-os/README.md
++++ b/crates/grdr-peer-os/README.md
+@@ -12,6 +12,7 @@ The daemon, the hook, the proxy, the Model Context Protocol (MCP) broker and the
+ - **Socket user only**: `read_unix_socket_peer_ids` reads just the kernel-reported user and group of a Unix socket peer. It needs no view of the peer's process, so it also works when the peer runs in another PID namespace, such as a sidecar container in the same pod.
+ - **Loopback TCP connections** are matched to a process and its start time on Linux, Windows and macOS when the operating system allows the lookup. This lets the proxy keep a certificate exception specific to the process that needs it.
+ - **Process identity**: the executable's identity and the chain of parent processes. `process_name::adopt_launch_name` lets a helper started from an open file on Linux show its own name instead of the descriptor number.
++- **Agent session membership**: `lineage_oracle::LineageOracle` answers which agent session, if any, a process belongs to, from a record made when the process started rather than from a parent chain read later. `host_caller_finding` is the one rule the daemon and the CLI both call: a member is refused, a process the record cannot place is treated as agent-started (`GRDR-PEER-0010` to `0014` name why), and a non-member still has its parent chain checked. Adapters: a cgroup v2 scope per session on Linux (`linux_cgroup_oracle`, scope names from `packs/catalogue/session-containers.yaml`, which survives double fork, `setsid` and reparenting), and a job object per session on Windows (`win_job_oracle`). `membership_ledger::MembershipLedger` records process starts from the creator the operating system names, not the parent a process declares (both are kept when they differ), lets a child inherit its creator's session, lets a broker's child (Task Scheduler, WMI, cron, `systemd-run`, launchd; the `attribution-hops` pack) inherit the one session that reached the broker in its window, and fails closed when two did. Feeding the ledger from the Windows kernel process events, macOS Endpoint Security and the launcher's session containers is not part of this crate yet.
+ - **Process table**: `process_table::list` lists the running processes with their command lines (Linux and Windows), within a cap and a deadline, for agent discovery to match against the catalogue.
+ - **Safe file access**: opens files and directories without following symlinks or Windows reparse points, checks that every parent directory is trusted, creates private directories and sets private file modes (`open_nofollow_file`, `verify_open_file_trust`, `create_private_dir_all`). `OpenNofollowAccess::ExecuteImage` opens a program so that, on Windows, nobody can change, rename or delete it while the handle is open.
+ - A `LocalFsPort` implementation built on those calls.
+diff --git a/crates/grdr-peer-os/src/lib.rs b/crates/grdr-peer-os/src/lib.rs
+index f8f62c87b63bcd429a267a69f580b175914df24e..ffe77279d30f1a08d8634c6a9ef3e68b44f12b46 100644
+--- a/crates/grdr-peer-os/src/lib.rs
++++ b/crates/grdr-peer-os/src/lib.rs
+@@ -18,12 +18,17 @@ mod hook_spool_claim_win;
+ mod hook_spool_claim_win_copy;
+ pub mod hook_spool_fs;
+ pub mod lineage;
++pub mod lineage_host;
++pub mod lineage_oracle;
+ pub mod lineage_probe;
++#[cfg(target_os = "linux")]
++pub mod linux_cgroup_oracle;
+ pub mod local_fs;
+ #[cfg(target_os = "macos")]
+ mod macos_proc;
+ #[cfg(target_os = "macos")]
+ mod macos_tcp_peer;
++pub mod membership_ledger;
+ pub mod openpgp;
+ mod parent_chain;
+ pub mod path_check;
+@@ -61,6 +66,8 @@ mod win_cmdline;
+ #[cfg(windows)]
+ pub mod win_job;
+ #[cfg(windows)]
++pub mod win_job_oracle;
++#[cfg(windows)]
+ mod win_owner;
+ pub mod win_package;
+ pub mod win_peer;
+@@ -441,7 +448,7 @@ pub fn parse_linux_proc_observation(
+     })
+ }
+ 
+-fn parse_proc_stat_starttime(stat_raw: &str) -> Option<u64> {
++pub(crate) fn parse_proc_stat_starttime(stat_raw: &str) -> Option<u64> {
+     let rparen = stat_raw.rfind(')')?;
+     let after = stat_raw.get(rparen.saturating_add(1)..)?;
+     let fields: Vec<&str> = after.split_whitespace().collect();
+diff --git a/crates/grdr-peer-os/src/lineage.rs b/crates/grdr-peer-os/src/lineage.rs
+index 47df1f134e15653da70cc0585539cb3e3496e5eb..910a695410e7545ef8e792db61baf821676c805d 100644
+--- a/crates/grdr-peer-os/src/lineage.rs
++++ b/crates/grdr-peer-os/src/lineage.rs
+@@ -11,6 +11,7 @@
+ 
+ use std::path::Path;
+ 
++use crate::lineage_oracle::{CreatorTrace, SessionRef, Unplaced};
+ use crate::{ChainEnd, ParentChain, ParentChainNode, TrustBasis};
+ 
+ /// Highest pid that is the OS root (init and the kernel thread parent) on Unix hosts.
+@@ -119,6 +120,20 @@ pub enum LineageFinding {
+     ReplacedExecutable { pid: u32 },
+     #[error("the command line of process {pid} ({image}) could not be read")]
+     UnreadableCommandLine { pid: u32, image: String },
++    #[error("process {pid} belongs to agent session {session}{}", creator_note(.trace.as_ref()))]
++    SessionMember {
++        pid: u32,
++        session: SessionRef,
++        trace: Option<CreatorTrace>,
++    },
++    #[error("process {pid} cannot be placed in a session: {reason}")]
++    Unplaceable { pid: u32, reason: Unplaced },
++    #[error("the session record source could not be set up: {0}")]
++    RecordSourceUnavailable(String),
++}
++
++fn creator_note(trace: Option<&CreatorTrace>) -> String {
++    trace.map_or_else(String::new, |trace| format!(" ({trace})"))
+ }
+ 
+ /// True when the chain is empty, holds an agent, or cannot be fully identified. A chain whose
+@@ -214,6 +229,23 @@ where
+     None
+ }
+ 
++/// Whether a process that has just started is an agent by its image and command line, the same
++/// test the walk applies to each ancestor.
++pub(crate) fn start_indicates_agent<M: AgentMarkers + ?Sized>(
++    image: &str,
++    cmdline: &CmdlineRead,
++    markers: &M,
++) -> bool {
++    if markers.is_agent_exe_stem(&path_stem(image)) {
++        return true;
++    }
++    match cmdline {
++        CmdlineRead::Text(text) => argv_indicates_agent(&split_command_line(text), markers),
++        CmdlineRead::Argv(argv) => argv_indicates_agent(argv, markers),
++        CmdlineRead::Unsupported | CmdlineRead::Unreadable => false,
++    }
++}
++
+ fn exe_stem(exe: &str) -> String {
+     Path::new(exe)
+         .file_stem()
+@@ -249,7 +281,7 @@ fn argv_indicates_agent<M: AgentMarkers + ?Sized>(argv: &[String], markers: &M)
+ }
+ 
+ /// The file stem of the last path component, quotes and either separator allowed.
+-fn path_stem(token: &str) -> String {
++pub(crate) fn path_stem(token: &str) -> String {
+     let unquoted = token.trim_matches(['"', '\'']);
+     let last = unquoted.rsplit(['/', '\\']).next().unwrap_or(unquoted);
+     Path::new(last)
+diff --git a/crates/grdr-peer-os/src/lineage_host.rs b/crates/grdr-peer-os/src/lineage_host.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5003a12943038caf33279ea68804390eacd8834d
+--- /dev/null
++++ b/crates/grdr-peer-os/src/lineage_host.rs
+@@ -0,0 +1,99 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The membership record this host keeps, and the one call every consumer makes to apply it
++//! (D-31, docs/design/06 sections 3 and 7). The daemon caller gate and the CLI both call
++//! [`host_caller_finding`]; neither holds its own walk or name list. Broker programs and the
++//! names of session containers are the `attribution-hops` and `session-containers` packs.
++
++use grdr_session_join::AttributionHopsPack;
++#[cfg(target_os = "linux")]
++use grdr_session_join::SessionContainerPack;
++
++use crate::lineage::{AgentMarkers, CmdlineRead, LineageFinding};
++use crate::lineage_oracle::{LineageOracle, caller_finding};
++use crate::membership_ledger::BrokerHops;
++use crate::{ParentChain, PeerError};
++
++/// `None` on a host with no record source, where the parent chain alone decides. A pack that
++/// cannot be loaded is an error, never `None`.
++pub fn host_oracle() -> Result<Option<Box<dyn LineageOracle>>, LineageFinding> {
++    #[cfg(target_os = "linux")]
++    {
++        let pack = SessionContainerPack::embedded()
++            .map_err(|err| LineageFinding::RecordSourceUnavailable(err.to_string()))?;
++        let oracle = crate::linux_cgroup_oracle::CgroupScopeOracle::new(
++            pack.linux.scope_prefix.as_str(),
++            pack.linux.scope_suffix.as_str(),
++        )
++        .ok_or_else(|| {
++            LineageFinding::RecordSourceUnavailable("the session scope naming is empty".to_owned())
++        })?;
++        Ok(Some(Box::new(oracle)))
++    }
++    #[cfg(not(target_os = "linux"))]
++    {
++        Ok(None)
++    }
++}
++
++/// The reason the caller counts as agent-started on this host, or `None` for a person. The
++/// membership record decides first; the parent chain covers what no record reaches.
++#[must_use]
++pub fn host_caller_finding<M, F>(
++    walk: Result<ParentChain, PeerError>,
++    markers: &M,
++    read_cmdline: F,
++) -> Option<LineageFinding>
++where
++    M: AgentMarkers + ?Sized,
++    F: FnMut(u32) -> CmdlineRead,
++{
++    match host_oracle() {
++        Ok(oracle) => caller_finding(oracle.as_deref(), walk, markers, read_cmdline),
++        Err(unavailable) => Some(unavailable),
++    }
++}
++
++impl BrokerHops for AttributionHopsPack {
++    fn window_ms(&self, exe_stem_lower: &str) -> Option<u64> {
++        self.hops
++            .iter()
++            .flat_map(|hop| &hop.broker_executables)
++            .any(|exe| crate::lineage::path_stem(exe) == exe_stem_lower)
++            .then_some(self.default_window_ms)
++    }
++
++    fn longest_window_ms(&self) -> u64 {
++        self.default_window_ms
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_embedded_pack_names_the_brokers_of_every_operating_system() {
++        let pack = AttributionHopsPack::embedded().expect("hops pack");
++        for broker in [
++            "svchost",
++            "wmiprvse",
++            "crond",
++            "atd",
++            "systemd-run",
++            "launchd",
++        ] {
++            assert!(pack.window_ms(broker).is_some(), "{broker}");
++        }
++        assert_eq!(pack.window_ms("bash"), None);
++        assert_eq!(pack.longest_window_ms(), pack.default_window_ms);
++    }
++
++    #[test]
++    fn the_embedded_pack_gives_a_window_a_member_request_can_still_fall_in() {
++        let pack = AttributionHopsPack::embedded().expect("hops pack");
++        assert!(pack.longest_window_ms() > 0);
++    }
++}
+diff --git a/crates/grdr-peer-os/src/lineage_oracle.rs b/crates/grdr-peer-os/src/lineage_oracle.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7fdde908edc727a221d41580614929b7b5d6844c
+--- /dev/null
++++ b/crates/grdr-peer-os/src/lineage_oracle.rs
+@@ -0,0 +1,326 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The membership port: which agent session, if any, a process belongs to, answered from a record
++//! made when the process started (D-31, docs/design/06 sections 3 and 7). Each operating system
++//! has one adapter behind [`LineageOracle`] and every consumer asks the one rule
++//! [`caller_finding`], so none keeps its own walk. A process an adapter cannot place is
++//! [`Membership::Unplaceable`], which the rule treats as agent-started (D-15).
++
++use std::fmt;
++
++use crate::lineage::{AgentMarkers, CmdlineRead, LineageFinding, walk_finding};
++use crate::{ParentChain, PeerError, ProcessKey};
++
++pub const CODE_PEER_NOT_OBSERVED: &str = "GRDR-PEER-0010";
++pub const CODE_PEER_CREATOR_UNPLACED: &str = "GRDR-PEER-0011";
++pub const CODE_PEER_BROKER_AMBIGUOUS: &str = "GRDR-PEER-0012";
++pub const CODE_PEER_RECORD_UNREADABLE: &str = "GRDR-PEER-0013";
++pub const CODE_PEER_RECORD_TABLE_FULL: &str = "GRDR-PEER-0014";
++
++/// The opaque id of an agent session. The session registry owns what it means; the oracle only
++/// reports which session a process belongs to.
++#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub struct SessionRef(String);
++
++/// Why an adapter could not place a process.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Unplaced {
++    /// No record of this process: it started before recording began or was never seen.
++    NotObserved,
++    /// The process that created it is itself unplaced.
++    CreatorUnplaced { creator_pid: u32 },
++    /// Members of more than one session reached the broker that created it in the same window.
++    BrokerAmbiguous { broker_pid: u32 },
++    /// The operating system record could not be read, or changed while it was read.
++    RecordUnreadable,
++    /// The table of records is full, so this process was not recorded.
++    TableFull,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Membership {
++    Member(SessionRef),
++    NonMember,
++    Unplaceable(Unplaced),
++}
++
++/// Who created a process according to the operating system, when that differs from the parent
++/// the process declares (a creator can name any parent). Both are recorded for the trace.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct CreatorTrace {
++    pub creator_pid: u32,
++    pub declared_parent_pid: u32,
++}
++
++pub trait LineageOracle: Send + Sync {
++    fn membership(&self, process: ProcessKey) -> Membership;
++
++    /// The creator and declared parent of `process` when they differ.
++    fn creator_trace(&self, _process: ProcessKey) -> Option<CreatorTrace> {
++        None
++    }
++}
++
++impl SessionRef {
++    /// A session reference, or `None` for an empty id.
++    #[must_use]
++    pub fn new(id: impl Into<String>) -> Option<Self> {
++        let id = id.into();
++        (!id.trim().is_empty()).then_some(Self(id))
++    }
++
++    /// The session an agent roots when it starts, named by the process that is its root.
++    #[must_use]
++    pub fn rooted_at(root: ProcessKey) -> Self {
++        Self(format!("{}-{}", root.pid, root.started_at_ticks))
++    }
++
++    #[must_use]
++    pub fn as_str(&self) -> &str {
++        &self.0
++    }
++}
++
++impl fmt::Display for SessionRef {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.write_str(&self.0)
++    }
++}
++
++impl Unplaced {
++    #[must_use]
++    pub const fn code(&self) -> &'static str {
++        match self {
++            Self::NotObserved => CODE_PEER_NOT_OBSERVED,
++            Self::CreatorUnplaced { .. } => CODE_PEER_CREATOR_UNPLACED,
++            Self::BrokerAmbiguous { .. } => CODE_PEER_BROKER_AMBIGUOUS,
++            Self::RecordUnreadable => CODE_PEER_RECORD_UNREADABLE,
++            Self::TableFull => CODE_PEER_RECORD_TABLE_FULL,
++        }
++    }
++}
++
++impl fmt::Display for Unplaced {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let code = self.code();
++        match self {
++            Self::NotObserved => write!(f, "{code}: no record was made when it started"),
++            Self::CreatorUnplaced { creator_pid } => {
++                write!(f, "{code}: its creator, process {creator_pid}, is unplaced")
++            }
++            Self::BrokerAmbiguous { broker_pid } => write!(
++                f,
++                "{code}: more than one session reached broker process {broker_pid} just before"
++            ),
++            Self::RecordUnreadable => {
++                write!(f, "{code}: the operating system record is unreadable")
++            }
++            Self::TableFull => write!(f, "{code}: the membership table is full"),
++        }
++    }
++}
++
++impl fmt::Display for CreatorTrace {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(
++            f,
++            "created by process {} but declaring parent {}",
++            self.creator_pid, self.declared_parent_pid
++        )
++    }
++}
++
++/// The reason a process counts as agent-started by the oracle's record, or `None` for a
++/// non-member.
++#[must_use]
++pub fn oracle_finding(oracle: &dyn LineageOracle, process: ProcessKey) -> Option<LineageFinding> {
++    let pid = process.pid;
++    match oracle.membership(process) {
++        Membership::Member(session) => Some(LineageFinding::SessionMember {
++            pid,
++            session,
++            trace: oracle.creator_trace(process),
++        }),
++        Membership::Unplaceable(reason) => Some(LineageFinding::Unplaceable { pid, reason }),
++        Membership::NonMember => None,
++    }
++}
++
++/// The one caller decision: the oracle's record first, then the live parent chain, which still
++/// covers processes no adapter has a record for. `oracle` is `None` on a host with no record
++/// source, where the chain alone decides.
++#[must_use]
++pub fn caller_finding<M, F>(
++    oracle: Option<&dyn LineageOracle>,
++    walk: Result<ParentChain, PeerError>,
++    markers: &M,
++    read_cmdline: F,
++) -> Option<LineageFinding>
++where
++    M: AgentMarkers + ?Sized,
++    F: FnMut(u32) -> CmdlineRead,
++{
++    let caller = walk
++        .as_ref()
++        .ok()
++        .and_then(|chain| chain.nodes.first())
++        .map(|node| ProcessKey {
++            pid: node.pid,
++            started_at_ticks: node.started_at_ticks,
++        });
++    if let (Some(oracle), Some(caller)) = (oracle, caller)
++        && let Some(finding) = oracle_finding(oracle, caller)
++    {
++        return Some(finding);
++    }
++    walk_finding(walk, markers, read_cmdline)
++}
++
++#[cfg(test)]
++mod tests {
++    use std::collections::BTreeMap;
++
++    use super::*;
++    use crate::{ChainEnd, ParentChainNode, TrustBasis};
++
++    struct Fake(BTreeMap<u32, Membership>);
++
++    impl LineageOracle for Fake {
++        fn membership(&self, process: ProcessKey) -> Membership {
++            self.0
++                .get(&process.pid)
++                .cloned()
++                .unwrap_or(Membership::Unplaceable(Unplaced::NotObserved))
++        }
++
++        fn creator_trace(&self, process: ProcessKey) -> Option<CreatorTrace> {
++            (process.pid == 30).then_some(CreatorTrace {
++                creator_pid: 7,
++                declared_parent_pid: 8,
++            })
++        }
++    }
++
++    struct NoAgents;
++
++    impl AgentMarkers for NoAgents {
++        fn is_agent_exe_stem(&self, _stem_lower: &str) -> bool {
++            false
++        }
++
++        fn matches_agent_cmdline(&self, _cmdline_lower: &str) -> bool {
++            false
++        }
++    }
++
++    fn session(id: &str) -> SessionRef {
++        SessionRef::new(id).expect("non-empty id")
++    }
++
++    fn key(pid: u32) -> ProcessKey {
++        ProcessKey {
++            pid,
++            started_at_ticks: 1,
++        }
++    }
++
++    fn rooted_chain(pid: u32) -> Result<ParentChain, PeerError> {
++        Ok(ParentChain {
++            nodes: vec![ParentChainNode {
++                pid,
++                ppid: 0,
++                exe_path: Some("/usr/bin/tool".to_owned()),
++                started_at_ticks: 1,
++                trust_basis: TrustBasis::Readable,
++            }],
++            end: ChainEnd::Root,
++        })
++    }
++
++    fn oracle() -> Fake {
++        Fake(BTreeMap::from([
++            (10, Membership::Member(session("s1"))),
++            (20, Membership::NonMember),
++            (30, Membership::Member(session("s1"))),
++        ]))
++    }
++
++    fn finding(oracle: &Fake, pid: u32) -> Option<LineageFinding> {
++        caller_finding(Some(oracle), rooted_chain(pid), &NoAgents, |_| {
++            CmdlineRead::Unsupported
++        })
++    }
++
++    #[test]
++    fn a_member_is_agent_started() {
++        assert!(matches!(
++            finding(&oracle(), 10),
++            Some(LineageFinding::SessionMember {
++                pid: 10,
++                trace: None,
++                ..
++            })
++        ));
++    }
++
++    #[test]
++    fn a_non_member_with_a_trusted_chain_is_a_person() {
++        assert_eq!(finding(&oracle(), 20), None);
++    }
++
++    #[test]
++    fn a_process_the_oracle_cannot_place_fails_closed_with_its_code() {
++        let Some(LineageFinding::Unplaceable { pid: 99, reason }) = finding(&oracle(), 99) else {
++            panic!("an unplaced process must be a finding");
++        };
++        assert_eq!(reason.code(), CODE_PEER_NOT_OBSERVED);
++        assert!(reason.to_string().starts_with("GRDR-PEER-0010"));
++    }
++
++    #[test]
++    fn a_member_finding_records_both_creator_and_declared_parent() {
++        let Some(finding) = finding(&oracle(), 30) else {
++            panic!("a member must be a finding");
++        };
++        let text = finding.to_string();
++        assert!(text.contains("process 7"), "{text}");
++        assert!(text.contains("parent 8"), "{text}");
++    }
++
++    #[test]
++    fn without_an_oracle_the_chain_alone_decides() {
++        let none = caller_finding(None, rooted_chain(20), &NoAgents, |_| {
++            CmdlineRead::Unsupported
++        });
++        assert_eq!(none, None);
++        let stopped = caller_finding(None, Err(PeerError::PidReuse), &NoAgents, |_| {
++            CmdlineRead::Unsupported
++        });
++        assert!(matches!(stopped, Some(LineageFinding::WalkStopped(_))));
++    }
++
++    #[test]
++    fn an_oracle_that_calls_a_process_a_non_member_cannot_clear_an_agent_in_its_chain() {
++        struct Everything;
++        impl AgentMarkers for Everything {
++            fn is_agent_exe_stem(&self, _stem_lower: &str) -> bool {
++                true
++            }
++
++            fn matches_agent_cmdline(&self, _cmdline_lower: &str) -> bool {
++                false
++            }
++        }
++        let found = caller_finding(Some(&oracle()), rooted_chain(20), &Everything, |_| {
++            CmdlineRead::Unsupported
++        });
++        assert!(matches!(found, Some(LineageFinding::Agent { pid: 20 })));
++    }
++
++    #[test]
++    fn an_empty_session_id_is_not_a_session() {
++        assert_eq!(SessionRef::new("  "), None);
++    }
++}
+diff --git a/crates/grdr-peer-os/src/linux_cgroup_oracle.rs b/crates/grdr-peer-os/src/linux_cgroup_oracle.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f92e900c743f9b3de3def42d398d49ff650123e
+--- /dev/null
++++ b/crates/grdr-peer-os/src/linux_cgroup_oracle.rs
+@@ -0,0 +1,153 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! Linux membership from the cgroup v2 scope a session runs in (docs/design/06 section 3). The
++//! kernel keeps a process in its cgroup across fork, exec, double fork, `setsid` and reparenting
++//! to init or a `systemd --user` subreaper, so the record made at launch still answers later.
++//! A scope is a path component named `<prefix><session id><suffix>`; the names come from the
++//! `session-containers` pack.
++
++use std::fs;
++
++use crate::lineage_oracle::{LineageOracle, Membership, SessionRef, Unplaced};
++use crate::{ProcessKey, parse_proc_stat_starttime};
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct CgroupScopeOracle {
++    prefix: String,
++    suffix: String,
++}
++
++impl CgroupScopeOracle {
++    /// An oracle for scopes named `<prefix><id><suffix>`; refused when both are empty, since every
++    /// path component would then be a session.
++    #[must_use]
++    pub fn new(prefix: impl Into<String>, suffix: impl Into<String>) -> Option<Self> {
++        let (prefix, suffix) = (prefix.into(), suffix.into());
++        (!prefix.is_empty() || !suffix.is_empty()).then_some(Self { prefix, suffix })
++    }
++
++    /// The outermost session scope named in the text of `/proc/<pid>/cgroup`.
++    fn session_in(&self, cgroup_text: &str) -> Option<SessionRef> {
++        cgroup_text
++            .lines()
++            .filter_map(|line| line.splitn(3, ':').nth(2))
++            .flat_map(|path| path.split('/'))
++            .find_map(|component| {
++                let id = component
++                    .strip_prefix(self.prefix.as_str())?
++                    .strip_suffix(self.suffix.as_str())?;
++                SessionRef::new(id)
++            })
++    }
++}
++
++impl LineageOracle for CgroupScopeOracle {
++    fn membership(&self, process: ProcessKey) -> Membership {
++        let pid = process.pid;
++        let started = || {
++            fs::read_to_string(format!("/proc/{pid}/stat"))
++                .ok()
++                .and_then(|stat| parse_proc_stat_starttime(&stat))
++        };
++        let Some(before) = started() else {
++            return Membership::Unplaceable(Unplaced::RecordUnreadable);
++        };
++        let Ok(text) = fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
++            return Membership::Unplaceable(Unplaced::RecordUnreadable);
++        };
++        if before != process.started_at_ticks || started() != Some(before) {
++            return Membership::Unplaceable(Unplaced::RecordUnreadable);
++        }
++        self.session_in(&text)
++            .map_or(Membership::NonMember, Membership::Member)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::process::Command;
++
++    use super::*;
++
++    fn oracle() -> CgroupScopeOracle {
++        CgroupScopeOracle::new("sess-", ".scope").expect("a naming")
++    }
++
++    fn own_key() -> ProcessKey {
++        let pid = std::process::id();
++        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("own stat");
++        ProcessKey {
++            pid,
++            started_at_ticks: parse_proc_stat_starttime(&stat).expect("start time"),
++        }
++    }
++
++    #[test]
++    fn a_process_in_a_session_scope_is_a_member_whatever_its_depth() {
++        let text = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/sess-abc.scope/inner/leaf\n";
++        let session = oracle().session_in(text).expect("a session");
++        assert_eq!(session.as_str(), "abc");
++    }
++
++    #[test]
++    fn the_outermost_scope_names_the_session_when_scopes_nest() {
++        let text = "0::/app.slice/sess-outer.scope/sess-inner.scope\n";
++        assert_eq!(
++            oracle().session_in(text).map(|s| s.to_string()),
++            Some("outer".to_owned())
++        );
++    }
++
++    #[test]
++    fn a_hybrid_hierarchy_line_is_read_too() {
++        let text = "12:pids:/user.slice\n1:name=systemd:/user.slice/sess-x.scope\n0::/\n";
++        assert_eq!(
++            oracle().session_in(text).map(|s| s.to_string()),
++            Some("x".to_owned())
++        );
++    }
++
++    #[test]
++    fn other_scopes_and_empty_ids_are_not_sessions() {
++        let text = "0::/user.slice/session-3.scope/sess-.scope/app-other.scope\n";
++        assert_eq!(oracle().session_in(text), None);
++    }
++
++    #[test]
++    fn an_empty_naming_is_refused() {
++        assert_eq!(CgroupScopeOracle::new("", ""), None);
++    }
++
++    #[test]
++    fn a_running_process_outside_every_scope_is_a_non_member() {
++        let oracle = CgroupScopeOracle::new("grdr-test-no-such-prefix-", ".scope").expect("naming");
++        assert_eq!(oracle.membership(own_key()), Membership::NonMember);
++    }
++
++    #[test]
++    fn a_pid_that_started_at_another_time_is_unreadable() {
++        let mut key = own_key();
++        key.started_at_ticks = key.started_at_ticks.saturating_add(1);
++        assert_eq!(
++            oracle().membership(key),
++            Membership::Unplaceable(Unplaced::RecordUnreadable)
++        );
++    }
++
++    #[test]
++    fn a_process_that_has_exited_is_unreadable() {
++        let mut child = Command::new("true").spawn().expect("spawn true");
++        let pid = child.id();
++        child.wait().expect("wait");
++        let key = ProcessKey {
++            pid,
++            started_at_ticks: 1,
++        };
++        assert_eq!(
++            oracle().membership(key),
++            Membership::Unplaceable(Unplaced::RecordUnreadable)
++        );
++    }
++}
+diff --git a/crates/grdr-peer-os/src/membership_ledger.rs b/crates/grdr-peer-os/src/membership_ledger.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..06e087e1bbd5252c4dc7c134840b84961a6dcd57
+--- /dev/null
++++ b/crates/grdr-peer-os/src/membership_ledger.rs
+@@ -0,0 +1,488 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The record of session membership, made as each process starts (docs/design/06 section 7).
++//! A start event names the creator the operating system recorded, never only the parent the
++//! process declares. A process inherits the session of a member that created it, or of the one
++//! member whose request reached the broker that created it just before; a catalogue agent that
++//! no member created roots a new session; anything else is a non-member. A process whose creator
++//! was never recorded, or which more than one session reached through a broker, is unplaceable.
++
++use std::collections::{BTreeMap, BTreeSet, VecDeque};
++use std::sync::{Mutex, MutexGuard, PoisonError};
++
++use crate::ProcessKey;
++use crate::lineage::{AgentMarkers, CmdlineRead, path_stem, start_indicates_agent};
++use crate::lineage_oracle::{CreatorTrace, LineageOracle, Membership, SessionRef, Unplaced};
++
++/// The brokers that create processes on behalf of others (Task Scheduler, WMI, cron, `systemd-run`,
++/// launchd), as data: a program name maps to how long after a member's request the broker's
++/// children still belong to that member's session.
++pub trait BrokerHops: Send + Sync {
++    /// The window in milliseconds for the broker with this lower-cased file stem, or `None` when
++    /// the program is not a broker.
++    fn window_ms(&self, exe_stem_lower: &str) -> Option<u64>;
++
++    /// The longest window of any broker; older requests can be forgotten.
++    fn longest_window_ms(&self) -> u64;
++}
++
++/// One process start event.
++#[derive(Debug, Clone)]
++pub struct ProcessStart {
++    pub process: ProcessKey,
++    /// The pid the operating system recorded as creating the process (the ETW event header on
++    /// Windows, the forking task on Linux, the responsible process on macOS).
++    pub creator_pid: Option<u32>,
++    /// The parent the process declares, which its creator can choose.
++    pub declared_parent_pid: u32,
++    pub image: String,
++    pub cmdline: CmdlineRead,
++}
++
++struct Entry {
++    started_at_ticks: u64,
++    membership: Membership,
++    trace: Option<CreatorTrace>,
++    image_stem: String,
++}
++
++struct BrokerRequest {
++    broker_pid: u32,
++    session: SessionRef,
++    at_ms: u64,
++}
++
++#[derive(Default)]
++struct State {
++    live: BTreeMap<u32, Entry>,
++    requests: VecDeque<BrokerRequest>,
++}
++
++pub struct MembershipLedger {
++    capacity: usize,
++    roots: Box<dyn AgentMarkers + Send + Sync>,
++    brokers: Box<dyn BrokerHops>,
++    state: Mutex<State>,
++}
++
++impl MembershipLedger {
++    /// A ledger that holds at most `capacity` live processes and as many broker requests.
++    #[must_use]
++    pub fn new(
++        capacity: usize,
++        roots: Box<dyn AgentMarkers + Send + Sync>,
++        brokers: Box<dyn BrokerHops>,
++    ) -> Self {
++        Self {
++            capacity,
++            roots,
++            brokers,
++            state: Mutex::new(State::default()),
++        }
++    }
++
++    /// Records a process start and returns its placement. `at_ms` is the recorder's monotonic
++    /// clock, the same one [`Self::record_broker_request`] uses.
++    pub fn record_start(&self, start: ProcessStart, at_ms: u64) -> Membership {
++        let mut state = self.lock();
++        let pid = start.process.pid;
++        if state.live.len() >= self.capacity && !state.live.contains_key(&pid) {
++            return Membership::Unplaceable(Unplaced::TableFull);
++        }
++        let is_root = start_indicates_agent(&start.image, &start.cmdline, self.roots.as_ref());
++        let membership = self.place(&state, &start, is_root, at_ms);
++        let trace = start
++            .creator_pid
++            .filter(|&creator| creator != start.declared_parent_pid)
++            .map(|creator_pid| CreatorTrace {
++                creator_pid,
++                declared_parent_pid: start.declared_parent_pid,
++            });
++        state.live.insert(
++            pid,
++            Entry {
++                started_at_ticks: start.process.started_at_ticks,
++                membership: membership.clone(),
++                trace,
++                image_stem: path_stem(&start.image),
++            },
++        );
++        membership
++    }
++
++    /// Records a process that was already running when recording began, with the placement the
++    /// caller established for it. Without it no process could ever be recorded as a non-member:
++    /// the first records, such as the OS root, have no creator in the table.
++    pub fn adopt(&self, process: ProcessKey, image: &str, membership: Membership) -> bool {
++        let mut state = self.lock();
++        if state.live.len() >= self.capacity && !state.live.contains_key(&process.pid) {
++            return false;
++        }
++        state.live.insert(
++            process.pid,
++            Entry {
++                started_at_ticks: process.started_at_ticks,
++                membership,
++                trace: None,
++                image_stem: path_stem(image),
++            },
++        );
++        true
++    }
++
++    /// Forgets a process that has exited, so its pid can name a new one.
++    pub fn record_exit(&self, process: ProcessKey) {
++        let mut state = self.lock();
++        let recorded = state
++            .live
++            .get(&process.pid)
++            .is_some_and(|entry| entry.started_at_ticks == process.started_at_ticks);
++        if recorded {
++            state.live.remove(&process.pid);
++            state
++                .requests
++                .retain(|request| request.broker_pid != process.pid);
++        }
++    }
++
++    /// Records that `member` sent a request to the broker process `broker_pid`. Returns false
++    /// when `member` is not a recorded member, so a non-member's request names no session.
++    pub fn record_broker_request(&self, broker_pid: u32, member: ProcessKey, at_ms: u64) -> bool {
++        let mut state = self.lock();
++        let Some(session) = state
++            .live
++            .get(&member.pid)
++            .filter(|entry| entry.started_at_ticks == member.started_at_ticks)
++            .and_then(|entry| match &entry.membership {
++                Membership::Member(session) => Some(session.clone()),
++                Membership::NonMember | Membership::Unplaceable(_) => None,
++            })
++        else {
++            return false;
++        };
++        let horizon = self.brokers.longest_window_ms();
++        state
++            .requests
++            .retain(|request| at_ms.saturating_sub(request.at_ms) <= horizon);
++        if state.requests.len() >= self.capacity {
++            state.requests.pop_front();
++        }
++        state.requests.push_back(BrokerRequest {
++            broker_pid,
++            session,
++            at_ms,
++        });
++        true
++    }
++
++    fn place(&self, state: &State, start: &ProcessStart, is_root: bool, at_ms: u64) -> Membership {
++        let creator = start
++            .creator_pid
++            .and_then(|pid| state.live.get(&pid).map(|entry| (pid, entry)));
++        let Some((creator_pid, creator)) = creator else {
++            return if is_root {
++                Membership::Member(SessionRef::rooted_at(start.process))
++            } else {
++                Membership::Unplaceable(Unplaced::NotObserved)
++            };
++        };
++        match &creator.membership {
++            Membership::Member(session) => Membership::Member(session.clone()),
++            Membership::Unplaceable(_) => {
++                Membership::Unplaceable(Unplaced::CreatorUnplaced { creator_pid })
++            }
++            Membership::NonMember => self
++                .brokered_session(state, creator_pid, &creator.image_stem, at_ms)
++                .unwrap_or_else(|| {
++                    if is_root {
++                        Membership::Member(SessionRef::rooted_at(start.process))
++                    } else {
++                        Membership::NonMember
++                    }
++                }),
++        }
++    }
++
++    /// The session a broker's child inherits: the one session whose member reached the broker
++    /// inside its window. `None` when the creator is no broker or no member reached it.
++    fn brokered_session(
++        &self,
++        state: &State,
++        broker_pid: u32,
++        broker_stem: &str,
++        at_ms: u64,
++    ) -> Option<Membership> {
++        let window = self.brokers.window_ms(broker_stem)?;
++        let sessions: BTreeSet<&SessionRef> = state
++            .requests
++            .iter()
++            .filter(|request| {
++                request.broker_pid == broker_pid && at_ms.saturating_sub(request.at_ms) <= window
++            })
++            .map(|request| &request.session)
++            .collect();
++        let mut found = sessions.into_iter();
++        match (found.next(), found.next()) {
++            (None, _) => None,
++            (Some(session), None) => Some(Membership::Member(session.clone())),
++            (Some(_), Some(_)) => Some(Membership::Unplaceable(Unplaced::BrokerAmbiguous {
++                broker_pid,
++            })),
++        }
++    }
++
++    fn lock(&self) -> MutexGuard<'_, State> {
++        self.state.lock().unwrap_or_else(PoisonError::into_inner)
++    }
++}
++
++impl LineageOracle for MembershipLedger {
++    fn membership(&self, process: ProcessKey) -> Membership {
++        self.lock()
++            .live
++            .get(&process.pid)
++            .filter(|entry| entry.started_at_ticks == process.started_at_ticks)
++            .map_or(Membership::Unplaceable(Unplaced::NotObserved), |entry| {
++                entry.membership.clone()
++            })
++    }
++
++    fn creator_trace(&self, process: ProcessKey) -> Option<CreatorTrace> {
++        self.lock()
++            .live
++            .get(&process.pid)
++            .filter(|entry| entry.started_at_ticks == process.started_at_ticks)
++            .and_then(|entry| entry.trace)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    struct Roots;
++
++    impl AgentMarkers for Roots {
++        fn is_agent_exe_stem(&self, stem_lower: &str) -> bool {
++            stem_lower == "agentd"
++        }
++
++        fn matches_agent_cmdline(&self, cmdline_lower: &str) -> bool {
++            cmdline_lower.contains("agent-script")
++        }
++
++        fn is_script_interpreter(&self, stem_lower: &str) -> bool {
++            stem_lower == "runtime"
++        }
++    }
++
++    struct Brokers;
++
++    impl BrokerHops for Brokers {
++        fn window_ms(&self, exe_stem_lower: &str) -> Option<u64> {
++            (exe_stem_lower == "broker").then_some(5_000)
++        }
++
++        fn longest_window_ms(&self) -> u64 {
++            5_000
++        }
++    }
++
++    const INIT: u32 = 1;
++    const SHELL: u32 = 50;
++    const BROKER: u32 = 60;
++    const AGENT: u32 = 100;
++
++    fn key(pid: u32) -> ProcessKey {
++        ProcessKey {
++            pid,
++            started_at_ticks: u64::from(pid) * 10,
++        }
++    }
++
++    fn start(pid: u32, creator: Option<u32>, declared_parent: u32, image: &str) -> ProcessStart {
++        ProcessStart {
++            process: key(pid),
++            creator_pid: creator,
++            declared_parent_pid: declared_parent,
++            image: image.to_owned(),
++            cmdline: CmdlineRead::Unsupported,
++        }
++    }
++
++    /// A host where init, a person's shell and a broker were running before recording began.
++    fn ledger(capacity: usize) -> MembershipLedger {
++        let ledger = MembershipLedger::new(capacity, Box::new(Roots), Box::new(Brokers));
++        for (pid, image) in [
++            (INIT, "/sbin/init"),
++            (SHELL, "/bin/sh"),
++            (BROKER, "/usr/sbin/broker"),
++        ] {
++            assert!(ledger.adopt(key(pid), image, Membership::NonMember));
++        }
++        ledger
++    }
++
++    fn start_agent(ledger: &MembershipLedger) -> SessionRef {
++        match ledger.record_start(start(AGENT, Some(SHELL), SHELL, "/opt/agentd"), 0) {
++            Membership::Member(session) => session,
++            other => panic!("a catalogue agent roots a session, got {other:?}"),
++        }
++    }
++
++    #[test]
++    fn a_process_started_by_a_person_is_a_non_member() {
++        let ledger = ledger(16);
++        let placed = ledger.record_start(start(70, Some(SHELL), SHELL, "/bin/ls"), 0);
++        assert_eq!(placed, Membership::NonMember);
++        assert_eq!(ledger.membership(key(70)), Membership::NonMember);
++    }
++
++    #[test]
++    fn a_catalogue_agent_roots_a_session_and_its_descendants_join_it() {
++        let ledger = ledger(16);
++        let session = start_agent(&ledger);
++        let child = ledger.record_start(start(200, Some(AGENT), AGENT, "/usr/bin/tool"), 1);
++        assert_eq!(child, Membership::Member(session.clone()));
++        let grandchild = ledger.record_start(start(300, Some(200), 200, "/bin/sh"), 2);
++        assert_eq!(grandchild, Membership::Member(session));
++    }
++
++    #[test]
++    fn an_agent_hosted_by_a_runtime_is_found_by_its_command_line() {
++        let ledger = ledger(16);
++        let mut hosted = start(90, Some(SHELL), SHELL, "/usr/bin/runtime");
++        hosted.cmdline = CmdlineRead::Argv(vec!["runtime".into(), "agent-script".into()]);
++        assert!(matches!(
++            ledger.record_start(hosted, 0),
++            Membership::Member(_)
++        ));
++    }
++
++    #[test]
++    fn a_member_creating_a_child_with_a_false_parent_still_creates_a_member() {
++        let ledger = ledger(16);
++        start_agent(&ledger);
++        let placed = ledger.record_start(start(200, Some(AGENT), SHELL, "/usr/bin/tool"), 1);
++        assert!(matches!(placed, Membership::Member(_)));
++        assert_eq!(
++            ledger.creator_trace(key(200)),
++            Some(CreatorTrace {
++                creator_pid: AGENT,
++                declared_parent_pid: SHELL
++            })
++        );
++    }
++
++    #[test]
++    fn a_child_whose_creator_and_declared_parent_agree_has_no_trace() {
++        let ledger = ledger(16);
++        start_agent(&ledger);
++        ledger.record_start(start(200, Some(AGENT), AGENT, "/usr/bin/tool"), 1);
++        assert_eq!(ledger.creator_trace(key(200)), None);
++    }
++
++    #[test]
++    fn a_child_stays_a_member_after_its_creator_exits() {
++        let ledger = ledger(16);
++        let session = start_agent(&ledger);
++        ledger.record_start(start(200, Some(AGENT), AGENT, "/usr/bin/tool"), 1);
++        ledger.record_exit(key(AGENT));
++        assert_eq!(ledger.membership(key(200)), Membership::Member(session));
++        assert_eq!(
++            ledger.membership(key(AGENT)),
++            Membership::Unplaceable(Unplaced::NotObserved)
++        );
++    }
++
++    #[test]
++    fn a_process_whose_creator_was_never_recorded_is_unplaceable() {
++        let ledger = ledger(16);
++        let placed = ledger.record_start(start(70, Some(999), SHELL, "/bin/ls"), 0);
++        assert_eq!(placed, Membership::Unplaceable(Unplaced::NotObserved));
++        let no_creator = ledger.record_start(start(71, None, SHELL, "/bin/ls"), 0);
++        assert_eq!(no_creator, Membership::Unplaceable(Unplaced::NotObserved));
++    }
++
++    #[test]
++    fn a_child_of_an_unplaceable_process_is_unplaceable() {
++        let ledger = ledger(16);
++        ledger.record_start(start(70, Some(999), SHELL, "/bin/ls"), 0);
++        let placed = ledger.record_start(start(71, Some(70), 70, "/bin/cat"), 0);
++        assert_eq!(
++            placed,
++            Membership::Unplaceable(Unplaced::CreatorUnplaced { creator_pid: 70 })
++        );
++    }
++
++    #[test]
++    fn a_broker_child_inherits_the_session_of_the_member_that_reached_the_broker() {
++        let ledger = ledger(16);
++        let session = start_agent(&ledger);
++        assert!(ledger.record_broker_request(BROKER, key(AGENT), 1_000));
++        let placed = ledger.record_start(start(400, Some(BROKER), 4, "/bin/job"), 3_000);
++        assert_eq!(placed, Membership::Member(session));
++    }
++
++    #[test]
++    fn a_broker_child_after_the_window_belongs_to_no_session() {
++        let ledger = ledger(16);
++        start_agent(&ledger);
++        ledger.record_broker_request(BROKER, key(AGENT), 1_000);
++        let placed = ledger.record_start(start(400, Some(BROKER), 4, "/bin/job"), 6_001);
++        assert_eq!(placed, Membership::NonMember);
++    }
++
++    #[test]
++    fn a_broker_reached_by_two_sessions_in_one_window_is_unplaceable() {
++        let ledger = ledger(16);
++        start_agent(&ledger);
++        let other = ledger.record_start(start(110, Some(SHELL), SHELL, "/opt/agentd"), 0);
++        assert!(matches!(other, Membership::Member(_)));
++        ledger.record_broker_request(BROKER, key(AGENT), 1_000);
++        ledger.record_broker_request(BROKER, key(110), 1_100);
++        let placed = ledger.record_start(start(400, Some(BROKER), 4, "/bin/job"), 2_000);
++        assert_eq!(
++            placed,
++            Membership::Unplaceable(Unplaced::BrokerAmbiguous { broker_pid: BROKER })
++        );
++    }
++
++    #[test]
++    fn a_request_from_a_non_member_names_no_session() {
++        let ledger = ledger(16);
++        assert!(!ledger.record_broker_request(BROKER, key(SHELL), 1_000));
++        let placed = ledger.record_start(start(400, Some(BROKER), 4, "/bin/job"), 1_500);
++        assert_eq!(placed, Membership::NonMember);
++    }
++
++    #[test]
++    fn a_reused_pid_is_not_the_recorded_process() {
++        let ledger = ledger(16);
++        start_agent(&ledger);
++        let reused = ProcessKey {
++            pid: AGENT,
++            started_at_ticks: key(AGENT).started_at_ticks + 1,
++        };
++        assert_eq!(
++            ledger.membership(reused),
++            Membership::Unplaceable(Unplaced::NotObserved)
++        );
++        ledger.record_exit(reused);
++        assert!(matches!(
++            ledger.membership(key(AGENT)),
++            Membership::Member(_)
++        ));
++    }
++
++    #[test]
++    fn a_full_table_refuses_new_processes_instead_of_forgetting_members() {
++        let ledger = ledger(4);
++        assert!(ledger.adopt(key(2), "/bin/a", Membership::NonMember));
++        let placed = ledger.record_start(start(70, Some(SHELL), SHELL, "/bin/ls"), 0);
++        assert_eq!(placed, Membership::Unplaceable(Unplaced::TableFull));
++        assert!(!ledger.adopt(key(3), "/bin/b", Membership::NonMember));
++    }
++}
+diff --git a/crates/grdr-peer-os/src/win_job.rs b/crates/grdr-peer-os/src/win_job.rs
+index b9d8d36d4f34d643e19ee19588cc44cb19a5869d..070f9565ca254e563604a0888687d6b68694b9d7 100644
+--- a/crates/grdr-peer-os/src/win_job.rs
++++ b/crates/grdr-peer-os/src/win_job.rs
+@@ -6,7 +6,9 @@
+ //! program can contain a child it launches together with the descendants it starts.
+ 
+ use std::io;
+-use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle};
++use std::os::windows::io::{
++    AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle,
++};
+ use std::ptr::null;
+ 
+ use windows_sys::Win32::Foundation::HANDLE;
+@@ -21,6 +23,12 @@ pub struct KillOnCloseJob {
+     handle: OwnedHandle,
+ }
+ 
++impl AsHandle for KillOnCloseJob {
++    fn as_handle(&self) -> BorrowedHandle<'_> {
++        self.handle.as_handle()
++    }
++}
++
+ impl KillOnCloseJob {
+     /// Creates an anonymous job whose processes are killed when its last handle closes.
+     pub fn create() -> io::Result<Self> {
+diff --git a/crates/grdr-peer-os/src/win_job_oracle.rs b/crates/grdr-peer-os/src/win_job_oracle.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c3c335badbd558fbd9b58ae1162ec81f06893478
+--- /dev/null
++++ b/crates/grdr-peer-os/src/win_job_oracle.rs
+@@ -0,0 +1,146 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! Windows membership from the job object each agent session runs in (docs/design/06 section 3).
++//! The kernel keeps a process in its job across any number of creations, however its parent is
++//! declared and whoever it is reparented to, so the record made when the process was assigned
++//! still answers later. A process in a job nested under a session's job is a member too.
++
++use std::io;
++use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
++use std::sync::{Mutex, PoisonError};
++
++use windows_sys::Win32::Foundation::HANDLE;
++use windows_sys::Win32::System::JobObjects::IsProcessInJob;
++
++use crate::ProcessKey;
++use crate::lineage_oracle::{LineageOracle, Membership, SessionRef, Unplaced};
++use crate::win_proc::{open_limited_query, read_process_start_time_100ns};
++
++struct SessionJob {
++    session: SessionRef,
++    job: OwnedHandle,
++}
++
++/// The jobs of the sessions this host has registered.
++#[derive(Default)]
++pub struct JobSessionOracle {
++    jobs: Mutex<Vec<SessionJob>>,
++}
++
++impl JobSessionOracle {
++    #[must_use]
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    /// Registers the job of `session`; the oracle keeps its own handle, so the caller may close
++    /// theirs. `job` needs `JOB_OBJECT_QUERY` access.
++    pub fn register(&self, session: SessionRef, job: BorrowedHandle<'_>) -> io::Result<()> {
++        let job = job.try_clone_to_owned()?;
++        self.jobs
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .push(SessionJob { session, job });
++        Ok(())
++    }
++}
++
++impl LineageOracle for JobSessionOracle {
++    fn membership(&self, process: ProcessKey) -> Membership {
++        let Ok(opened) = open_limited_query(process.pid) else {
++            return Membership::Unplaceable(Unplaced::RecordUnreadable);
++        };
++        let handle = opened.as_raw_handle() as HANDLE;
++        match read_process_start_time_100ns(handle) {
++            Ok(started) if started == process.started_at_ticks => {}
++            Ok(_) | Err(_) => return Membership::Unplaceable(Unplaced::RecordUnreadable),
++        }
++        let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
++        for entry in jobs.iter() {
++            match in_job(handle, &entry.job) {
++                Ok(true) => return Membership::Member(entry.session.clone()),
++                Ok(false) => {}
++                Err(_) => return Membership::Unplaceable(Unplaced::RecordUnreadable),
++            }
++        }
++        Membership::NonMember
++    }
++}
++
++#[allow(unsafe_code, reason = "Win32 IsProcessInJob on two live handles")]
++fn in_job(process: HANDLE, job: &OwnedHandle) -> io::Result<bool> {
++    let mut result = 0i32;
++    // SAFETY: `process` is an open process handle with query access, `job` is a live job handle
++    // owned by the caller, and `result` is a stack local that outlives the call.
++    let ok = unsafe { IsProcessInJob(process, job.as_raw_handle() as HANDLE, &raw mut result) };
++    if ok == 0 {
++        return Err(io::Error::last_os_error());
++    }
++    Ok(result != 0)
++}
++
++#[cfg(test)]
++mod tests {
++    use std::os::windows::io::AsHandle;
++    use std::process::{Child, Command, Stdio};
++
++    use super::*;
++    use crate::win_job::KillOnCloseJob;
++
++    fn ping() -> Child {
++        let root = std::env::var_os("SystemRoot")
++            .map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
++        Command::new(root.join(r"System32\ping.exe"))
++            .args(["-n", "30", "127.0.0.1"])
++            .stdout(Stdio::null())
++            .spawn()
++            .expect("spawn ping")
++    }
++
++    fn key_of(child: &Child) -> ProcessKey {
++        let opened = open_limited_query(child.id()).expect("open child");
++        ProcessKey {
++            pid: child.id(),
++            started_at_ticks: read_process_start_time_100ns(opened.as_raw_handle() as HANDLE)
++                .expect("start time"),
++        }
++    }
++
++    fn session(id: &str) -> SessionRef {
++        SessionRef::new(id).expect("id")
++    }
++
++    #[test]
++    fn a_process_assigned_to_a_session_job_is_a_member_and_an_outsider_is_not() {
++        let job = KillOnCloseJob::create().expect("job");
++        let oracle = JobSessionOracle::new();
++        oracle
++            .register(session("s1"), job.as_handle())
++            .expect("register");
++        let mut inside = ping();
++        let mut outside = ping();
++        job.assign(inside.as_handle()).expect("assign");
++        assert_eq!(
++            oracle.membership(key_of(&inside)),
++            Membership::Member(session("s1"))
++        );
++        assert_eq!(oracle.membership(key_of(&outside)), Membership::NonMember);
++        inside.kill().expect("kill");
++        outside.kill().expect("kill");
++    }
++
++    #[test]
++    fn a_pid_that_started_at_another_time_is_unreadable() {
++        let oracle = JobSessionOracle::new();
++        let mut child = ping();
++        let mut key = key_of(&child);
++        key.started_at_ticks = key.started_at_ticks.saturating_add(1);
++        assert_eq!(
++            oracle.membership(key),
++            Membership::Unplaceable(Unplaced::RecordUnreadable)
++        );
++        child.kill().expect("kill");
++    }
++}
+diff --git a/crates/grdr-session-join/README.md b/crates/grdr-session-join/README.md
+index 4937d6a7489d024d98f8232bc2812ada9d23177e..57143e955d8ddd55aded48f54ca3735ded71d155 100644
+--- a/crates/grdr-session-join/README.md
++++ b/crates/grdr-session-join/README.md
+@@ -11,6 +11,7 @@ Correlates processes, OS effects, hooks, and sub-agents into agent sessions with
+ - **Correlation join (`join`)**: selects the winning session across K1-K6 keys with tie-breaking, provenance evidence grades (0 to 4), actor kind classification, and late attribution supersession.
+ - **Effect join (`k_join`)**: binds OS effects to declared tool expectations by lineage, kernel exec tags, and command digests without guessing across ambiguous sessions.
+ - **Attribution hops (`hops`)**: loads [`attribution-hops.yaml`](../../packs/catalogue/attribution-hops.yaml), evaluates cross-process hop mediation, and enforces positive human-entry evidence floors.
++- **Session containers (`containers`)**: loads [`session-containers.yaml`](../../packs/catalogue/session-containers.yaml), the name each operating system gives the container of one agent session (on Linux the cgroup scope), so the process that creates it and the lookup that reads it agree.
+ - **Session lifecycle (`lifecycle`)**: tracks session lifecycle phases, boot isolation, started-before-install metadata, and bounded hot capacity from `[endpoint.session_join]` / `[endpoint.session]`. Older ended sessions spill to an attached `ColdStore` (`grdr-store-local`) and are recalled on close, freeze, or resume.
+ - **Lineage graph (`graph`)**: records causal edges, validates depth bounds for child spawns, walks ancestors and descendants within hop limits across hot memory and an attached `ColdStore`, detects lineage breaks, and formats outward identity tags. With no store attached (`RefuseSpill`), a full hot cache fails with `GRDR-SESS-0005` and drops nothing.
+ - **Reconciliation (`reconcile`)** and **Outward identity (`outward`)**: cross-checks hook claims against OS sensor observations and computes per-device `sp_` pseudonyms, launch tags, git commit patch-id receipts, and notes-push assessments.
+diff --git a/crates/grdr-session-join/src/containers.rs b/crates/grdr-session-join/src/containers.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..566d6faad4d4770cc357270268e5461a02b88b14
+--- /dev/null
++++ b/crates/grdr-session-join/src/containers.rs
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The `session-containers` pack: how each operating system names the container that holds an
++//! agent session (`docs/design/06` section 3), so launchers and lookups agree on one declaration.
++
++use std::sync::OnceLock;
++
++use grdr_discover::yaml::{YamlValue, parse_yaml};
++use grdr_model::CodedError;
++
++const EMBEDDED_CONTAINERS_YAML: &str =
++    include_str!("../../../packs/catalogue/session-containers.yaml");
++const CODE_CONTAINERS_INVALID: &str = "GRDR-SESS-0006";
++
++static CONTAINERS_CACHE: OnceLock<Option<SessionContainerPack>> = OnceLock::new();
++
++/// The cgroup v2 scope of a session is named `<scope_prefix><session id><scope_suffix>`.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct LinuxScopeNaming {
++    pub scope_prefix: String,
++    pub scope_suffix: String,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct SessionContainerPack {
++    pub linux: LinuxScopeNaming,
++}
++
++impl SessionContainerPack {
++    pub fn embedded() -> Result<&'static Self, CodedError> {
++        CONTAINERS_CACHE
++            .get_or_init(|| Self::from_yaml_str(EMBEDDED_CONTAINERS_YAML).ok())
++            .as_ref()
++            .ok_or_else(|| containers_err("embedded session-containers pack invalid"))
++    }
++
++    pub fn from_yaml_str(raw: &str) -> Result<Self, CodedError> {
++        let doc = parse_yaml(raw).map_err(|e| containers_err(e.to_string()))?;
++        let root = doc
++            .as_map()
++            .ok_or_else(|| containers_err("session-containers root must be a YAML map"))?;
++        let linux = root
++            .get("linux")
++            .and_then(YamlValue::as_map)
++            .ok_or_else(|| containers_err("session-containers missing `linux` map"))?;
++        let text = |key: &str| {
++            linux
++                .get(key)
++                .and_then(YamlValue::as_str)
++                .map(str::to_owned)
++                .ok_or_else(|| containers_err(format!("session-containers linux.{key} missing")))
++        };
++        let naming = LinuxScopeNaming {
++            scope_prefix: text("scope_prefix")?,
++            scope_suffix: text("scope_suffix")?,
++        };
++        if naming.scope_prefix.is_empty() && naming.scope_suffix.is_empty() {
++            return Err(containers_err(
++                "session-containers linux scope naming must not be empty",
++            ));
++        }
++        Ok(Self { linux: naming })
++    }
++}
++
++fn containers_err(detail: impl Into<String>) -> CodedError {
++    CodedError::new(
++        CODE_CONTAINERS_INVALID,
++        detail,
++        "Fix packs/catalogue/session-containers.yaml.",
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_embedded_pack_names_the_linux_scope() {
++        let pack = SessionContainerPack::embedded().expect("pack loads");
++        assert_eq!(pack.linux.scope_suffix, ".scope");
++        assert!(!pack.linux.scope_prefix.is_empty());
++    }
++
++    #[test]
++    fn a_pack_with_no_scope_naming_is_refused() {
++        for raw in [
++            "schema: x\n",
++            "linux:\n  scope_prefix: \"\"\n  scope_suffix: \"\"\n",
++            "linux:\n  scope_prefix: a\n",
++        ] {
++            assert!(SessionContainerPack::from_yaml_str(raw).is_err(), "{raw}");
++        }
++    }
++}
+diff --git a/crates/grdr-session-join/src/lib.rs b/crates/grdr-session-join/src/lib.rs
+index 1d789ea107a3bbdcc04f9e448ee15dc71adcf787..b1e1a871be8e4640de17ecac0fd708c56d52c7a0 100644
+--- a/crates/grdr-session-join/src/lib.rs
++++ b/crates/grdr-session-join/src/lib.rs
+@@ -5,6 +5,7 @@
+ 
+ //! Rule-free session, process, effect, and hook correlation (`docs/design/06`).
+ 
++pub mod containers;
+ pub mod graph;
+ pub mod hops;
+ mod hops_basis;
+@@ -18,6 +19,7 @@ pub mod shared_host;
+ mod shared_host_join;
+ pub mod spill;
+ 
++pub use containers::{LinuxScopeNaming, SessionContainerPack};
+ pub use graph::{
+     ChildSessionSpawnPlan, ChildSpawnRequest, EdgeKind, GraphNodeKind, LineageBreakKind,
+     LineageEdge, LineageGraph, try_format_outward_identity,
+diff --git a/docs/product/reference/_generated/error-codes.md b/docs/product/reference/_generated/error-codes.md
+index 2ac8772c70cdb57d983523dd4a73a17b90b34551..3402b638bf9151d9e0fd82aee65b9c893123845b 100644
+--- a/docs/product/reference/_generated/error-codes.md
++++ b/docs/product/reference/_generated/error-codes.md
+@@ -19,7 +19,7 @@ title: Registered Error Codes
+ 
+ # Registered Error Codes (`contracts/codes/registry.toml`)
+ 
+-Generated automatically from `contracts/codes/registry.toml` (823 registered codes).
++Generated automatically from `contracts/codes/registry.toml` (830 registered codes).
+ 
+ | Code | Owner Crate | Source File |
+ | --- | --- | --- |
+@@ -596,6 +596,11 @@ Generated automatically from `contracts/codes/registry.toml` (823 registered cod
+ | `GRDR-PEER-0007` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
+ | `GRDR-PEER-0008` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
+ | `GRDR-PEER-0009` | `grdr-peer-os` | `crates/grdr-peer-os/src/win_session_host.rs` |
++| `GRDR-PEER-0010` | `grdr-peer-os` | `crates/grdr-peer-os/src/lineage_oracle.rs` |
++| `GRDR-PEER-0011` | `grdr-peer-os` | `crates/grdr-peer-os/src/lineage_oracle.rs` |
++| `GRDR-PEER-0012` | `grdr-peer-os` | `crates/grdr-peer-os/src/lineage_oracle.rs` |
++| `GRDR-PEER-0013` | `grdr-peer-os` | `crates/grdr-peer-os/src/lineage_oracle.rs` |
++| `GRDR-PEER-0014` | `grdr-peer-os` | `crates/grdr-peer-os/src/lineage_oracle.rs` |
+ | `GRDR-PG-0001` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
+ | `GRDR-PG-0002` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
+ | `GRDR-PG-0003` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
+@@ -711,6 +716,7 @@ Generated automatically from `contracts/codes/registry.toml` (823 registered cod
+ | `GRDR-SESS-0003` | `grdr-session-join` | `crates/grdr-session-join/src/graph.rs` |
+ | `GRDR-SESS-0004` | `grdr-session-join` | `crates/grdr-session-join/src/reconcile.rs` |
+ | `GRDR-SESS-0005` | `grdr-session-join` | `crates/grdr-session-join/src/spill.rs` |
++| `GRDR-SESS-0006` | `grdr-session-join` | `crates/grdr-session-join/src/containers.rs` |
+ | `GRDR-STORE-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
+ | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
+ | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |
+diff --git a/packs/catalogue/README.md b/packs/catalogue/README.md
+index 9613cf14fc7239ade79465a4eef6d96c9ada7e8f..7b3cbb32b51979c93a04234e1fb5e71b39e89c61 100644
+--- a/packs/catalogue/README.md
++++ b/packs/catalogue/README.md
+@@ -10,6 +10,7 @@ The list of AI agents Guardrails knows about, written as data. Each agent is des
+ - `hook-classification.yaml`: the agent-agnostic rules that sort a hook call's tool and event names into action classes, and `fields`, the payload keys that name each fact (a key may name only one, and no agent's session key may name another fact).
+ - `model-endpoints.yaml`: the environment variables that set an agent's model base URL, and the prefix of decoy credentials.
+ - `attribution-hops.yaml`: helper programs (container runtimes and similar) that sit between an agent and what it runs, used to keep an action attributed to the right agent.
++- `session-containers.yaml`: how each operating system names the container that holds one agent session (on Linux, the cgroup scope `<scope_prefix><session id><scope_suffix>`), so the launcher that creates it and the lookup that reads it agree.
+ 
+ ## Use it
+ 
+diff --git a/packs/catalogue/session-containers.yaml b/packs/catalogue/session-containers.yaml
+new file mode 100644
+index 0000000000000000000000000000000000000000..2cea990baf3033ce34de2ef5884f80ca20a59802
+--- /dev/null
++++ b/packs/catalogue/session-containers.yaml
+@@ -0,0 +1,4 @@
++schema: grdr.session-containers/v1alpha1
++linux:
++  scope_prefix: "grdr-session-"
++  scope_suffix: ".scope"
+diff --git a/programs/grdr-daemon/src/peer_lineage.rs b/programs/grdr-daemon/src/peer_lineage.rs
+index 7df24b0bc2e2ce2cb525f52e4c665b5eced63673..6c3e2ddac6ee6078f9e0f275405b2fab9390e21a 100644
+--- a/programs/grdr-daemon/src/peer_lineage.rs
++++ b/programs/grdr-daemon/src/peer_lineage.rs
+@@ -6,7 +6,9 @@
+ 
+ use std::time::Duration;
+ 
+-use grdr_peer_os::lineage::{AgentMarkers, CmdlineRead, chain_indicates_agent_or_untrusted};
++use grdr_peer_os::lineage::{AgentMarkers, CmdlineRead};
++use grdr_peer_os::lineage_host::host_oracle;
++use grdr_peer_os::lineage_oracle::{LineageOracle, caller_finding};
+ use grdr_peer_os::lineage_probe::cmdline_reader;
+ use grdr_peer_os::{
+     MAX_PARENT_CHAIN_DEPTH, OsPeerReader, ParentChain, PeerError, PeerReader, ProcessKey,
+@@ -43,9 +45,12 @@ pub(crate) fn caller_has_agent_ancestry(pid: Option<u32>) -> bool {
+     let Some(deadline) = lineage_query_deadline() else {
+         return true;
+     };
++    let Ok(oracle) = host_oracle() else {
++        return true;
++    };
+     let walk = OsPeerReader.read_parent_chain(pid, MAX_PARENT_CHAIN_DEPTH);
+     let keys = chain_process_keys(&walk);
+-    chain_read_indicates_agent(&walk, cmdline_reader(&keys, deadline))
++    chain_read_indicates_agent(oracle.as_deref(), &walk, cmdline_reader(&keys, deadline))
+ }
+ 
+ pub(crate) fn verify_live_peer_lineage(
+@@ -61,12 +66,22 @@ pub(crate) fn verify_live_peer_lineage(
+     let Some(deadline) = lineage_query_deadline() else {
+         return PeerLineageVerdict::AgentOrUntrusted;
+     };
++    let Ok(oracle) = host_oracle() else {
++        return PeerLineageVerdict::AgentOrUntrusted;
++    };
+     let walk = OsPeerReader.read_parent_chain(pid, MAX_PARENT_CHAIN_DEPTH);
+     let keys = chain_process_keys(&walk);
+-    verify_peer_lineage_against_chain(pid, expected_start, &walk, cmdline_reader(&keys, deadline))
++    verify_peer_lineage_against_chain(
++        oracle.as_deref(),
++        pid,
++        expected_start,
++        &walk,
++        cmdline_reader(&keys, deadline),
++    )
+ }
+ 
+ fn verify_peer_lineage_against_chain<F>(
++    oracle: Option<&dyn LineageOracle>,
+     expected_pid: u32,
+     expected_started_at_ticks: u64,
+     read: &Result<ParentChain, PeerError>,
+@@ -87,7 +102,7 @@ where
+     {
+         return PeerLineageVerdict::PeerIdentityChanged;
+     }
+-    if chain_indicates_agent_or_untrusted(chain, &CatalogueMarkers, read_cmdline) {
++    if caller_finding(oracle, Ok(chain.clone()), &CatalogueMarkers, read_cmdline).is_some() {
+         PeerLineageVerdict::AgentOrUntrusted
+     } else {
+         PeerLineageVerdict::Trusted
+@@ -115,14 +130,15 @@ fn chain_process_keys(walk: &Result<ParentChain, PeerError>) -> Vec<ProcessKey>
+         .unwrap_or_default()
+ }
+ 
+-fn chain_read_indicates_agent<F>(read: &Result<ParentChain, PeerError>, read_cmdline: F) -> bool
++fn chain_read_indicates_agent<F>(
++    oracle: Option<&dyn LineageOracle>,
++    read: &Result<ParentChain, PeerError>,
++    read_cmdline: F,
++) -> bool
+ where
+     F: FnMut(u32) -> CmdlineRead,
+ {
+-    match read {
+-        Ok(chain) => chain_indicates_agent_or_untrusted(chain, &CatalogueMarkers, read_cmdline),
+-        Err(_) => true,
+-    }
++    caller_finding(oracle, read.clone(), &CatalogueMarkers, read_cmdline).is_some()
+ }
+ 
+ #[cfg(test)]
+@@ -153,16 +169,23 @@ mod tests {
+             })
+         };
+         let bash = |_| CmdlineRead::Text("bash".to_owned());
+-        assert!(!chain_read_indicates_agent(&ending(ChainEnd::Root), bash));
++        assert!(!chain_read_indicates_agent(
++            None,
++            &ending(ChainEnd::Root),
++            bash
++        ));
+         assert!(chain_read_indicates_agent(
++            None,
+             &ending(ChainEnd::ParentExited { ppid: 1200 }),
+             bash
+         ));
+         assert!(chain_read_indicates_agent(
++            None,
+             &ending(ChainEnd::DepthLimit),
+             bash
+         ));
+         assert!(chain_read_indicates_agent(
++            None,
+             &Err(PeerError::ProcessExited(4242)),
+             bash
+         ));
+@@ -198,7 +221,7 @@ mod tests {
+         });
+ 
+         assert_eq!(
+-            verify_peer_lineage_against_chain(500, 9_001, &clean_chain, |pid| {
++            verify_peer_lineage_against_chain(None, 500, 9_001, &clean_chain, |pid| {
+                 if pid == 400 {
+                     CmdlineRead::Text("python3.12 /opt/sensors/run.py".into())
+                 } else {
+@@ -209,7 +232,7 @@ mod tests {
+         );
+ 
+         assert_eq!(
+-            verify_peer_lineage_against_chain(500, 9_001, &clean_chain, |pid| {
++            verify_peer_lineage_against_chain(None, 500, 9_001, &clean_chain, |pid| {
+                 if pid == 400 {
+                     CmdlineRead::Text("python3.12 -u /home/dev/.local/bin/aider".into())
+                 } else {
+@@ -220,7 +243,7 @@ mod tests {
+         );
+ 
+         assert_eq!(
+-            verify_peer_lineage_against_chain(500, 9_001, &clean_chain, |_| {
++            verify_peer_lineage_against_chain(None, 500, 9_001, &clean_chain, |_| {
+                 CmdlineRead::Unreadable
+             }),
+             PeerLineageVerdict::AgentOrUntrusted
+@@ -231,7 +254,7 @@ mod tests {
+             end: ChainEnd::ParentExited { ppid: 400 },
+         });
+         assert_eq!(
+-            verify_peer_lineage_against_chain(500, 9_001, &exited_parent, |_| {
++            verify_peer_lineage_against_chain(None, 500, 9_001, &exited_parent, |_| {
+                 CmdlineRead::Text("/usr/bin/my-sensor".into())
+             }),
+             PeerLineageVerdict::AgentOrUntrusted
+@@ -242,13 +265,14 @@ mod tests {
+             end: ChainEnd::DepthLimit,
+         });
+         assert_eq!(
+-            verify_peer_lineage_against_chain(500, 9_001, &depth_limited, |_| {
++            verify_peer_lineage_against_chain(None, 500, 9_001, &depth_limited, |_| {
+                 CmdlineRead::Text("/usr/bin/my-sensor".into())
+             }),
+             PeerLineageVerdict::AgentOrUntrusted
+         );
+         assert_eq!(
+             verify_peer_lineage_against_chain(
++                None,
+                 500,
+                 9_001,
+                 &Err(PeerError::ProcessExited(500)),
+@@ -258,16 +282,55 @@ mod tests {
+         );
+ 
+         assert_eq!(
+-            verify_peer_lineage_against_chain(500, 9_999, &clean_chain, |_| {
++            verify_peer_lineage_against_chain(None, 500, 9_999, &clean_chain, |_| {
+                 CmdlineRead::Text("/usr/bin/my-sensor".into())
+             }),
+             PeerLineageVerdict::PeerIdentityChanged
+         );
+         assert_eq!(
+-            verify_peer_lineage_against_chain(501, 9_001, &clean_chain, |_| {
++            verify_peer_lineage_against_chain(None, 501, 9_001, &clean_chain, |_| {
+                 CmdlineRead::Text("/usr/bin/my-sensor".into())
+             }),
+             PeerLineageVerdict::PeerIdentityChanged
+         );
+     }
++
++    #[test]
++    fn the_membership_record_decides_before_a_trusted_chain() {
++        use grdr_peer_os::lineage_oracle::{Membership, SessionRef, Unplaced};
++        use grdr_peer_os::{ChainEnd, ParentChainNode, TrustBasis};
++
++        struct Record(Membership);
++        impl LineageOracle for Record {
++            fn membership(&self, _process: ProcessKey) -> Membership {
++                self.0.clone()
++            }
++        }
++
++        let chain = Ok(ParentChain {
++            nodes: vec![ParentChainNode {
++                pid: 500,
++                ppid: 0,
++                started_at_ticks: 9_001,
++                exe_path: Some("/usr/bin/my-sensor".into()),
++                trust_basis: TrustBasis::Readable,
++            }],
++            end: ChainEnd::Root,
++        });
++        let verdict = |membership| {
++            verify_peer_lineage_against_chain(Some(&Record(membership)), 500, 9_001, &chain, |_| {
++                CmdlineRead::Text("/usr/bin/my-sensor".into())
++            })
++        };
++        let session = SessionRef::new("s1").expect("session id");
++        assert_eq!(
++            verdict(Membership::Member(session)),
++            PeerLineageVerdict::AgentOrUntrusted
++        );
++        assert_eq!(
++            verdict(Membership::Unplaceable(Unplaced::NotObserved)),
++            PeerLineageVerdict::AgentOrUntrusted
++        );
++        assert_eq!(verdict(Membership::NonMember), PeerLineageVerdict::Trusted);
++    }
+ }

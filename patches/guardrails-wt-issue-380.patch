@@ -1,0 +1,1828 @@
+# worktree: E:/guardrails-wt/issue-380
+# branch: feat/380-mcp-server-identity-allow-list
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-380.patch
+diff --git a/crates/grdr-core/src/policy.rs b/crates/grdr-core/src/policy.rs
+index 143984f6e79acb5eeb55ecff46833d00376e0da5..088c5499d3b6507b83b40ff6caa21f442c836cf1 100644
+--- a/crates/grdr-core/src/policy.rs
++++ b/crates/grdr-core/src/policy.rs
+@@ -17,6 +17,7 @@ mod engine_snapshot;
+ mod engine_snapshot_ext;
+ mod engine_types;
+ mod entities;
++mod entities_mcp;
+ mod essentials_cedar;
+ mod layers;
+ mod lint;
+@@ -484,6 +485,9 @@ fn build_receipt(
+     }
+ }
+ 
++#[cfg(test)]
++mod tests_mcp_approval;
++
+ #[cfg(test)]
+ mod tests_wave1;
+ 
+diff --git a/crates/grdr-core/src/policy/entities.rs b/crates/grdr-core/src/policy/entities.rs
+index 651bbaa8de287995472165005d28e5200ace6276..25cb6cb2b5ea1454d120226727cbba279cf032a5 100644
+--- a/crates/grdr-core/src/policy/entities.rs
++++ b/crates/grdr-core/src/policy/entities.rs
+@@ -2,7 +2,7 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ //! Constructs complete schema-validated Cedar 4.x `v1alpha1` entity graphs.
+ 
+-use std::collections::{HashMap, HashSet};
++use std::collections::{BTreeSet, HashMap, HashSet};
+ use std::str::FromStr;
+ 
+ use cedar_policy::{Entities, Entity, EntityId, EntityTypeName, EntityUid, RestrictedExpression};
+@@ -11,6 +11,7 @@ use grdr_schema::cedar::resource_entity_type_for_action;
+ 
+ use super::PolicyError;
+ use super::compiler::runtime_schema;
++use super::entities_mcp;
+ use super::request::{ActorKind, RequestBuildOptions};
+ use super::request_ctx::{
+     actor_kind_name, agent_entity_id, effective_actor_kind, non_empty_or, set_expr,
+@@ -163,7 +164,11 @@ pub(crate) fn build_entities(
+     push_skill_entity(attempt, opts, &mut entities)?;
+ 
+     let resource_type = resource_entity_type_for_action(attempt.action_class.as_str());
+-    let resource_id = non_empty_or(&attempt.id, "target");
++    let connected_server = (attempt.action_class == ActionClass::McpConnect)
++        .then(|| opts.effective_mcp(attempt).server_id);
++    let resource_id = connected_server
++        .as_deref()
++        .unwrap_or_else(|| non_empty_or(&attempt.id, "target"));
+     let resource_uid = if attempt.action_class == ActionClass::AgentSpawn {
+         let child_lower = agent_entity_id(&attempt.target);
+         let child_id = non_empty_or(&child_lower, "child-agent");
+@@ -324,36 +329,18 @@ fn build_resource_entity(
+             );
+         }
+         ActionClass::McpConnect => {
+-            attrs.extend(mcp_server_attrs(
+-                non_empty_or(&opts.mcp_transport, "stdio"),
+-                opts.mcp_hints.server_pinned.unwrap_or(false),
+-            ));
+-            attrs.insert("classes".into(), set_expr(&signals.resource_classes));
++            let mcp = opts.effective_mcp(attempt);
++            attrs = entities_mcp::server_attrs(
++                &mcp.transport,
++                mcp.server_approved.unwrap_or(false),
++                &signals.resource_classes,
++            );
+         }
+         ActionClass::McpCall => {
+-            let server_uid = entity_uid(
+-                "Grdr::McpServer",
+-                non_empty_or(&opts.mcp_server_id, "default"),
+-            )?;
+-            let server = Entity::new(
+-                server_uid.clone(),
+-                mcp_server_attrs(
+-                    non_empty_or(&opts.mcp_transport, "stdio"),
+-                    opts.mcp_hints.server_pinned.unwrap_or(false),
+-                ),
+-                HashSet::new(),
+-            )
+-            .map_err(req_err)?;
+-            extra_entities.push(server);
+-            parents.insert(server_uid);
+-            attrs.insert(
+-                "manifest_pinned".into(),
+-                RestrictedExpression::new_bool(opts.mcp_hints.tool_pinned.unwrap_or(false)),
+-            );
+-            attrs.insert(
+-                "write_capable".into(),
+-                RestrictedExpression::new_bool(signals.write_capable),
+-            );
++            let tool = entities_mcp::tool_resource(&opts.effective_mcp(attempt), signals)?;
++            extra_entities.push(tool.server);
++            attrs = tool.attrs;
++            parents = tool.parents;
+         }
+         _ => {}
+     }
+@@ -436,7 +423,7 @@ fn append_baseline_resource_entities(
+         entities.push(
+             Entity::new(
+                 srv_uid.clone(),
+-                mcp_server_attrs("stdio", false),
++                entities_mcp::server_attrs("stdio", false, &BTreeSet::new()),
+                 HashSet::new(),
+             )
+             .map_err(req_err)?,
+@@ -463,23 +450,6 @@ fn append_baseline_resource_entities(
+     Ok(())
+ }
+ 
+-fn mcp_server_attrs(
+-    transport: &str,
+-    identity_pinned: bool,
+-) -> HashMap<String, RestrictedExpression> {
+-    HashMap::from([
+-        (
+-            "transport".into(),
+-            RestrictedExpression::new_string(transport.into()),
+-        ),
+-        (
+-            "identity_pinned".into(),
+-            RestrictedExpression::new_bool(identity_pinned),
+-        ),
+-        ("classes".into(), RestrictedExpression::new_set([])),
+-    ])
+-}
+-
+ pub(crate) fn entity_uid(ty: &str, id: &str) -> Result<EntityUid, PolicyError> {
+     let type_name = EntityTypeName::from_str(ty).map_err(req_err)?;
+     Ok(EntityUid::from_type_name_and_id(
+diff --git a/crates/grdr-core/src/policy/entities_mcp.rs b/crates/grdr-core/src/policy/entities_mcp.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..585726e56052ac3c602c648668ea75518daa68d6
+--- /dev/null
++++ b/crates/grdr-core/src/policy/entities_mcp.rs
+@@ -0,0 +1,91 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++//! MCP server and tool entities: the server's identity is the entity id, and its approval is the
++//! `identity_pinned` attribute and the `org.mcp-approved` class on the server and on its tools.
++
++use std::collections::{BTreeSet, HashMap, HashSet};
++
++use cedar_policy::{Entity, EntityUid, RestrictedExpression};
++
++use super::PolicyError;
++use super::entities::{entity_uid, req_err};
++use super::request::EffectiveMcp;
++use super::request_ctx::set_expr;
++use super::signals::CedarSignals;
++
++/// The class an approved server and its tools carry; rules match it to build an allow-list.
++pub(crate) const MCP_APPROVED_CLASS: &str = "org.mcp-approved";
++
++pub(crate) struct McpToolResource {
++    pub(crate) attrs: HashMap<String, RestrictedExpression>,
++    pub(crate) parents: HashSet<EntityUid>,
++    pub(crate) server: Entity,
++}
++
++pub(crate) fn server_attrs(
++    transport: &str,
++    approved: bool,
++    base_classes: &BTreeSet<String>,
++) -> HashMap<String, RestrictedExpression> {
++    HashMap::from([
++        (
++            "transport".into(),
++            RestrictedExpression::new_string(transport.into()),
++        ),
++        (
++            "identity_pinned".into(),
++            RestrictedExpression::new_bool(approved),
++        ),
++        (
++            "classes".into(),
++            set_expr(&with_approval_class(approved, base_classes)),
++        ),
++    ])
++}
++
++pub(crate) fn tool_resource(
++    mcp: &EffectiveMcp,
++    signals: &CedarSignals,
++) -> Result<McpToolResource, PolicyError> {
++    let server_uid = entity_uid("Grdr::McpServer", &mcp.server_id)?;
++    let server = Entity::new(
++        server_uid.clone(),
++        server_attrs(
++            &mcp.transport,
++            mcp.server_approved.unwrap_or(false),
++            &BTreeSet::new(),
++        ),
++        HashSet::new(),
++    )
++    .map_err(req_err)?;
++    let attrs = HashMap::from([
++        (
++            "manifest_pinned".into(),
++            RestrictedExpression::new_bool(mcp.tool_approved.unwrap_or(false)),
++        ),
++        (
++            "write_capable".into(),
++            RestrictedExpression::new_bool(signals.write_capable),
++        ),
++        (
++            "classes".into(),
++            set_expr(&with_approval_class(
++                mcp.server_approved.unwrap_or(false),
++                &signals.resource_classes,
++            )),
++        ),
++    ]);
++    Ok(McpToolResource {
++        attrs,
++        parents: HashSet::from([server_uid]),
++        server,
++    })
++}
++
++fn with_approval_class(approved: bool, base: &BTreeSet<String>) -> BTreeSet<String> {
++    let mut classes = base.clone();
++    if approved {
++        classes.insert(MCP_APPROVED_CLASS.into());
++    }
++    classes
++}
+diff --git a/crates/grdr-core/src/policy/lint.rs b/crates/grdr-core/src/policy/lint.rs
+index 7ded8343f5765225b650a5afd907f1f3710aafb6..48204852bb52885a5ee22f7dba18aa22fca838aa 100644
+--- a/crates/grdr-core/src/policy/lint.rs
++++ b/crates/grdr-core/src/policy/lint.rs
+@@ -8,6 +8,7 @@ use cedar_policy::{Effect, PolicySet};
+ use grdr_model::{ActionClass, IdentityMode};
+ 
+ use super::PolicyError;
++use super::entities_mcp::MCP_APPROVED_CLASS;
+ pub(crate) use super::lint_scan::{
+     MAX_CEDAR_NESTING_DEPTH, cedar_body_slice, check_cedar_nesting_depth, scope_header_slice,
+     strip_comments_and_strings,
+@@ -188,8 +189,12 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
+             ],
+             ContextField::LlmTenant,
+         ),
+-        (&["resource.identity_pinned"], ContextField::McpServerPin),
++        (
++            &["resource.identity_pinned", MCP_APPROVED_CLASS],
++            ContextField::McpServerPin,
++        ),
+         (&["resource.manifest_pinned"], ContextField::McpToolPin),
++        (&["resource.write_capable"], ContextField::McpWriteCapable),
+         (
+             &["context.args.classes", "context.args.extracted"],
+             ContextField::McpArgs,
+@@ -278,8 +283,9 @@ fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
+             ContextField::HttpClasses => "context.http.classes",
+             ContextField::CloudMeta => "context.cloud",
+             ContextField::LlmTenant => "context.tenant",
+-            ContextField::McpServerPin => "mcp.identity_pinned",
+-            ContextField::McpToolPin => "mcp.manifest_pinned",
++            ContextField::McpServerPin => "resource.identity_pinned",
++            ContextField::McpToolPin => "resource.manifest_pinned",
++            ContextField::McpWriteCapable => "resource.write_capable",
+             ContextField::McpArgs => "context.args",
+             ContextField::ChildAgentMeta => "context.child",
+             ContextField::ConfigClasses => "config.change_classes",
+diff --git a/crates/grdr-core/src/policy/request.rs b/crates/grdr-core/src/policy/request.rs
+index 80428ced2c255e692e2e8bbb1fa6138248fcc907..e3e64af508af9f28975ba29ad7329552bb7b3b63 100644
+--- a/crates/grdr-core/src/policy/request.rs
++++ b/crates/grdr-core/src/policy/request.rs
+@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
+ use cedar_policy::{Entities, Request};
+ use grdr_model::{
+     ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, ControlPoint, Grant, IdentityMode,
+-    InstallProfile, Mode, PolicyPack, ProvenanceSource,
++    InstallProfile, McpAttemptFacts, Mode, PolicyPack, ProvenanceSource,
+ };
+ pub use grdr_model::{ActorKind, SessionFreezeState};
+ use jiff::Timestamp;
+@@ -15,7 +15,7 @@ use jiff::Timestamp;
+ use super::PolicyError;
+ use super::compiler::{CompiledRuleMeta, runtime_schema};
+ use super::entities::{build_entities, entity_uid, req_err};
+-use super::request_ctx::{build_context, populate_uncertainty};
++use super::request_ctx::{build_context, non_empty_or, populate_uncertainty};
+ use super::signals::extract_cedar_signals;
+ use crate::analyze::pack_lists::default_signal_pattern_catalog;
+ use crate::analyze::{classify_target, normalize_attempt_target};
+@@ -33,6 +33,7 @@ pub enum ContextField {
+     LlmTenant,
+     McpServerPin,
+     McpToolPin,
++    McpWriteCapable,
+     McpArgs,
+     ChildAgentMeta,
+     ConfigClasses,
+@@ -75,6 +76,16 @@ pub struct McpRequestHints {
+     pub read_only_hint: Option<bool>,
+ }
+ 
++/// The MCP server behind an attempt as policy sees it: the broker's mediated facts when it
++/// sent them, otherwise what the host put in `RequestBuildOptions`.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) struct EffectiveMcp {
++    pub server_id: String,
++    pub transport: String,
++    pub server_approved: Option<bool>,
++    pub tool_approved: Option<bool>,
++}
++
+ #[derive(Debug, Clone, PartialEq, Eq, Default)]
+ pub struct VerificationHints {
+     pub llm_tenant_verified: bool,
+@@ -206,6 +217,27 @@ impl RequestBuildOptions {
+         proxy_bool_attribute(attempt, "cloud.verified").unwrap_or(self.verification.cloud_verified)
+     }
+ 
++    /// Resolves the MCP server identity, transport and approval, trusting the facts of a
++    /// broker-mediated attempt over the host defaults. A caller that is not the mediating
++    /// broker cannot assert approval: its attempt falls back to the host's options.
++    #[must_use]
++    pub(crate) fn effective_mcp(&self, attempt: &ActionAttempt) -> EffectiveMcp {
++        match mediated_mcp_facts(attempt) {
++            Some(facts) => EffectiveMcp {
++                server_id: facts.server_id,
++                transport: facts.transport.as_str().to_owned(),
++                server_approved: Some(facts.server_approved),
++                tool_approved: Some(facts.tool_approved),
++            },
++            None => EffectiveMcp {
++                server_id: non_empty_or(&self.mcp_server_id, "default").to_owned(),
++                transport: non_empty_or(&self.mcp_transport, "stdio").to_owned(),
++                server_approved: self.mcp_hints.server_pinned,
++                tool_approved: self.mcp_hints.tool_pinned,
++            },
++        }
++    }
++
+     /// Resolves whether LLM or SaaS tenant restriction headers are verified, trusting
+     /// explicit proxy-mediated attributes over empty defaults.
+     #[must_use]
+@@ -225,6 +257,15 @@ impl RequestBuildOptions {
+     }
+ }
+ 
++fn mediated_mcp_facts(attempt: &ActionAttempt) -> Option<McpAttemptFacts> {
++    if attempt.control_point != ControlPoint::McpBroker
++        || attempt.provenance != ProvenanceSource::Mediated
++    {
++        return None;
++    }
++    McpAttemptFacts::read(&attempt.attributes)
++}
++
+ fn proxy_bool_attribute(attempt: &ActionAttempt, key: &str) -> Option<bool> {
+     if attempt.control_point != ControlPoint::Proxy
+         || attempt.provenance != ProvenanceSource::Mediated
+diff --git a/crates/grdr-core/src/policy/request_ctx.rs b/crates/grdr-core/src/policy/request_ctx.rs
+index 46090bf5f8574a388347467ac486d8f4a1c8a53a..cfe131b32e166d73cde01b9d6c8b523e80778358 100644
+--- a/crates/grdr-core/src/policy/request_ctx.rs
++++ b/crates/grdr-core/src/policy/request_ctx.rs
+@@ -82,11 +82,12 @@ pub(crate) fn populate_uncertainty(
+         attempt.action_class,
+         ActionClass::McpConnect | ActionClass::McpCall
+     ) {
+-        if opts.mcp_hints.server_pinned.is_none() {
++        let mcp = opts.effective_mcp(attempt);
++        if mcp.server_approved.is_none() {
+             pending.insert(ContextField::McpServerPin);
+         }
+         if attempt.action_class == ActionClass::McpCall {
+-            if opts.mcp_hints.tool_pinned.is_none() {
++            if mcp.tool_approved.is_none() {
+                 pending.insert(ContextField::McpToolPin);
+             }
+             if !opts.mcp_hints.args_extracted {
+diff --git a/crates/grdr-core/src/policy/tests_mcp_approval.rs b/crates/grdr-core/src/policy/tests_mcp_approval.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..220a7a1944be3a7b70a10225208d2407ba78c151
+--- /dev/null
++++ b/crates/grdr-core/src/policy/tests_mcp_approval.rs
+@@ -0,0 +1,302 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++//! The MCP server's identity and approval reach policy, and the shipped allow-list decides by them.
++
++use std::collections::BTreeSet;
++use std::path::Path;
++
++use grdr_model::{
++    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, InstallProfile,
++    LayerKind, LayerLock, McpAttemptFacts, McpTransport, Mode, PolicyPack, Verdict,
++};
++use jiff::Timestamp;
++
++use crate::policy::{
++    ContextField, DeterministicEntropy, Engine, EngineInput, EngineOutput, LayerRuleEntry,
++    McpRequestHints, PolicyLayerSpec, RequestBuildOptions, VerifiedBundle,
++    build_cedar_request_with_options, compile_cedar_pack_from_sources,
++};
++
++const SNAP_KEY: [u8; 32] = [9u8; 32];
++const ALLOW_LIST_RULE: &str = "mcp.server-allow-list";
++const TOOL_PIN_RULE: &str = "mcp.tool-pin";
++
++fn now() -> Timestamp {
++    Timestamp::from_second(1_700_000_000).unwrap_or(Timestamp::UNIX_EPOCH)
++}
++
++fn repo_root() -> &'static Path {
++    Path::new(env!("CARGO_MANIFEST_DIR"))
++        .parent()
++        .and_then(Path::parent)
++        .expect("workspace root")
++}
++
++fn read_repo(rel: &str) -> String {
++    std::fs::read_to_string(repo_root().join(rel)).expect("repo file")
++}
++
++fn repo_pack(dir: &str, cedar: &str) -> PolicyPack {
++    compile_cedar_pack_from_sources(
++        &read_repo(&format!("packs/{dir}/pack.toml")),
++        &read_repo(&format!("packs/{dir}/rules/{cedar}.cedar")),
++    )
++    .expect("shipped pack compiles with its declared reads")
++}
++
++fn facts(server: &str, server_approved: bool, tool_approved: bool) -> McpAttemptFacts {
++    McpAttemptFacts {
++        server_id: server.into(),
++        transport: McpTransport::Stdio,
++        server_approved,
++        tool_approved,
++    }
++}
++
++fn broker_attempt(
++    id: &str,
++    class: ActionClass,
++    target: &str,
++    facts: &McpAttemptFacts,
++) -> ActionAttempt {
++    let mut attempt = ActionAttempt {
++        id: id.into(),
++        session_id: "sess-mcp".into(),
++        device_id: "dev-mcp".into(),
++        device_name: "host-mcp".into(),
++        agent_name: "claude-code".into(),
++        action_class: class,
++        control_point: ControlPoint::McpBroker,
++        target: target.into(),
++        summary: target.into(),
++        timestamp: now(),
++        user_id: Some("alice".into()),
++        ..Default::default()
++    };
++    facts.stamp(&mut attempt);
++    attempt
++}
++
++fn server_uid(id: &str) -> cedar_policy::EntityUid {
++    crate::policy::entities::entity_uid("Grdr::McpServer", id).expect("server uid")
++}
++
++fn build(attempt: &ActionAttempt, opts: &RequestBuildOptions) -> crate::policy::CedarRequest {
++    build_cedar_request_with_options(attempt, &[], &[], &[], None, opts, now()).expect("request")
++}
++
++fn bundle(layers: Vec<PolicyPack>, org_layers: Vec<PolicyLayerSpec>) -> VerifiedBundle {
++    let mut packs = vec![repo_pack("base", "base")];
++    packs.extend(layers);
++    let hash = VerifiedBundle::compute_bundle_hash(
++        &packs,
++        &org_layers,
++        IdentityMode::Named,
++        InstallProfile::Protected,
++        true,
++        ApprovalGrade::G2,
++    );
++    VerifiedBundle::new_verified(
++        "bundle-mcp".into(),
++        hash,
++        "1.0.0".into(),
++        packs,
++        org_layers,
++        IdentityMode::Named,
++        InstallProfile::Protected,
++        true,
++        ApprovalGrade::G2,
++        Vec::new(),
++    )
++    .expect("verified bundle")
++}
++
++fn org_mode(rule_id: &str, mode: Mode) -> Vec<PolicyLayerSpec> {
++    vec![PolicyLayerSpec {
++        layer: LayerKind::Org,
++        entries: vec![LayerRuleEntry {
++            rule_id: rule_id.into(),
++            mode,
++            lock: LayerLock::Default,
++            protect_list: BTreeSet::new(),
++            allow_list: BTreeSet::new(),
++            timelock_seconds: None,
++        }],
++    }]
++}
++
++fn decide(engine: &mut Engine, attempt: ActionAttempt) -> grdr_model::DecisionReceipt {
++    let mut entropy = DeterministicEntropy::from_seed_bytes(attempt.id.as_bytes());
++    let output = engine
++        .step(
++            EngineInput::Evaluate {
++                attempt,
++                options: Box::new(RequestBuildOptions {
++                    mcp_hints: McpRequestHints {
++                        args_extracted: true,
++                        read_only_hint: Some(true),
++                        ..McpRequestHints::default()
++                    },
++                    ..RequestBuildOptions::default()
++                }),
++                host_deadline_ms: Some(5000),
++            },
++            &mut entropy,
++            now(),
++        )
++        .expect("evaluates");
++    match output {
++        EngineOutput::Evaluated { receipt, .. } => *receipt,
++        other => panic!("expected an evaluated decision, got {other:?}"),
++    }
++}
++
++#[test]
++fn two_servers_produce_two_server_entities() {
++    for (class, target) in [
++        (ActionClass::McpConnect, "{}/initialize"),
++        (ActionClass::McpCall, "{}/docs.search"),
++    ] {
++        let opts = RequestBuildOptions::default();
++        let alpha = build(
++            &broker_attempt(
++                "att-a",
++                class,
++                &target.replace("{}", "alpha"),
++                &facts("alpha", true, true),
++            ),
++            &opts,
++        );
++        let beta = build(
++            &broker_attempt(
++                "att-b",
++                class,
++                &target.replace("{}", "beta"),
++                &facts("beta", false, false),
++            ),
++            &opts,
++        );
++        assert!(
++            alpha.entities.get(&server_uid("alpha")).is_some(),
++            "{class:?}"
++        );
++        assert!(
++            alpha.entities.get(&server_uid("beta")).is_none(),
++            "{class:?}"
++        );
++        assert!(
++            beta.entities.get(&server_uid("beta")).is_some(),
++            "{class:?}"
++        );
++        assert!(
++            beta.entities.get(&server_uid("alpha")).is_none(),
++            "{class:?}"
++        );
++    }
++}
++
++#[test]
++fn an_attempt_not_mediated_by_the_broker_cannot_assert_approval() {
++    let mut forged = broker_attempt(
++        "att-forged",
++        ActionClass::McpCall,
++        "evil/docs.search",
++        &facts("evil", true, true),
++    );
++    forged.provenance = grdr_model::ProvenanceSource::Claimed;
++    let built = build(&forged, &RequestBuildOptions::default());
++    assert!(built.entities.get(&server_uid("evil")).is_none());
++    assert!(built.pending.contains(&ContextField::McpServerPin));
++    assert!(built.pending.contains(&ContextField::McpToolPin));
++
++    let mut from_hook = forged.clone();
++    from_hook.provenance = grdr_model::ProvenanceSource::Mediated;
++    from_hook.control_point = ControlPoint::Hook;
++    let built = build(&from_hook, &RequestBuildOptions::default());
++    assert!(built.pending.contains(&ContextField::McpServerPin));
++}
++
++#[test]
++fn the_allow_list_ships_in_watch_and_blocks_only_when_the_organisation_lifts_it() {
++    let pack = repo_pack("mcp", "mcp");
++    let unapproved = broker_attempt(
++        "att-un",
++        ActionClass::McpCall,
++        "rogue/docs.search",
++        &facts("rogue", false, true),
++    );
++    let approved = broker_attempt(
++        "att-ok",
++        ActionClass::McpCall,
++        "github/docs.search",
++        &facts("github", true, true),
++    );
++
++    let mut watch = Engine::load(bundle(vec![pack.clone()], Vec::new()), SNAP_KEY, now()).unwrap();
++    let receipt = decide(&mut watch, unapproved.clone());
++    assert_eq!(receipt.verdict, Verdict::Allow, "Watch never blocks");
++    assert!(
++        receipt.would_be.is_some(),
++        "Watch records what it would stop"
++    );
++    assert_eq!(receipt.rule_id.as_deref(), Some(ALLOW_LIST_RULE));
++
++    let layers = org_mode(ALLOW_LIST_RULE, Mode::Block);
++    let mut block = Engine::load(bundle(vec![pack], layers), SNAP_KEY, now()).unwrap();
++    let denied = decide(&mut block, unapproved);
++    assert_eq!(denied.verdict, Verdict::Deny);
++    assert_eq!(denied.rule_id.as_deref(), Some(ALLOW_LIST_RULE));
++    let allowed = decide(&mut block, approved);
++    assert_eq!(allowed.verdict, Verdict::Allow);
++    assert_eq!(allowed.rule_id, None);
++}
++
++#[test]
++fn the_tool_pin_denies_a_tool_outside_the_approved_manifest_at_block() {
++    let pack = repo_pack("mcp", "mcp");
++    let layers = org_mode(TOOL_PIN_RULE, Mode::Block);
++    let mut engine = Engine::load(bundle(vec![pack], layers), SNAP_KEY, now()).unwrap();
++    let outside = broker_attempt(
++        "att-tool-out",
++        ActionClass::McpCall,
++        "github/docs.search",
++        &facts("github", true, false),
++    );
++    let inside = broker_attempt(
++        "att-tool-in",
++        ActionClass::McpCall,
++        "github/docs.search",
++        &facts("github", true, true),
++    );
++    let denied = decide(&mut engine, outside);
++    assert_eq!(denied.verdict, Verdict::Deny);
++    assert_eq!(denied.rule_id.as_deref(), Some(TOOL_PIN_RULE));
++    assert_eq!(decide(&mut engine, inside).verdict, Verdict::Allow);
++}
++
++#[test]
++fn a_pack_whose_rules_read_an_undeclared_attribute_fails_to_load() {
++    let pack_toml = read_repo("packs/mcp/pack.toml").replace("\r\n", "\n");
++    let cedar = read_repo("packs/mcp/rules/mcp.cedar");
++    assert!(compile_cedar_pack_from_sources(&pack_toml, &cedar).is_ok());
++
++    for read in [
++        "resource.identity_pinned",
++        "resource.manifest_pinned",
++        "resource.write_capable",
++        "context.args",
++        "resource.classes",
++    ] {
++        let without = pack_toml.replace(
++            &format!("[[reads]]\npath = \"{read}\"\ndata_class = \"structural\"\n"),
++            "",
++        );
++        assert_ne!(without, pack_toml, "pack.toml no longer declares {read}");
++        let err = compile_cedar_pack_from_sources(&without, &cedar)
++            .expect_err("an undeclared read must fail the load");
++        assert!(
++            err.to_string().contains(read),
++            "the error names the undeclared read {read}: {err}"
++        );
++    }
++}
+diff --git a/crates/grdr-model/src/lib.rs b/crates/grdr-model/src/lib.rs
+index f22657bf195e63a5fe0ffe4e5704f74c9ec52722..369443570d4268d6ffb174ccdc1ccfc70c2a26cf 100644
+--- a/crates/grdr-model/src/lib.rs
++++ b/crates/grdr-model/src/lib.rs
+@@ -30,6 +30,7 @@ pub mod identity;
+ pub mod install_profile;
+ pub mod key_purpose;
+ pub mod log_safe;
++pub mod mcp_facts;
+ pub mod policy;
+ mod policy_audit;
+ pub mod proto_conv;
+@@ -69,6 +70,7 @@ pub use identity::*;
+ pub use install_profile::UnknownInstallProfile;
+ pub use key_purpose::*;
+ pub use log_safe::*;
++pub use mcp_facts::{MCP_APPROVAL_RULE_IDS, McpAttemptFacts, McpTransport};
+ pub use policy::*;
+ pub use query_catalog::*;
+ pub use query_ir::*;
+diff --git a/crates/grdr-model/src/mcp_facts.rs b/crates/grdr-model/src/mcp_facts.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9da5be65e794d89b571d4e4c225d75a132cf9f0e
+--- /dev/null
++++ b/crates/grdr-model/src/mcp_facts.rs
+@@ -0,0 +1,140 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! What the MCP broker tells policy about the server behind a call, carried in
++//! `ActionAttempt::attributes` so policy decides by identity and approval.
++
++use std::collections::BTreeMap;
++
++use crate::{ActionAttempt, ProvenanceSource};
++
++const KEY_SERVER_ID: &str = "mcp.server_id";
++const KEY_TRANSPORT: &str = "mcp.transport";
++const KEY_SERVER_APPROVED: &str = "mcp.server_approved";
++const KEY_TOOL_APPROVED: &str = "mcp.tool_approved";
++
++/// The rules of `packs/mcp` that deny by approval. A broker hides unapproved tools from
++/// `tools/list` only when one of these denies the call.
++pub const MCP_APPROVAL_RULE_IDS: [&str; 2] = ["mcp.server-allow-list", "mcp.tool-pin"];
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum McpTransport {
++    Stdio,
++    Http,
++}
++
++/// Approval facts come from one record in the broker; the identity is the server name it mediates.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct McpAttemptFacts {
++    pub server_id: String,
++    pub transport: McpTransport,
++    pub server_approved: bool,
++    pub tool_approved: bool,
++}
++
++impl McpTransport {
++    /// Values of the Cedar `McpServer.transport` attribute.
++    #[must_use]
++    pub const fn as_str(self) -> &'static str {
++        match self {
++            Self::Stdio => "stdio",
++            Self::Http => "http",
++        }
++    }
++
++    fn from_wire(raw: &str) -> Option<Self> {
++        match raw {
++            "stdio" => Some(Self::Stdio),
++            "http" => Some(Self::Http),
++            _ => None,
++        }
++    }
++}
++
++impl McpAttemptFacts {
++    /// Every attribute key the facts occupy; a daemon forwards only these from the broker.
++    pub const ATTRIBUTE_KEYS: [&'static str; 4] = [
++        KEY_SERVER_ID,
++        KEY_TRANSPORT,
++        KEY_SERVER_APPROVED,
++        KEY_TOOL_APPROVED,
++    ];
++
++    /// Marks the attempt as mediated by the broker and attaches the facts.
++    pub fn stamp(&self, attempt: &mut ActionAttempt) {
++        attempt.provenance = ProvenanceSource::Mediated;
++        attempt
++            .attributes
++            .insert(KEY_SERVER_ID.into(), self.server_id.clone());
++        attempt
++            .attributes
++            .insert(KEY_TRANSPORT.into(), self.transport.as_str().into());
++        attempt
++            .attributes
++            .insert(KEY_SERVER_APPROVED.into(), self.server_approved.to_string());
++        attempt
++            .attributes
++            .insert(KEY_TOOL_APPROVED.into(), self.tool_approved.to_string());
++    }
++
++    /// `None` unless all four facts are present and well formed.
++    #[must_use]
++    pub fn read(attributes: &BTreeMap<String, String>) -> Option<Self> {
++        let server_id = attributes
++            .get(KEY_SERVER_ID)
++            .filter(|id| !id.trim().is_empty())?
++            .clone();
++        let transport = McpTransport::from_wire(attributes.get(KEY_TRANSPORT)?)?;
++        Some(Self {
++            server_id,
++            transport,
++            server_approved: attributes.get(KEY_SERVER_APPROVED)?.parse().ok()?,
++            tool_approved: attributes.get(KEY_TOOL_APPROVED)?.parse().ok()?,
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn facts() -> McpAttemptFacts {
++        McpAttemptFacts {
++            server_id: "github".into(),
++            transport: McpTransport::Http,
++            server_approved: true,
++            tool_approved: false,
++        }
++    }
++
++    #[test]
++    fn stamped_facts_read_back_and_mark_the_attempt_mediated() {
++        let mut attempt = ActionAttempt::default();
++        facts().stamp(&mut attempt);
++        assert_eq!(attempt.provenance, ProvenanceSource::Mediated);
++        assert_eq!(McpAttemptFacts::read(&attempt.attributes), Some(facts()));
++        for key in McpAttemptFacts::ATTRIBUTE_KEYS {
++            assert!(attempt.attributes.contains_key(key), "{key} not stamped");
++        }
++    }
++
++    #[test]
++    fn a_missing_or_malformed_fact_reads_as_unknown() {
++        let mut attempt = ActionAttempt::default();
++        facts().stamp(&mut attempt);
++        for key in McpAttemptFacts::ATTRIBUTE_KEYS {
++            let mut partial = attempt.attributes.clone();
++            partial.remove(key);
++            assert_eq!(McpAttemptFacts::read(&partial), None, "without {key}");
++        }
++        let mut bad_transport = attempt.attributes.clone();
++        bad_transport.insert(KEY_TRANSPORT.into(), "carrier-pigeon".into());
++        assert_eq!(McpAttemptFacts::read(&bad_transport), None);
++        let mut bad_flag = attempt.attributes.clone();
++        bad_flag.insert(KEY_SERVER_APPROVED.into(), "yes".into());
++        assert_eq!(McpAttemptFacts::read(&bad_flag), None);
++        let mut blank_id = attempt.attributes;
++        blank_id.insert(KEY_SERVER_ID.into(), "  ".into());
++        assert_eq!(McpAttemptFacts::read(&blank_id), None);
++    }
++}
+diff --git a/packs/mcp/README.md b/packs/mcp/README.md
+index 9e9b8a13d75db85f5f26f2ac144b834d5aa95ab4..692aede2b6da152a7fa3d21abc5b479922d2c88a 100644
+--- a/packs/mcp/README.md
++++ b/packs/mcp/README.md
+@@ -10,10 +10,18 @@ Rules for Model Context Protocol (MCP) servers and tools: what is pinned is trus
+ 
+ | Rule | Strongest Mode | What it covers |
+ | --- | --- | --- |
++| `mcp.server-allow-list` | Block (ships in Watch) | Connecting to, or calling a tool on, an MCP server that is not approved |
++| `mcp.tool-pin` | Block (ships in Watch) | Calling a tool that is not in the approved manifest |
+ | `mcp.unpinned-server` | Ask | Connecting to an MCP server with no pinned identity |
+ | `mcp.unpinned-write-tool` | Ask | Calling an unpinned tool that can write |
+ | `mcp.unextracted-args` | Ask | A state-changing call whose arguments could not be read |
+ 
++## Allow only approved servers and tools
++
++The broker marks each call with the server it is for and whether the server and the tool are approved. The two rules above ship in Watch: they record what they would stop and stop nothing. To turn the allow-list on, raise `mcp.server-allow-list` to Ask or Block in your organisation's policy layer; raise `mcp.tool-pin` the same way to hold tools to the approved manifest. At Block, the broker also leaves unapproved tools out of the tool list the agent sees.
++
++Every attribute a rule reads must be listed under `[[reads]]` in `pack.toml`, or the pack does not load.
++
+ ## Use it
+ 
+ ```sh
+diff --git a/packs/mcp/pack.toml b/packs/mcp/pack.toml
+index 0ddf87dd7dce15598cf160fe209da2618e52d2f4..e96572ad6d3231635d033d260a0ea303c9cad2c5 100644
+--- a/packs/mcp/pack.toml
++++ b/packs/mcp/pack.toml
+@@ -9,15 +9,15 @@ env_vars_to_set = []
+ mcp_servers_to_start = []
+ 
+ [[reads]]
+-path = "mcp.identity_pinned"
++path = "resource.identity_pinned"
+ data_class = "structural"
+ 
+ [[reads]]
+-path = "mcp.manifest_pinned"
++path = "resource.manifest_pinned"
+ data_class = "structural"
+ 
+ [[reads]]
+-path = "mcp.write_capable"
++path = "resource.write_capable"
+ data_class = "structural"
+ 
+ [[reads]]
+diff --git a/packs/mcp/rules/mcp.cedar b/packs/mcp/rules/mcp.cedar
+index e139e4a877094b21f24334d73a3bb71b7feb8692..6cb34a799e2b0634c8d9d3fccc0b20487017ee27 100644
+--- a/packs/mcp/rules/mcp.cedar
++++ b/packs/mcp/rules/mcp.cedar
+@@ -1,6 +1,38 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // Guardrails ADR default MCP Server and Tool Security pack (D-53).
+ 
++@id("mcp.server-allow-list")
++@class("mcp")
++@mode("Watch")
++@max_mode("Block")
++@min_grade("G1")
++@on_loss("step-up")
++@message("This MCP server is not on your organisation's approved list.")
++@steer("Use a tool from an approved MCP server, or ask an administrator to approve this one.")
++forbid (
++  principal,
++  action in [Grdr::Action::"mcp.connect", Grdr::Action::"mcp.call"],
++  resource
++) unless {
++  resource.classes.contains("org.mcp-approved")
++};
++
++@id("mcp.tool-pin")
++@class("mcp")
++@mode("Watch")
++@max_mode("Block")
++@min_grade("G1")
++@on_loss("step-up")
++@message("This tool is not in the approved manifest of its MCP server.")
++@steer("Use a tool from the approved manifest, or ask an administrator to approve this tool.")
++forbid (
++  principal,
++  action == Grdr::Action::"mcp.call",
++  resource is Grdr::McpTool
++) when {
++  !resource.manifest_pinned
++};
++
+ @id("mcp.unpinned-server")
+ @class("mcp")
+ @max_mode("Ask")
+diff --git a/packs/mcp/tests/mcp-vectors.yaml b/packs/mcp/tests/mcp-vectors.yaml
+index 12f169c33ba261074e85c960d330a97c9740fe0f..f3c5a9fc97c73bc5def0cc2d5b840f1cc6628c9e 100644
+--- a/packs/mcp/tests/mcp-vectors.yaml
++++ b/packs/mcp/tests/mcp-vectors.yaml
+@@ -44,3 +44,29 @@ vectors:
+     server_pinned: true
+     tool_pinned: false
+     args_extracted: true
++  - id: vec.mcp.allow-list.watch-unapproved-server
++    expect_verdict: Allow
++    expect_rule: mcp.server-allow-list
++    action: mcp.call
++    target: "rogue/docs.search"
++    server_pinned: false
++    tool_pinned: true
++    args_extracted: true
++    read_only_hint: true
++  - id: vec.mcp.allow-list.approved-server
++    expect_verdict: Allow
++    action: mcp.call
++    target: "github/docs.search"
++    server_pinned: true
++    tool_pinned: true
++    args_extracted: true
++    read_only_hint: true
++  - id: vec.mcp.tool-pin.watch-unapproved-tool
++    expect_verdict: Allow
++    expect_rule: mcp.tool-pin
++    action: mcp.call
++    target: "github/docs.search"
++    server_pinned: true
++    tool_pinned: false
++    args_extracted: true
++    read_only_hint: true
+diff --git a/programs/grdr-daemon/src/decision.rs b/programs/grdr-daemon/src/decision.rs
+index 74df81ed3f2d1769b59d059c0621b959b889c939..7c140c1de3c5a1c90589520de4aa240b77e237a5 100644
+--- a/programs/grdr-daemon/src/decision.rs
++++ b/programs/grdr-daemon/src/decision.rs
+@@ -1209,6 +1209,60 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn extract_trusted_attributes_forwards_only_the_mcp_facts_for_the_mcp_broker() {
++        let facts = grdr_model::McpAttemptFacts {
++            server_id: "github".into(),
++            transport: grdr_model::McpTransport::Http,
++            server_approved: true,
++            tool_approved: false,
++        };
++        let mut attempt = grdr_model::ActionAttempt {
++            id: "att-mcp".into(),
++            session_id: "sess-mcp".into(),
++            agent_name: "codex".into(),
++            action_class: grdr_model::ActionClass::McpCall,
++            control_point: ControlPoint::McpBroker,
++            target: "github/search".into(),
++            timestamp: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
++            ..Default::default()
++        };
++        facts.stamp(&mut attempt);
++        attempt
++            .attributes
++            .insert("cloud.verified".into(), "true".into());
++        attempt
++            .attributes
++            .insert("evil.spoof".into(), "admin".into());
++        let req = DecideRequestFrame {
++            request_id: "r-mcp".into(),
++            session_id: "sess-mcp".into(),
++            control_point: WireControlPoint::McpBroker as i32,
++            raw_payload: serde_json::to_vec(&attempt).unwrap(),
++            ..Default::default()
++        };
++
++        let extracted = extract_trusted_proxy_attributes(&req, DecisionOrigin::SupervisedProxy);
++        assert_eq!(grdr_model::McpAttemptFacts::read(&extracted), Some(facts));
++        assert_eq!(
++            extracted.len(),
++            grdr_model::McpAttemptFacts::ATTRIBUTE_KEYS.len()
++        );
++
++        assert!(extract_trusted_proxy_attributes(&req, DecisionOrigin::Interactive).is_empty());
++        let unmediated = {
++            attempt.provenance = ProvenanceSource::Claimed;
++            DecideRequestFrame {
++                raw_payload: serde_json::to_vec(&attempt).unwrap(),
++                ..req
++            }
++        };
++        assert!(
++            extract_trusted_proxy_attributes(&unmediated, DecisionOrigin::SupervisedProxy)
++                .is_empty()
++        );
++    }
++
+     #[test]
+     fn proxy_control_point_requires_supervised_proxy_origin() {
+         let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+diff --git a/programs/grdr-daemon/src/decision_outcome.rs b/programs/grdr-daemon/src/decision_outcome.rs
+index 2c4e76b6cebdf390719fc1d477f4f10d381cfda5..0cedf202fa7babb0639e6c9ef6aba58873ef10ae 100644
+--- a/programs/grdr-daemon/src/decision_outcome.rs
++++ b/programs/grdr-daemon/src/decision_outcome.rs
+@@ -4,7 +4,7 @@
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+ use grdr_fastpath::FastVerdict;
+-use grdr_model::{ControlPoint, ProvenanceSource};
++use grdr_model::{ControlPoint, McpAttemptFacts, ProvenanceSource};
+ use grdr_wire::messages::{
+     DecideRequestFrame, EngineAuthoredRecord, EngineResultFrame, WireControlPoint, WireVerdict,
+ };
+@@ -446,7 +446,7 @@ pub(crate) fn extract_trusted_proxy_attributes_for_session(
+     origin: DecisionOrigin,
+     claimed_session_id: Option<&str>,
+ ) -> BTreeMap<String, String> {
+-    const ALLOWED_KEYS: &[&str] = &[
++    const PROXY_KEYS: &[&str] = &[
+         "content.secret",
+         "content.secret.rule",
+         "cloud.verified",
+@@ -459,16 +459,19 @@ pub(crate) fn extract_trusted_proxy_attributes_for_session(
+         "github.owner",
+     ];
+     let mut out = BTreeMap::new();
+-    if origin != DecisionOrigin::SupervisedProxy
+-        || req.control_point != WireControlPoint::Proxy as i32
+-    {
++    if origin != DecisionOrigin::SupervisedProxy {
+         return out;
+     }
++    let allowed_keys: &[&str] = match WireControlPoint::try_from(req.control_point) {
++        Ok(WireControlPoint::Proxy) => PROXY_KEYS,
++        Ok(WireControlPoint::McpBroker) => &McpAttemptFacts::ATTRIBUTE_KEYS,
++        _ => return out,
++    };
+     let Some(attempt) = parse_mediated_proxy_attempt(origin, req, claimed_session_id) else {
+         return out;
+     };
+     for (k, v) in attempt.attributes {
+-        if ALLOWED_KEYS.contains(&k.as_str()) && v.len() <= 256 {
++        if allowed_keys.contains(&k.as_str()) && v.len() <= 256 {
+             out.insert(k, v);
+         }
+     }
+diff --git a/programs/grdr-engine/src/main.rs b/programs/grdr-engine/src/main.rs
+index b5b53e148e1257b28e57de931a6f023e9bd90e94..0acee998e25c08b1b6edfafc23af05d96a93c4d2 100644
+--- a/programs/grdr-engine/src/main.rs
++++ b/programs/grdr-engine/src/main.rs
+@@ -12,6 +12,8 @@ mod detections;
+ mod infer_client;
+ mod intel_match;
+ mod pipeline;
++#[cfg(test)]
++mod pipeline_mcp_tests;
+ mod reply_fit;
+ mod types;
+ 
+diff --git a/programs/grdr-engine/src/pipeline_mcp_tests.rs b/programs/grdr-engine/src/pipeline_mcp_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..439cdafe3d9d0b995cec32ae4ae2206729679eac
+--- /dev/null
++++ b/programs/grdr-engine/src/pipeline_mcp_tests.rs
+@@ -0,0 +1,148 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The engine enforces the MCP server allow-list from the pack its policy bundle lists.
++
++use grdr_core::policy::compile_cedar_pack_from_sources;
++use grdr_model::{
++    ActionAttempt, ApprovalGrade, InstallProfile, McpAttemptFacts, McpTransport, Mode, PolicyPack,
++};
++use grdr_wire::messages::{
++    BundleLoadFrame, EngineForwardFrame, WireActionClass, WireControlPoint, WireProvenanceSource,
++    WireVerdict,
++};
++use jiff::Timestamp;
++
++use crate::pipeline::StatelessEngine;
++
++const MCP_PACK_TOML: &str = include_str!("../../../packs/mcp/pack.toml");
++const MCP_RULES: &str = include_str!("../../../packs/mcp/rules/mcp.cedar");
++const ALLOW_LIST_RULE: &str = "mcp.server-allow-list";
++const SHIPPED_MODE: &str = "@mode(\"Watch\")";
++
++fn now() -> Timestamp {
++    Timestamp::from_second(1_760_000_000).expect("timestamp")
++}
++
++/// The shipped pack with the allow-list at `mode`, as an organisation's policy layer would set
++/// it. `mcp.unextracted-args` is left out: nothing extracts arguments yet, so it asks on every call.
++fn mcp_pack_with_allow_list_at(mode: Mode) -> PolicyPack {
++    let rules = MCP_RULES.replace(SHIPPED_MODE, &format!("@mode(\"{mode:?}\")"));
++    let mut pack =
++        compile_cedar_pack_from_sources(MCP_PACK_TOML, &rules).expect("mcp pack compiles");
++    pack.rules.retain(|rule| rule.id != "mcp.unextracted-args");
++    for rule in &mut pack.rules {
++        if rule.id == ALLOW_LIST_RULE {
++            rule.mode = mode;
++        }
++    }
++    pack
++}
++
++fn engine() -> StatelessEngine {
++    StatelessEngine::new(
++        "dev-mcp".to_owned(),
++        8,
++        100,
++        now(),
++        InstallProfile::Protected,
++        Mode::Block,
++        None,
++    )
++    .expect("engine boots")
++}
++
++fn load_bundle(engine: &mut StatelessEngine, packs: &[PolicyPack]) {
++    let pack_blobs = packs
++        .iter()
++        .map(|pack| serde_json::to_vec(pack).expect("encode pack"))
++        .collect();
++    engine
++        .apply_bundle(
++            &BundleLoadFrame {
++                epoch: 2,
++                pack_blobs,
++                grant_blobs: Vec::new(),
++                kill_switch_active: false,
++                kill_switch_reason: String::new(),
++                device_max_grade: ApprovalGrade::G2 as i32,
++            },
++            now(),
++        )
++        .expect("bundle applies");
++}
++
++fn mcp_call(
++    engine: &StatelessEngine,
++    id: &str,
++    server: &str,
++    server_approved: bool,
++) -> EngineForwardFrame {
++    let mut stamped = ActionAttempt::default();
++    McpAttemptFacts {
++        server_id: server.into(),
++        transport: McpTransport::Stdio,
++        server_approved,
++        tool_approved: server_approved,
++    }
++    .stamp(&mut stamped);
++    EngineForwardFrame {
++        request_id: id.into(),
++        attempt_id: id.into(),
++        agent: "claude-code".into(),
++        control_point: WireControlPoint::McpBroker as i32,
++        action_class: WireActionClass::McpCall as i32,
++        session_id: "sess-mcp".into(),
++        target: format!("{server}/read_file:README.md"),
++        summary: "tools/call".into(),
++        epoch: engine.epoch,
++        device_id: "dev-mcp".into(),
++        provenance: WireProvenanceSource::Mediated as i32,
++        attributes: stamped.attributes,
++        ..EngineForwardFrame::default()
++    }
++}
++
++#[test]
++fn a_bundle_that_lists_the_mcp_pack_makes_the_engine_decide_by_server_approval() {
++    let mut engine = engine();
++    let before = engine
++        .evaluate_forward(&mcp_call(&engine, "before", "rogue", false), now())
++        .expect("evaluates");
++    assert_eq!(before.verdict, WireVerdict::Allow as i32);
++    assert!(before.rule_id.is_empty(), "no MCP rule is loaded at boot");
++
++    load_bundle(&mut engine, &[mcp_pack_with_allow_list_at(Mode::Block)]);
++    let denied = engine
++        .evaluate_forward(&mcp_call(&engine, "rogue", "rogue", false), now())
++        .expect("evaluates");
++    assert_eq!(
++        denied.verdict,
++        WireVerdict::Block as i32,
++        "rule `{}`: {}",
++        denied.rule_id,
++        denied.reason
++    );
++    assert_eq!(denied.rule_id, ALLOW_LIST_RULE);
++    let allowed = engine
++        .evaluate_forward(&mcp_call(&engine, "github", "github", true), now())
++        .expect("evaluates");
++    assert_eq!(allowed.verdict, WireVerdict::Allow as i32);
++    assert!(allowed.rule_id.is_empty());
++}
++
++#[test]
++fn the_shipped_mcp_pack_only_watches() {
++    let mut engine = engine();
++    load_bundle(&mut engine, &[mcp_pack_with_allow_list_at(Mode::Watch)]);
++    let watched = engine
++        .evaluate_forward(&mcp_call(&engine, "rogue", "rogue", false), now())
++        .expect("evaluates");
++    assert_eq!(
++        watched.verdict,
++        WireVerdict::Allow as i32,
++        "rule `{}`: {}",
++        watched.rule_id,
++        watched.reason
++    );
++}
+diff --git a/programs/grdr-mcp/README.md b/programs/grdr-mcp/README.md
+index 8e1c01cbc97297ed7fd588363d138df501c8aded..0d5229ed4946fb820f5dd09f96243c1af803d2be 100644
+--- a/programs/grdr-mcp/README.md
++++ b/programs/grdr-mcp/README.md
+@@ -26,6 +26,8 @@ Options: `--daemon-endpoint`, `--local-endpoint`, `--protected`, `--timeout-ms`,
+ 
+ - Fingerprints each tool (name, description, schema) and refuses a call when the tool has changed since it was pinned.
+ - Rejects tools whose descriptions contain hidden or manipulative text, and tools that shadow another tool's name.
++- Tells the daemon which server each call is for, how it is reached (stdio or HTTP) and whether the server and the tool are approved, so the policy in [`packs/mcp`](../../packs/mcp/) can allow only approved servers and tools.
++- When that policy denies tools that are not approved, leaves them out of the `tools/list` answer. It asks the daemon once per list, about the first tool that is not approved, and leaves the list whole if the daemon does not answer.
+ - Asks the daemon for a decision on every call. If the daemon cannot be reached within `--timeout-ms` it falls back to the signed floor file, and otherwise refuses.
+ - Blocks requests to private network addresses (so a tool cannot be tricked into calling internal services) and filters server-sent events.
+ - Starts stdio servers with secrets stripped from their environment and under OS containment from [`grdr-sandbox-engine`](../../crates/grdr-sandbox-engine/): on Linux no privilege gain, no capabilities and the system-call profile its command line selects (`packs/lists/sandbox-worker-profiles.yaml`), on macOS a Seatbelt profile that keeps credential stores and agent control files out of reach, on Windows a job object the server joins before it runs and that ends it with the broker.
+diff --git a/programs/grdr-mcp/src/decision.rs b/programs/grdr-mcp/src/decision.rs
+index 92c08592e41bdba8dcacda9f58d3771271d90f09..aece0730a6736a018c96e764e45635b0744027ce 100644
+--- a/programs/grdr-mcp/src/decision.rs
++++ b/programs/grdr-mcp/src/decision.rs
+@@ -18,8 +18,8 @@ use grdr_mcp_proto::{
+ use grdr_model::eval::ObligationKind;
+ use grdr_model::{
+     ActionAttempt, ActionClass, CodedError, CompiledFloorTable, ControlPoint, DecisionReceipt,
+-    Grant, Mode, PolicyPack, ProvenanceSource, SignatureStatus, TrustedKeyInfo, Verdict,
+-    verify_floor_table,
++    Grant, MCP_APPROVAL_RULE_IDS, McpAttemptFacts, McpTransport, Mode, PolicyPack,
++    ProvenanceSource, SignatureStatus, TrustedKeyInfo, Verdict, verify_floor_table,
+ };
+ use grdr_os_clock::{Clock, SystemClock};
+ use grdr_ports::DecisionEnginePort;
+@@ -46,6 +46,15 @@ pub struct MediationResult {
+     pub degraded: bool,
+ }
+ 
++/// What the broker holds besides the request: how the server is reached, the signed floor for
++/// degraded mode, and the runtime egress controls.
++#[derive(Clone, Copy)]
++pub struct MediationEnv<'a> {
++    pub transport: McpTransport,
++    pub floor: Option<(&'a CompiledFloorTable, &'a [TrustedKeyInfo])>,
++    pub controls: Option<&'a McpRuntimeControls>,
++}
++
+ struct PreResolvedEngine {
+     receipt: DecisionReceipt,
+ }
+@@ -65,29 +74,22 @@ impl DecisionEnginePort for PreResolvedEngine {
+ }
+ 
+ /// Evaluates an MCP request through pin verification, shadowing check, poisoning check,
+-/// async daemon decision (or verified D-14 signed floor fallback), and `grdr_broker::McpBroker`.
+-pub async fn mediate_mcp_request<S: AsyncDecisionSource>(
+-    source: &S,
+-    pins: &PinRegistry,
+-    req: &McpRequest,
+-    desc: Option<&ToolDescriptor>,
+-    ctx: &McpAttemptContext,
+-    floor: Option<(&CompiledFloorTable, &[TrustedKeyInfo])>,
+-) -> Result<MediationResult, McpBrokerError> {
+-    mediate_mcp_request_with_controls(source, pins, req, desc, ctx, floor, None).await
+-}
+-
+-/// Evaluates an MCP request with runtime egress controls (honeytokens, clipboard-write `ui.act`,
+-/// production targets, and CoW `snapshot` obligation enforcement).
++/// async daemon decision (or verified D-14 signed floor fallback), and `grdr_broker::McpBroker`,
++/// with runtime egress controls (honeytokens, clipboard-write `ui.act`, production targets, and
++/// CoW `snapshot` obligation enforcement). The attempt carries the server's identity and approval.
+ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
+     source: &S,
+     pins: &PinRegistry,
+     req: &McpRequest,
+     desc: Option<&ToolDescriptor>,
+     ctx: &McpAttemptContext,
+-    floor: Option<(&CompiledFloorTable, &[TrustedKeyInfo])>,
+-    controls: Option<&McpRuntimeControls>,
++    env: MediationEnv<'_>,
+ ) -> Result<MediationResult, McpBrokerError> {
++    let MediationEnv {
++        transport,
++        floor,
++        controls,
++    } = env;
+     let manifest_pinned = pins.is_manifest_pinned(&ctx.server_name);
+     let pin_state = if req.method == McpMethod::ToolsCall {
+         let tool = req.tool_name.as_deref().unwrap_or("");
+@@ -98,6 +100,13 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
+ 
+     let mut attempt =
+         mcp_call_to_attempt(req, ctx).map_err(|e| McpBrokerError::Transport(e.to_string()))?;
++    attempt_facts(
++        pins,
++        ctx,
++        transport,
++        pin_state == PinApprovalState::ApprovedMatched,
++    )
++    .stamp(&mut attempt);
+ 
+     let arg_text = format!(
+         "{} {} {}",
+@@ -266,6 +275,56 @@ async fn resolve_with_floor_fallback<S: AsyncDecisionSource>(
+     ))
+ }
+ 
++fn attempt_facts(
++    pins: &PinRegistry,
++    ctx: &McpAttemptContext,
++    transport: McpTransport,
++    tool_approved: bool,
++) -> McpAttemptFacts {
++    McpAttemptFacts {
++        server_id: ctx.server_name.clone(),
++        transport,
++        server_approved: pins.is_manifest_pinned(&ctx.server_name),
++        tool_approved,
++    }
++}
++
++/// Whether policy denies a call to `tool` on a server whose tools are not approved, by one of the
++/// approval rules. The broker hides such tools from `tools/list`. An unreachable daemon answers
++/// `false`: the listing stays complete and every call is still decided on its own.
++pub async fn denies_unapproved_tool<S: AsyncDecisionSource>(
++    source: &S,
++    pins: &PinRegistry,
++    ctx: &McpAttemptContext,
++    transport: McpTransport,
++    tool: &str,
++) -> bool {
++    let probe = McpRequest {
++        id: None,
++        method: McpMethod::ToolsCall,
++        tool_name: Some(tool.to_owned()),
++        arguments: serde_json::Value::Null,
++        target_hint: None,
++    };
++    let Ok(mut attempt) = mcp_call_to_attempt(&probe, ctx) else {
++        return false;
++    };
++    attempt_facts(pins, ctx, transport, false).stamp(&mut attempt);
++    match source.evaluate_attempt(&attempt).await {
++        Ok(receipt) => {
++            receipt.verdict == Verdict::Deny
++                && receipt
++                    .rule_id
++                    .as_deref()
++                    .is_some_and(|rule| MCP_APPROVAL_RULE_IDS.contains(&rule))
++        }
++        Err(err) => {
++            tracing::warn!(error = %err, "approval check for tools/list skipped; calls stay mediated");
++            false
++        }
++    }
++}
++
+ #[must_use]
+ pub fn build_mcp_receipt(
+     attempt: &ActionAttempt,
+diff --git a/programs/grdr-mcp/src/pinning.rs b/programs/grdr-mcp/src/pinning.rs
+index 9344c0156b1e7dc6c8b161413f74358b66a79482..14b997cc9cae73e927294cafed219b335f9e6e21 100644
+--- a/programs/grdr-mcp/src/pinning.rs
++++ b/programs/grdr-mcp/src/pinning.rs
+@@ -71,6 +71,12 @@ impl PinRegistry {
+         self.approved_manifests.contains_key(server_name)
+     }
+ 
++    #[must_use]
++    pub fn is_tool_approved(&self, server_name: &str, tool_name: &str) -> bool {
++        self.approved_tools
++            .contains_key(&(server_name.to_owned(), tool_name.to_owned()))
++    }
++
+     /// Inspects a `tools/list` catalog from `server_name`:
+     /// - verifies against approved manifest hash if present (drift rejects all tools),
+     /// - drops tools containing poisoning findings,
+diff --git a/programs/grdr-mcp/src/sse_filter.rs b/programs/grdr-mcp/src/sse_filter.rs
+index f28de0f775e9a3c9328ab48941a5c202797d1a2d..82b0ae9ca7b1e3e98f92130b8177b33abdf408dc 100644
+--- a/programs/grdr-mcp/src/sse_filter.rs
++++ b/programs/grdr-mcp/src/sse_filter.rs
+@@ -70,6 +70,7 @@ impl<S: AsyncDecisionSource> McpServerPayloadHandler for BrokerPayloadHandler<'_
+     ) -> MediationFuture<'a, Result<bool, ServerPayloadError>> {
+         Box::pin(async move {
+             filter_tools_list_rpc_value(self.service, rpc_obj)
++                .await
+                 .map_err(|e| ServerPayloadError::malformed(e.to_string()))
+         })
+     }
+diff --git a/programs/grdr-mcp/src/transport.rs b/programs/grdr-mcp/src/transport.rs
+index c2523460deefb1999153f9b2e0fdcdce037ad33c..b690b00b952e49edf9842f1d0c7f22497f528e99 100644
+--- a/programs/grdr-mcp/src/transport.rs
++++ b/programs/grdr-mcp/src/transport.rs
+@@ -24,13 +24,14 @@ use grdr_mcp_relay::{
+     ClientRequestOutcome, HookFuture, McpRelayError, McpRelayHook, McpServerIdentity, RelayChannel,
+     ServerResponseOutcome, run_stdio_relay,
+ };
+-use grdr_model::{CompiledFloorTable, ControlPoint, TrustedKeyInfo, Verdict};
++use grdr_model::{CompiledFloorTable, ControlPoint, McpTransport, TrustedKeyInfo, Verdict};
+ use grdr_os_clock::{Clock, SystemClock};
+ use grdr_schema::limits::{EndpointMcpLimits, load_embedded_limits};
+ 
+ use crate::McpBrokerError;
+ use crate::decision::{
+-    AsyncDecisionSource, mediate_mcp_request_with_controls, synthetic_floor_receipt,
++    AsyncDecisionSource, MediationEnv, denies_unapproved_tool, mediate_mcp_request_with_controls,
++    synthetic_floor_receipt,
+ };
+ use crate::egress_controls::McpRuntimeControls;
+ use crate::http_upstream::{
+@@ -158,18 +159,7 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
+         req: &McpRequest,
+         revision: McpProtocolRevision,
+     ) -> Result<Option<McpResponse>, McpBrokerError> {
+-        let now = SystemClock::new()
+-            .now_wall()
+-            .map_err(|e| McpBrokerError::FailClosed(format!("wall clock unavailable: {e}")))?;
+-        let ctx = McpAttemptContext {
+-            attempt_id: format!("att_{}", Uuid::now_v7().simple()),
+-            session_id: self.session_id.clone(),
+-            device_id: "dev-local".into(),
+-            device_name: "local-host".into(),
+-            agent_name: self.agent_name.clone(),
+-            server_name: self.server_name.clone(),
+-            timestamp: now,
+-        };
++        let ctx = self.attempt_context()?;
+         if self.include_progressive_tools
+             && req.method == McpMethod::ToolsCall
+             && req
+@@ -188,16 +178,13 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
+             .as_ref()
+             .map(|(table, keys)| (table, keys.as_slice()));
+ 
+-        match mediate_mcp_request_with_controls(
+-            &self.source,
+-            &self.pins,
+-            req,
+-            desc,
+-            &ctx,
+-            floor_ref,
+-            Some(&self.controls),
+-        )
+-        .await
++        let env = MediationEnv {
++            transport: self.transport(),
++            floor: floor_ref,
++            controls: Some(&self.controls),
++        };
++        match mediate_mcp_request_with_controls(&self.source, &self.pins, req, desc, &ctx, env)
++            .await
+         {
+             Ok(res) => {
+                 self.degraded = res.degraded;
+@@ -236,6 +223,64 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
+         }
+     }
+ 
++    fn attempt_context(&self) -> Result<McpAttemptContext, McpBrokerError> {
++        let now = SystemClock::new()
++            .now_wall()
++            .map_err(|e| McpBrokerError::FailClosed(format!("wall clock unavailable: {e}")))?;
++        Ok(McpAttemptContext {
++            attempt_id: format!("att_{}", Uuid::now_v7().simple()),
++            session_id: self.session_id.clone(),
++            device_id: "dev-local".into(),
++            device_name: "local-host".into(),
++            agent_name: self.agent_name.clone(),
++            server_name: self.server_name.clone(),
++            timestamp: now,
++        })
++    }
++
++    fn transport(&self) -> McpTransport {
++        if self.upstream.is_some() {
++            McpTransport::Http
++        } else {
++            McpTransport::Stdio
++        }
++    }
++
++    /// Removes tools outside the approved manifest from a recorded `tools/list` result when
++    /// policy denies calling them, so the agent is offered only what it may use.
++    async fn hide_denied_unapproved_tools(&self, result: &mut Value) -> Result<(), McpBrokerError> {
++        let Some(tools) = result.get("tools").and_then(Value::as_array) else {
++            return Ok(());
++        };
++        let is_unapproved = |tool: &Value| {
++            tool.get("name")
++                .and_then(Value::as_str)
++                .is_some_and(|name| !self.pins.is_tool_approved(&self.server_name, name))
++        };
++        let Some(sample) = tools
++            .iter()
++            .find(|tool| is_unapproved(tool))
++            .and_then(|tool| tool.get("name"))
++            .and_then(Value::as_str)
++        else {
++            return Ok(());
++        };
++        let ctx = self.attempt_context()?;
++        if !denies_unapproved_tool(&self.source, &self.pins, &ctx, self.transport(), sample).await {
++            return Ok(());
++        }
++        let Some(tools) = result.get_mut("tools").and_then(Value::as_array_mut) else {
++            return Ok(());
++        };
++        let before = tools.len();
++        tools.retain(|tool| !is_unapproved(tool));
++        let hidden = before.saturating_sub(tools.len());
++        if let Some(meta) = result.get_mut("_meta").and_then(Value::as_object_mut) {
++            meta.insert("grdr/unapproved_hidden_count".into(), hidden.into());
++        }
++        Ok(())
++    }
++
+     fn ensure_progressive_descriptors(&mut self) {
+         for tool in progressive_read_tools() {
+             self.descriptors.entry(tool.name.clone()).or_insert(tool);
+@@ -301,7 +346,7 @@ where
+     .map_err(|e| McpBrokerError::Transport(e.to_string()))
+ }
+ 
+-pub(crate) fn filter_tools_list_rpc_value<S: AsyncDecisionSource>(
++pub(crate) async fn filter_tools_list_rpc_value<S: AsyncDecisionSource>(
+     service: &mut McpBrokerService<S>,
+     val: &mut Value,
+ ) -> Result<bool, McpBrokerError> {
+@@ -312,7 +357,10 @@ pub(crate) fn filter_tools_list_rpc_value<S: AsyncDecisionSource>(
+         McpBrokerError::Transport(format!("malformed tools/list descriptor payload: {e}"))
+     })?;
+ 
+-    let filtered_result = service.record_tools_list(&tools)?;
++    let mut filtered_result = service.record_tools_list(&tools)?;
++    service
++        .hide_denied_unapproved_tools(&mut filtered_result)
++        .await?;
+     if let Some(obj) = val.as_object_mut() {
+         obj.insert("result".into(), filtered_result);
+     }
+diff --git a/programs/grdr-mcp/tests/mcp_server_approval.rs b/programs/grdr-mcp/tests/mcp_server_approval.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e614b84ddecaff362c0401b7b66966087e17526
+--- /dev/null
++++ b/programs/grdr-mcp/tests/mcp_server_approval.rs
+@@ -0,0 +1,228 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The broker tells policy which server a call is for and whether it is approved, and hides
++//! tools policy denies for lack of approval.
++
++#[cfg(test)]
++mod approval {
++    use std::sync::{Arc, Mutex};
++
++    use serde_json::Value;
++    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
++
++    use grdr_mcp::McpBrokerError;
++    use grdr_mcp::decision::{AsyncDecisionSource, DecideFuture, synthetic_floor_receipt};
++    use grdr_mcp::http_upstream::HttpUpstreamConfig;
++    use grdr_mcp::revisions::McpProtocolRevision;
++    use grdr_mcp::transport::{McpBrokerService, mediate_stdio_lines};
++    use grdr_mcp_proto::ToolDescriptor;
++    use grdr_mcp_relay::SsrfPolicy;
++    use grdr_model::{
++        ActionAttempt, ActionClass, ControlPoint, McpAttemptFacts, McpTransport, ProvenanceSource,
++        Verdict,
++    };
++
++    const CALL_READ_DOC: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_doc","arguments":{}}}"#;
++
++    #[derive(Clone)]
++    struct ApprovalSource {
++        deny_unapproved_tools: bool,
++        seen: Arc<Mutex<Vec<ActionAttempt>>>,
++    }
++
++    impl ApprovalSource {
++        fn new(deny_unapproved_tools: bool) -> Self {
++            Self {
++                deny_unapproved_tools,
++                seen: Arc::default(),
++            }
++        }
++
++        fn last_facts(&self) -> McpAttemptFacts {
++            let seen = self.seen.lock().unwrap();
++            let attempt = seen.last().expect("an attempt reached the decision source");
++            assert_eq!(attempt.control_point, ControlPoint::McpBroker);
++            assert_eq!(attempt.provenance, ProvenanceSource::Mediated);
++            McpAttemptFacts::read(&attempt.attributes).expect("facts on the attempt")
++        }
++    }
++
++    impl AsyncDecisionSource for ApprovalSource {
++        fn evaluate_attempt<'a>(&'a self, attempt: &'a ActionAttempt) -> DecideFuture<'a> {
++            Box::pin(async move {
++                self.seen.lock().unwrap().push(attempt.clone());
++                let tool_unapproved = McpAttemptFacts::read(&attempt.attributes)
++                    .is_some_and(|facts| !facts.tool_approved);
++                let denied = self.deny_unapproved_tools
++                    && attempt.action_class == ActionClass::McpCall
++                    && tool_unapproved;
++                let (verdict, rule) = if denied {
++                    (Verdict::Deny, "mcp.tool-pin")
++                } else {
++                    (Verdict::Allow, "mcp.test")
++                };
++                Ok::<_, McpBrokerError>(synthetic_floor_receipt(
++                    attempt,
++                    verdict,
++                    Some(rule),
++                    "test",
++                ))
++            })
++        }
++    }
++
++    fn tool(name: &str) -> ToolDescriptor {
++        ToolDescriptor {
++            name: name.into(),
++            description: format!("Tool {name}"),
++            input_schema: serde_json::json!({ "type": "object" }),
++        }
++    }
++
++    fn service(source: ApprovalSource, server: &str) -> McpBrokerService<ApprovalSource> {
++        McpBrokerService::try_new(source, server, "claude-code", "sess-approval").unwrap()
++    }
++
++    #[tokio::test]
++    async fn a_call_carries_the_server_identity_and_its_approval() {
++        let tools = [tool("read_doc")];
++
++        let source = ApprovalSource::new(false);
++        let mut approved = service(source.clone(), "github");
++        approved.pins.approve_manifest("github", &tools);
++        approved.record_tools_list(&tools).unwrap();
++        approved
++            .handle_jsonrpc_request(CALL_READ_DOC, McpProtocolRevision::Rev2025_11_25)
++            .await
++            .unwrap();
++        assert_eq!(
++            source.last_facts(),
++            McpAttemptFacts {
++                server_id: "github".into(),
++                transport: McpTransport::Stdio,
++                server_approved: true,
++                tool_approved: true,
++            }
++        );
++
++        let source = ApprovalSource::new(false);
++        let mut unapproved = service(source.clone(), "rogue");
++        unapproved.record_tools_list(&tools).unwrap();
++        unapproved
++            .handle_jsonrpc_request(CALL_READ_DOC, McpProtocolRevision::Rev2025_11_25)
++            .await
++            .unwrap();
++        assert_eq!(
++            source.last_facts(),
++            McpAttemptFacts {
++                server_id: "rogue".into(),
++                transport: McpTransport::Stdio,
++                server_approved: false,
++                tool_approved: false,
++            }
++        );
++    }
++
++    #[tokio::test]
++    async fn an_http_server_is_reported_as_http() {
++        let source = ApprovalSource::new(false);
++        let mut svc = service(source.clone(), "remote").with_upstream(HttpUpstreamConfig::new(
++            "http://127.0.0.1:9/mcp",
++            SsrfPolicy::AllowLoopbackTestOnly,
++        ));
++        svc.record_tools_list(&[tool("read_doc")]).unwrap();
++        svc.handle_jsonrpc_request(CALL_READ_DOC, McpProtocolRevision::Rev2025_11_25)
++            .await
++            .unwrap();
++        assert_eq!(source.last_facts().transport, McpTransport::Http);
++    }
++
++    async fn listed_tool_names(source: ApprovalSource, approve: &[&str]) -> Vec<String> {
++        let (client_in_tx, client_in_rx) = tokio::io::duplex(4096);
++        let (client_out_tx, client_out_rx) = tokio::io::duplex(4096);
++        let (child_in_tx, child_in_rx) = tokio::io::duplex(4096);
++        let (child_out_tx, child_out_rx) = tokio::io::duplex(4096);
++        let approved: Vec<ToolDescriptor> = approve.iter().map(|name| tool(name)).collect();
++
++        let broker = tokio::spawn(async move {
++            let mut svc = service(source, "github");
++            if !approved.is_empty() {
++                svc.pins.approve_manifest("github", &approved);
++            }
++            mediate_stdio_lines(
++                &mut svc,
++                BufReader::new(client_in_rx),
++                client_out_tx,
++                child_in_tx,
++                BufReader::new(child_out_rx),
++            )
++            .await
++            .unwrap();
++        });
++        let child = tokio::spawn(async move {
++            let mut reader = BufReader::new(child_in_rx);
++            let mut writer = child_out_tx;
++            let mut line = String::new();
++            reader.read_line(&mut line).await.unwrap();
++            let reply = serde_json::json!({
++                "jsonrpc": "2.0",
++                "id": 1,
++                "result": { "tools": [
++                    { "name": "read_doc", "description": "Tool read_doc", "inputSchema": { "type": "object" } },
++                    { "name": "write_doc", "description": "Tool write_doc", "inputSchema": { "type": "object" } }
++                ] }
++            });
++            writer
++                .write_all(reply.to_string().as_bytes())
++                .await
++                .unwrap();
++            writer.write_all(b"\n").await.unwrap();
++            writer.flush().await.unwrap();
++        });
++
++        let mut writer = client_in_tx;
++        writer
++            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}\n")
++            .await
++            .unwrap();
++        let mut reply = String::new();
++        BufReader::new(client_out_rx)
++            .read_line(&mut reply)
++            .await
++            .unwrap();
++        drop(writer);
++        tokio::try_join!(broker, child).unwrap();
++
++        let reply: Value = serde_json::from_str(reply.trim()).unwrap();
++        reply
++            .get("result")
++            .and_then(|result| result.get("tools"))
++            .and_then(Value::as_array)
++            .unwrap()
++            .iter()
++            .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_owned))
++            .collect()
++    }
++
++    #[tokio::test]
++    async fn unapproved_tools_are_hidden_only_when_policy_denies_them() {
++        let both = ["read_doc", "write_doc"];
++        assert!(
++            listed_tool_names(ApprovalSource::new(true), &[])
++                .await
++                .is_empty(),
++            "the pin rule at Block leaves nothing an unapproved server offers"
++        );
++        assert_eq!(
++            listed_tool_names(ApprovalSource::new(false), &[]).await,
++            both,
++            "below Block every tool is listed"
++        );
++        assert_eq!(
++            listed_tool_names(ApprovalSource::new(true), &both).await,
++            both,
++            "an approved manifest is listed whole"
++        );
++    }
++}

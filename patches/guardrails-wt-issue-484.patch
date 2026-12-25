@@ -1,0 +1,644 @@
+# worktree: E:/guardrails-wt/issue-484
+# branch: fix/484-brand-rendered-packaging
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-484.patch
+diff --git a/contracts/interface/brand/brand.toml b/contracts/interface/brand/brand.toml
+index c0b019c32fd88bed80dfc8d2fd649428ea08d0c3..6d1eb64ecc5f901d6e6ab86c3bc2dff9093209cc 100644
+--- a/contracts/interface/brand/brand.toml
++++ b/contracts/interface/brand/brand.toml
+@@ -54,6 +54,7 @@ linux_systemd_unit_prefix = "grdr"
+ linux_service_user = "grdr"
+ linux_engine_user = "grdr-engine"
+ linux_uplink_user = "grdr-uplink"
++linux_runtime_dir = "guardrails"
+ unix_uid = 65532
+ unix_gid = 65532
+ 
+diff --git a/crates/grdr-schema/src/brand/error.rs b/crates/grdr-schema/src/brand/error.rs
+index 4bca97db0be49a4e28eb51e24882d82a560f67b1..912dda3c6fe3a904ebc94a6ae1809bf1c62e4c08 100644
+--- a/crates/grdr-schema/src/brand/error.rs
++++ b/crates/grdr-schema/src/brand/error.rs
+@@ -34,4 +34,6 @@ pub enum BrandError {
+         value: String,
+         domain: String,
+     },
++    #[error("GRDR-BRAND-0008: packaging template token `{token}` is not a brand value: {reason}")]
++    Template { token: String, reason: String },
+ }
+diff --git a/crates/grdr-schema/src/brand/manifest.rs b/crates/grdr-schema/src/brand/manifest.rs
+index c599d22fef937b6eaf16e3c736594d667f6544d0..f118fb9087ddae6073c3da01953e602ee8c931da 100644
+--- a/crates/grdr-schema/src/brand/manifest.rs
++++ b/crates/grdr-schema/src/brand/manifest.rs
+@@ -96,6 +96,8 @@ pub struct BrandOsIdentity {
+     pub linux_service_user: String,
+     pub linux_engine_user: String,
+     pub linux_uplink_user: String,
++    /// Folder name under `/run` (and the user runtime and state folders) that holds the sockets.
++    pub linux_runtime_dir: String,
+     pub unix_uid: u32,
+     pub unix_gid: u32,
+ }
+diff --git a/crates/grdr-schema/src/brand/mod.rs b/crates/grdr-schema/src/brand/mod.rs
+index 5c6bc59fb95bca4a878d2f09548a14a5837da7f6..afed6cca069e247fd7e54366bef6bcaba6c19513 100644
+--- a/crates/grdr-schema/src/brand/mod.rs
++++ b/crates/grdr-schema/src/brand/mod.rs
+@@ -9,6 +9,7 @@ mod error;
+ mod literals;
+ mod load;
+ mod manifest;
++mod template;
+ #[cfg(test)]
+ mod tests;
+ 
+diff --git a/crates/grdr-schema/src/brand/template.rs b/crates/grdr-schema/src/brand/template.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c939f412a51e8b5e92646b013037eacd832eb0aa
+--- /dev/null
++++ b/crates/grdr-schema/src/brand/template.rs
+@@ -0,0 +1,143 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++//! Packaging templates: a file that names a brand value writes `@brand:<table>.<key>@`, and the
++//! renderer swaps in that value from the manifest, so no installer, package or unit file holds a
++//! copy of a name. A filter after `|` reshapes the value: `lower`, `compact` (letters and digits
++//! only, the form a registry key uses) or `parent` (a reverse-DNS id without its last segment).
++
++use toml::Value;
++
++use super::error::BrandError;
++use super::manifest::BrandManifest;
++
++const TOKEN_OPEN: &str = "@brand:";
++const TOKEN_CLOSE: char = '@';
++const FILTER_SEPARATOR: char = '|';
++
++impl BrandManifest {
++    /// `template` with every `@brand:<path>[|filter...]@` token replaced by its manifest value.
++    /// A path that names no string or number, an unknown filter or an unterminated token is an
++    /// error, so a typo in a template never ships as literal text.
++    pub fn render_template(&self, template: &str) -> Result<String, BrandError> {
++        let tree = Value::try_from(self).map_err(|err| BrandError::Malformed {
++            detail: err.to_string(),
++        })?;
++        let mut out = String::with_capacity(template.len());
++        let mut rest = template;
++        while let Some(start) = rest.find(TOKEN_OPEN) {
++            let (before, token) = rest.split_at(start);
++            out.push_str(before);
++            let body = token.get(TOKEN_OPEN.len()..).unwrap_or_default();
++            let end = body
++                .find(TOKEN_CLOSE)
++                .ok_or_else(|| template_error(body, "the token has no closing `@`"))?;
++            let (spec, tail) = body.split_at(end);
++            out.push_str(&resolve(&tree, spec)?);
++            rest = tail.get(TOKEN_CLOSE.len_utf8()..).unwrap_or_default();
++        }
++        out.push_str(rest);
++        Ok(out)
++    }
++}
++
++fn template_error(token: &str, reason: &str) -> BrandError {
++    BrandError::Template {
++        token: token.to_owned(),
++        reason: reason.to_owned(),
++    }
++}
++
++fn resolve(tree: &Value, spec: &str) -> Result<String, BrandError> {
++    let mut parts = spec.split(FILTER_SEPARATOR);
++    let path = parts.next().unwrap_or_default();
++    let mut value = lookup(tree, path)
++        .ok_or_else(|| template_error(spec, "no such string or number in the manifest"))?;
++    for filter in parts {
++        value = apply_filter(filter, &value).ok_or_else(|| {
++            template_error(spec, &format!("`{filter}` is not a filter or has no input"))
++        })?;
++    }
++    Ok(value)
++}
++
++fn lookup(tree: &Value, path: &str) -> Option<String> {
++    let found = path
++        .split('.')
++        .try_fold(tree, |node, key| node.as_table()?.get(key))?;
++    match found {
++        Value::String(text) => Some(text.clone()),
++        Value::Integer(number) => Some(number.to_string()),
++        _ => None,
++    }
++}
++
++fn apply_filter(filter: &str, value: &str) -> Option<String> {
++    match filter {
++        "lower" => Some(value.to_lowercase()),
++        "compact" => Some(value.chars().filter(char::is_ascii_alphanumeric).collect()),
++        "parent" => value.rsplit_once('.').map(|(head, _)| head.to_owned()),
++        _ => None,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::embedded;
++    use super::*;
++
++    #[test]
++    fn tokens_resolve_from_the_manifest_with_filters() {
++        let brand = embedded().expect("embedded manifest");
++        let out = brand
++            .render_template(
++                "@brand:identity.product_name@|@brand:identity.product_name|compact@|@brand:os_identity.macos_bundle_id|parent@|@brand:addresses.support.value@",
++            )
++            .expect("render");
++        let compact: String = brand
++            .identity
++            .product_name
++            .chars()
++            .filter(char::is_ascii_alphanumeric)
++            .collect();
++        let parent = brand
++            .os_identity
++            .macos_bundle_id
++            .rsplit_once('.')
++            .map(|(head, _)| head.to_owned())
++            .expect("dotted bundle id");
++        assert_eq!(
++            out,
++            format!(
++                "{}|{compact}|{parent}|{}",
++                brand.identity.product_name, brand.addresses.support.value
++            )
++        );
++    }
++
++    #[test]
++    fn a_bad_token_is_an_error_not_text() {
++        let brand = embedded().expect("embedded manifest");
++        for bad in [
++            "@brand:identity.nothing@",
++            "@brand:identity@",
++            "@brand:identity.product_name|shout@",
++            "@brand:identity.namespace|parent@",
++            "@brand:identity.product_name",
++        ] {
++            assert!(
++                matches!(
++                    brand.render_template(bad),
++                    Err(BrandError::Template { .. })
++                ),
++                "{bad}"
++            );
++        }
++    }
++
++    #[test]
++    fn text_without_tokens_is_unchanged() {
++        let brand = embedded().expect("embedded manifest");
++        let text = "mail me @ home, 100% sure\n";
++        assert_eq!(brand.render_template(text).as_deref(), Ok(text));
++    }
++}
+diff --git a/crates/grdr-wire/examples/render_socket_units.rs b/crates/grdr-wire/examples/render_socket_units.rs
+deleted file mode 100644
+index 65900b1bafde6836389bd0cc2961b76b6fa5093a..0000000000000000000000000000000000000000
+--- a/crates/grdr-wire/examples/render_socket_units.rs
++++ /dev/null
+@@ -1,73 +0,0 @@
+-// SPDX-License-Identifier: Apache-2.0
+-// SPDX-FileCopyrightText: The Guardrails ADR Authors
+-
+-//! Regenerates the launchd and systemd socket units from the endpoint resolver.
+-//!
+-//! `cargo run -p grdr-wire --example render_socket_units -- --write` rewrites the generated files;
+-//! `-- --check` fails when one is stale.
+-
+-use std::path::{Path, PathBuf};
+-use std::process::ExitCode;
+-
+-use grdr_wire::socket_units::{
+-    SOCKET_UNIT_TEMPLATES, USER_SERVICE_UNIT_TEMPLATE, UserServiceLayout, render_socket_template,
+-    render_user_service_template,
+-};
+-
+-fn repo_root() -> PathBuf {
+-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+-}
+-
+-fn sync_unit(root: &Path, output: &str, rendered: String, write: bool) -> Result<bool, String> {
+-    let target = root.join(output);
+-    let current = std::fs::read_to_string(&target).unwrap_or_default();
+-    if current.replace("\r\n", "\n") == rendered {
+-        return Ok(true);
+-    }
+-    if write {
+-        std::fs::write(&target, rendered).map_err(|err| format!("write {output}: {err}"))?;
+-        return Ok(true);
+-    }
+-    eprintln!("stale generated unit: {output}");
+-    Ok(false)
+-}
+-
+-fn run(write: bool) -> Result<bool, String> {
+-    let root = repo_root();
+-    let mut fresh = true;
+-    for unit in SOCKET_UNIT_TEMPLATES {
+-        let template = std::fs::read_to_string(root.join(unit.template))
+-            .map_err(|err| format!("read {}: {err}", unit.template))?;
+-        let rendered = render_socket_template(&template, unit.platform)
+-            .map_err(|err| format!("{}: {err}", unit.template))?;
+-        if !sync_unit(&root, unit.output, rendered, write)? {
+-            fresh = false;
+-        }
+-    }
+-    let user_template = std::fs::read_to_string(root.join(USER_SERVICE_UNIT_TEMPLATE.template))
+-        .map_err(|err| format!("read {}: {err}", USER_SERVICE_UNIT_TEMPLATE.template))?;
+-    let user_rendered =
+-        render_user_service_template(&user_template, UserServiceLayout::SystemPackage)
+-            .map_err(|err| format!("{}: {err}", USER_SERVICE_UNIT_TEMPLATE.template))?;
+-    if !sync_unit(
+-        &root,
+-        USER_SERVICE_UNIT_TEMPLATE.output,
+-        user_rendered,
+-        write,
+-    )? {
+-        fresh = false;
+-    }
+-    Ok(fresh)
+-}
+-
+-fn main() -> ExitCode {
+-    let write = std::env::args().any(|arg| arg == "--write");
+-    match run(write) {
+-        Ok(true) => ExitCode::SUCCESS,
+-        Ok(false) => ExitCode::FAILURE,
+-        Err(err) => {
+-            eprintln!("{err}");
+-            ExitCode::FAILURE
+-        }
+-    }
+-}
+diff --git a/crates/grdr-wire/src/endpoint.rs b/crates/grdr-wire/src/endpoint.rs
+index 6d92f01608a0fa0f3903acf0f9c58297cf33ce7b..b0563f90c0c48d5e7b9501675fa96321c68c39dd 100644
+--- a/crates/grdr-wire/src/endpoint.rs
++++ b/crates/grdr-wire/src/endpoint.rs
+@@ -85,6 +85,30 @@ pub fn resolve_endpoint(
+     profile: Profile,
+     overrides: &EndpointOverrides,
+     platform: PlatformKind,
++) -> Result<ResolvedEndpoint, Refusal> {
++    let brand = grdr_schema::brand::embedded().map_err(|err| {
++        Refusal::PolicyProfileMismatch(Evidence::ProfileRejected {
++            profile,
++            detail: err.to_string(),
++        })
++    })?;
++    resolve_endpoint_in(
++        &brand.os_identity.linux_runtime_dir,
++        service,
++        profile,
++        overrides,
++        platform,
++    )
++}
++
++/// [`resolve_endpoint`] for a brand whose socket folder is `runtime_dir`: the packaging render
++/// step resolves a partner's units with the partner's folder, which a built-in brand never sees.
++pub fn resolve_endpoint_in(
++    runtime_dir: &str,
++    service: EndpointServiceKind,
++    profile: Profile,
++    overrides: &EndpointOverrides,
++    platform: PlatformKind,
+ ) -> Result<ResolvedEndpoint, Refusal> {
+     if profile == Profile::Protected
+         && (overrides.env_override_unix_path.is_some()
+@@ -152,15 +176,17 @@ pub fn resolve_endpoint(
+ 
+     let suffix = format!("{}.sock", service_endpoint_slug(service));
+     let unix_path = match (profile, platform) {
+-        (Profile::Protected, PlatformKind::Linux) => PathBuf::from("/run/guardrails").join(suffix),
++        (Profile::Protected, PlatformKind::Linux) => {
++            PathBuf::from("/run").join(runtime_dir).join(suffix)
++        }
+         (Profile::Protected, PlatformKind::MacOs) => {
+             PathBuf::from("/Library/Application Support/grdr/run").join(suffix)
+         }
+         (Profile::User | Profile::Inherited, _) => {
+             if let Some(runtime) = &overrides.xdg_runtime_dir {
+-                runtime.join("guardrails").join(suffix)
++                runtime.join(runtime_dir).join(suffix)
+             } else if let Some(home) = &overrides.home_dir {
+-                home.join(".local/state/guardrails").join(suffix)
++                home.join(".local/state").join(runtime_dir).join(suffix)
+             } else {
+                 return Err(Refusal::UnsafeEndpointPath(Evidence::PathUnsafe {
+                     path: String::new(),
+@@ -197,6 +223,23 @@ pub fn protected_unix_socket_path(
+     .and_then(|resolved| resolved.unix_path)
+ }
+ 
++/// [`protected_unix_socket_path`] for a brand whose socket folder is `runtime_dir`.
++pub fn protected_unix_socket_path_in(
++    runtime_dir: &str,
++    service: EndpointServiceKind,
++    platform: PlatformKind,
++) -> Option<PathBuf> {
++    resolve_endpoint_in(
++        runtime_dir,
++        service,
++        Profile::Protected,
++        &EndpointOverrides::default(),
++        platform,
++    )
++    .ok()
++    .and_then(|resolved| resolved.unix_path)
++}
++
+ fn unreachable_windows_unix_branch(suffix: &str) -> Result<PathBuf, Refusal> {
+     let _ = suffix;
+     Err(Refusal::PolicyProfileMismatch(Evidence::ProfileRejected {
+diff --git a/crates/grdr-wire/src/lib.rs b/crates/grdr-wire/src/lib.rs
+index 4d7e53a96bceb44c4ff6cbeb8bf412a5736becdc..99894d2630bb6f578c75b73154fa2a91f2df7c61 100644
+--- a/crates/grdr-wire/src/lib.rs
++++ b/crates/grdr-wire/src/lib.rs
+@@ -23,6 +23,7 @@ pub mod hook_spool;
+ pub mod install_layout;
+ pub mod install_settings;
+ mod install_settings_toml;
++pub mod packaging_render;
+ pub mod socket_units;
+ pub mod tar_archive;
+ #[cfg(feature = "json-envelope")]
+diff --git a/crates/grdr-wire/src/packaging_render.rs b/crates/grdr-wire/src/packaging_render.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..721a5bc25206f13dfc500d3b97092aaafc5db2d5
+--- /dev/null
++++ b/crates/grdr-wire/src/packaging_render.rs
+@@ -0,0 +1,158 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The packaging render step: every `*.in` file under the packaging roots is a template whose
++//! brand values (`@brand:<table>.<key>@`) come from the brand manifest and whose sockets
++//! (`@socket:<service>@`) come from the endpoint resolver. A file name may carry `{<table>.<key>}`
++//! for a name the brand sets, such as a launchd label. The output of a build is a tree beside the
++//! sources, so a partner's manifest yields installers and packages that carry the partner's names.
++
++use std::fmt;
++use std::path::{Path, PathBuf};
++
++use grdr_schema::brand::BrandManifest;
++
++use crate::endpoint::PlatformKind;
++use crate::socket_units::{
++    SocketTemplateError, USER_SERVICE_UNIT_TEMPLATE, UserServiceLayout, render_socket_template,
++    render_user_service_template,
++};
++
++/// Repository-relative folders whose `*.in` files are templates.
++pub const TEMPLATE_ROOTS: [&str; 2] = ["deploy/packaging", "deploy/helm"];
++
++const TEMPLATE_SUFFIX: &str = ".in";
++const NAME_OPEN: char = '{';
++const NAME_CLOSE: char = '}';
++const MACOS_FOLDERS: [&str; 2] = ["/launchd/", "/macos-pkg/"];
++
++/// One rendered template: its repository-relative path without the `.in` suffix.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RenderedTemplate {
++    pub path: String,
++    pub content: String,
++}
++
++#[derive(Debug)]
++pub enum PackagingRenderError {
++    Io { path: String, detail: String },
++    Template { path: String, detail: String },
++}
++
++impl fmt::Display for PackagingRenderError {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        match self {
++            Self::Io { path, detail } => write!(f, "GRDR-WIRE-0043: {path}: {detail}"),
++            Self::Template { path, detail } => write!(f, "GRDR-WIRE-0044: {path}: {detail}"),
++        }
++    }
++}
++
++impl std::error::Error for PackagingRenderError {}
++
++/// Render every template under [`TEMPLATE_ROOTS`] of `repo_root` for `brand`, sorted by path.
++pub fn render_templates(
++    repo_root: &Path,
++    brand: &BrandManifest,
++) -> Result<Vec<RenderedTemplate>, PackagingRenderError> {
++    let mut sources = Vec::new();
++    for root in TEMPLATE_ROOTS {
++        collect_templates(repo_root, &repo_root.join(root), &mut sources)?;
++    }
++    sources.sort();
++    sources
++        .iter()
++        .map(|relative| {
++            let text = std::fs::read_to_string(repo_root.join(relative)).map_err(|err| {
++                PackagingRenderError::Io {
++                    path: relative.clone(),
++                    detail: err.to_string(),
++                }
++            })?;
++            render_template_file(brand, relative, &text)
++        })
++        .collect()
++}
++
++/// Render one template file given its repository-relative path and text.
++pub fn render_template_file(
++    brand: &BrandManifest,
++    relative: &str,
++    text: &str,
++) -> Result<RenderedTemplate, PackagingRenderError> {
++    let fail = |detail: String| PackagingRenderError::Template {
++        path: relative.to_owned(),
++        detail,
++    };
++    let stem = relative.strip_suffix(TEMPLATE_SUFFIX).unwrap_or(relative);
++    let path = render_name(brand, stem).map_err(|err| fail(err.to_string()))?;
++    let mut content = text.to_owned();
++    if relative == USER_SERVICE_UNIT_TEMPLATE {
++        content = render_user_service_template(&content, brand, UserServiceLayout::SystemPackage)
++            .map_err(|err| fail(err.to_string()))?;
++    }
++    content = render_socket_template(
++        &brand.os_identity.linux_runtime_dir,
++        &content,
++        platform_of(relative),
++    )
++    .map_err(|err| fail(err.to_string()))?;
++    let content = brand
++        .render_template(&content)
++        .map_err(|err| fail(err.to_string()))?;
++    Ok(RenderedTemplate { path, content })
++}
++
++fn platform_of(relative: &str) -> PlatformKind {
++    let slashed = format!("/{relative}");
++    if MACOS_FOLDERS.iter().any(|folder| slashed.contains(folder)) {
++        PlatformKind::MacOs
++    } else {
++        PlatformKind::Linux
++    }
++}
++
++/// `{table.key}` in a file name becomes the manifest value.
++fn render_name(brand: &BrandManifest, name: &str) -> Result<String, SocketTemplateError> {
++    let mut out = String::with_capacity(name.len());
++    let mut rest = name;
++    while let Some(start) = rest.find(NAME_OPEN) {
++        let (before, token) = rest.split_at(start);
++        out.push_str(before);
++        let body = token.get(NAME_OPEN.len_utf8()..).unwrap_or_default();
++        let end = body.find(NAME_CLOSE).ok_or(SocketTemplateError::Unterminated)?;
++        let (key, tail) = body.split_at(end);
++        let value = brand
++            .render_template(&format!("@brand:{key}@"))
++            .map_err(|err| SocketTemplateError::BrandMetadata(err.to_string()))?;
++        out.push_str(&value);
++        rest = tail.get(NAME_CLOSE.len_utf8()..).unwrap_or_default();
++    }
++    out.push_str(rest);
++    Ok(out)
++}
++
++fn collect_templates(
++    repo_root: &Path,
++    dir: &Path,
++    out: &mut Vec<String>,
++) -> Result<(), PackagingRenderError> {
++    let io = |err: std::io::Error| PackagingRenderError::Io {
++        path: dir.display().to_string(),
++        detail: err.to_string(),
++    };
++    for entry in std::fs::read_dir(dir).map_err(io)? {
++        let path: PathBuf = entry.map_err(io)?.path();
++        if path.is_dir() {
++            collect_templates(repo_root, &path, out)?;
++        } else if path
++            .file_name()
++            .and_then(|name| name.to_str())
++            .is_some_and(|name| name.ends_with(TEMPLATE_SUFFIX))
++        {
++            let relative = path.strip_prefix(repo_root).unwrap_or(&path);
++            out.push(relative.to_string_lossy().replace('\\', "/"));
++        }
++    }
++    Ok(())
++}
+diff --git a/crates/grdr-wire/src/socket_units.rs b/crates/grdr-wire/src/socket_units.rs
+index dd46fe5301c3b3e969a8e32c77c95fa6695a9d61..c8c1fe33935d65a187a6e0a5e48b5cb834d3e98c 100644
+--- a/crates/grdr-wire/src/socket_units.rs
++++ b/crates/grdr-wire/src/socket_units.rs
+@@ -5,57 +5,32 @@
+ //! Service-manager socket units generated from the endpoint resolver.
+ //!
+ //! A template names each socket as `@socket:<service>@`; rendering swaps in the Protected path
+-//! that [`crate::endpoint::protected_unix_socket_path`] returns, so the launchd plist, the systemd
+-//! `.socket` units and the clients never hold separate copies of a path.
++//! that [`crate::endpoint::protected_unix_socket_path_in`] returns for the brand's socket folder,
++//! so the launchd plist, the systemd `.socket` units and the clients never hold separate copies
++//! of a path.
+ 
+ use std::fmt;
+ 
+-use crate::endpoint::{PlatformKind, endpoint_service_from_slug, protected_unix_socket_path};
++use grdr_schema::brand::BrandManifest;
++
++use crate::endpoint::{PlatformKind, endpoint_service_from_slug, protected_unix_socket_path_in};
+ 
+ const TOKEN_OPEN: &str = "@socket:";
+ const TOKEN_CLOSE: char = '@';
+ const TOKEN_PRODUCT_NAME: &str = "@PRODUCT_NAME@";
+ const TOKEN_DAEMON_BIN: &str = "@DAEMON_BIN@";
+ 
+-/// One generated unit: the template and output paths relative to the repository root.
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-pub struct SocketUnitTemplate {
+-    pub template: &'static str,
+-    pub output: &'static str,
+-    pub platform: PlatformKind,
+-}
++/// The systemd user service template. The user-install script renders the same file with its own
++/// layout, so it keeps the `@PRODUCT_NAME@` and `@DAEMON_BIN@` tokens.
++pub const USER_SERVICE_UNIT_TEMPLATE: &str = "deploy/packaging/systemd/user/grdr-daemon.service.in";
+ 
+-/// Target install layout when rendering the systemd user unit template.
++/// Target install layout when rendering the systemd user service template.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum UserServiceLayout {
+     SystemPackage,
+     UserInstall,
+ }
+ 
+-pub const USER_SERVICE_UNIT_TEMPLATE: SocketUnitTemplate = SocketUnitTemplate {
+-    template: "deploy/packaging/systemd/user/grdr-daemon.service.in",
+-    output: "deploy/packaging/systemd/user/grdr-daemon.service",
+-    platform: PlatformKind::Linux,
+-};
+-
+-pub const SOCKET_UNIT_TEMPLATES: [SocketUnitTemplate; 3] = [
+-    SocketUnitTemplate {
+-        template: "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist.in",
+-        output: "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist",
+-        platform: PlatformKind::MacOs,
+-    },
+-    SocketUnitTemplate {
+-        template: "deploy/packaging/systemd/grdr-decide.socket.in",
+-        output: "deploy/packaging/systemd/grdr-decide.socket",
+-        platform: PlatformKind::Linux,
+-    },
+-    SocketUnitTemplate {
+-        template: "deploy/packaging/systemd/grdr-local.socket.in",
+-        output: "deploy/packaging/systemd/grdr-local.socket",
+-        platform: PlatformKind::Linux,
+-    },
+-];
+-
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub enum SocketTemplateError {
+     UnknownService(String),
+@@ -101,13 +76,12 @@ pub fn render_user_service_template_with(
+         .replace(TOKEN_DAEMON_BIN, daemon_bin))
+ }
+ 
+-/// Render the systemd user service unit template from embedded brand metadata for `layout`.
++/// Render the systemd user service unit template for `brand` and `layout`.
+ pub fn render_user_service_template(
+     template: &str,
++    brand: &BrandManifest,
+     layout: UserServiceLayout,
+ ) -> Result<String, SocketTemplateError> {
+-    let brand = grdr_schema::brand::embedded()
+-        .map_err(|err| SocketTemplateError::BrandMetadata(err.to_string()))?;
+     let ns = &brand.identity.namespace;
+     let daemon_bin = match layout {
+         UserServiceLayout::SystemPackage => format!("/usr/bin/{ns}-daemon"),
+@@ -118,7 +92,10 @@ pub fn render_user_service_template(
+     render_user_service_template_with(template, &brand.identity.product_name, &daemon_bin)
+ }
+ 
++/// Replace every `@socket:<service>@` token with the Protected socket path of `service` on
++/// `platform` for the brand folder `runtime_dir`.
+ pub fn render_socket_template(
++    runtime_dir: &str,
+     template: &str,
+     platform: PlatformKind,
+ ) -> Result<String, SocketTemplateError> {
+@@ -134,7 +111,7 @@ pub fn render_socket_template(
+         let (slug, tail) = name_and_tail.split_at(end);
+         let service = endpoint_service_from_slug(slug)
+             .ok_or_else(|| SocketTemplateError::UnknownService(slug.to_owned()))?;
+-        let path = protected_unix_socket_path(service, platform)
++        let path = protected_unix_socket_path_in(runtime_dir, service, platform)
+             .ok_or_else(|| SocketTemplateError::NoUnixSocket(slug.to_owned()))?;
+         // Unix separators even when the generator runs on a Windows host.
+         out.push_str(

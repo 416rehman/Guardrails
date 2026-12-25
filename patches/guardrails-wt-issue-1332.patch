@@ -1,0 +1,2063 @@
+# worktree: E:/guardrails-wt/issue-1332
+# branch: feat/1332-lake-aws-lc-sealing
+# base: b85c49ad82937fd4fcfd192dbd630ec9a8e61a61
+# apply: git checkout b85c49ad82937fd4fcfd192dbd630ec9a8e61a61 && git apply --index guardrails-wt-issue-1332.patch
+diff --git a/Cargo.toml b/Cargo.toml
+index ff8fb7f2c6ebf874a75368a18ee09a75d63c73be..24ab8638ea2bee1f6183840cd5e2b49c23118096 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -84,7 +84,7 @@ http = "1"
+ idna = "1.1"
+ ipnet = "2.12"
+ jiff = { version = "1.0", features = ["serde"] }
+-parquet = { version = "60", default-features = false, features = ["arrow", "zstd", "encryption"] }
++parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
+ prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+ rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem", "zeroize"] }
+ regex = "1.13"
+diff --git a/contracts/limits.toml b/contracts/limits.toml
+index 1dea93060e12bbe64ecf5dceca20978cb858f3a5..30a20dfae515b78d011ef45c28bd4801dd49bb42 100644
+--- a/contracts/limits.toml
++++ b/contracts/limits.toml
+@@ -265,6 +265,8 @@ row_group_max_rows = 131072
+ segment_max_bytes = 67108864
+ segment_max_rows = 4194304
+ zstd_level = 3
++# Plaintext bytes per AES-256-GCM message when an object is sealed; a reader fetches whole chunks.
++seal_chunk_bytes = 65536
+ bloom_filter_fpp = 0.01
+ bloom_filter_min_rows = 10000
+ query_memory_bytes = 268435456
+diff --git a/crates/grdr-crypto/README.md b/crates/grdr-crypto/README.md
+index 0eca0d05b3e9b9af1ee94bb0d2f4e358cc9c2951..1282259ffb08495199ecb55e5ba09bfff078cec6 100644
+--- a/crates/grdr-crypto/README.md
++++ b/crates/grdr-crypto/README.md
+@@ -12,7 +12,7 @@ Every crate that signs or verifies something: Receipts, audit logs, packs, updat
+ - HMAC (keyed hashing)-SHA-256 and PBKDF2-HMAC-SHA-256.
+ - Ed25519 signing keys, signature checks, and owner-only key file enforcement (`SigningKeypair`, `verify_bytes`, `load_or_create_keypair`, `load_or_create_keypair_with_scope`, `KeyFileScope`).
+ - ChaCha20-Poly1305 sealing of short tokens (`seal_token`, `open_token`).
+-- AES-256-GCM sealing for key hierarchies (`Aes256GcmKey`), used by [`grdr-keys`](../grdr-keys/) for root and KEK wraps.
++- AES-256-GCM sealing for key hierarchies (`Aes256GcmKey`), used by [`grdr-keys`](../grdr-keys/) for root and KEK wraps and by [`grdr-lake`](../grdr-lake/) to seal stored objects in chunks (`seal_bytes`, `open_bytes`: raw `nonce || ciphertext || tag`).
+ - Constant-time comparison, random bytes and lower-case hex encoding.
+ - `GRDR-CRYPTO-NNNN` error codes.
+ 
+diff --git a/crates/grdr-crypto/src/aes_gcm.rs b/crates/grdr-crypto/src/aes_gcm.rs
+index 451f69828173fd7b465567568292351b8e20b4eb..aac3b17b6e99a44a98cb95e9e5e01025039b1415 100644
+--- a/crates/grdr-crypto/src/aes_gcm.rs
++++ b/crates/grdr-crypto/src/aes_gcm.rs
+@@ -4,7 +4,7 @@
+ //! AES-256-GCM sealing for key hierarchies (design 21 section 11). Each seal draws a fresh
+ //! 96-bit nonce, so a key must seal far fewer than 2^32 messages over its lifetime.
+ 
+-use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
++use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, MAX_TAG_LEN, NONCE_LEN, Nonce, UnboundKey};
+ use base64::Engine as _;
+ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+ use zeroize::Zeroizing;
+@@ -12,6 +12,8 @@ use zeroize::Zeroizing;
+ use crate::CryptoError;
+ 
+ pub const AES_256_KEY_LEN: usize = 32;
++/// Bytes `seal_bytes` adds: the 96-bit nonce and the 128-bit tag.
++pub const AES_256_GCM_OVERHEAD: usize = NONCE_LEN + MAX_TAG_LEN;
+ const FORMAT: u8 = 1;
+ 
+ /// A 256-bit AES-GCM key, wiped on drop and never printed.
+@@ -47,6 +49,25 @@ impl Aes256GcmKey {
+ 
+     /// `base64url(format || nonce || ciphertext || tag)`.
+     pub fn seal(&self, aad: &[u8], plaintext: &[u8]) -> Result<String, CryptoError> {
++        let body = self.seal_bytes(aad, plaintext)?;
++        let mut framed = Vec::with_capacity(body.len().saturating_add(1));
++        framed.push(FORMAT);
++        framed.extend_from_slice(&body);
++        Ok(B64.encode(framed))
++    }
++
++    /// Fails with `InvalidToken` for malformed, tampered or differently bound input.
++    pub fn open(&self, aad: &[u8], token: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
++        let framed = Zeroizing::new(B64.decode(token).map_err(|_| CryptoError::InvalidToken)?);
++        match framed.split_first() {
++            Some((&FORMAT, body)) => self.open_bytes(aad, body),
++            _ => Err(CryptoError::InvalidToken),
++        }
++    }
++
++    /// `nonce || ciphertext || tag`, longer than `plaintext` by exactly [`AES_256_GCM_OVERHEAD`].
++    /// For bulk objects that frame many messages themselves; each seal draws a fresh nonce.
++    pub fn seal_bytes(&self, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+         let mut nonce = [0u8; NONCE_LEN];
+         crate::fill_random(&mut nonce)?;
+         let mut body = Zeroizing::new(plaintext.to_vec());
+@@ -57,28 +78,29 @@ impl Aes256GcmKey {
+                 &mut *body,
+             )
+             .map_err(|_| CryptoError::AeadEncrypt("AES-256-GCM encryption failed".into()))?;
+-        let mut framed = Vec::with_capacity(body.len().saturating_add(NONCE_LEN + 1));
+-        framed.push(FORMAT);
++        let mut framed = Vec::with_capacity(body.len().saturating_add(NONCE_LEN));
+         framed.extend_from_slice(&nonce);
+         framed.extend_from_slice(&body);
+-        Ok(B64.encode(framed))
++        Ok(framed)
+     }
+ 
+-    /// Fails with `InvalidToken` for malformed, tampered or differently bound input.
+-    pub fn open(&self, aad: &[u8], token: &str) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+-        let mut framed = Zeroizing::new(B64.decode(token).map_err(|_| CryptoError::InvalidToken)?);
+-        let (head, rest) = framed.split_first_mut().ok_or(CryptoError::InvalidToken)?;
+-        if *head != FORMAT || rest.len() < NONCE_LEN {
++    /// Opens the output of [`Self::seal_bytes`]; fails with `InvalidToken` for malformed,
++    /// tampered or differently bound input.
++    pub fn open_bytes(&self, aad: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
++        if sealed.len() < AES_256_GCM_OVERHEAD {
+             return Err(CryptoError::InvalidToken);
+         }
+-        let (nonce, body) = rest.split_at_mut(NONCE_LEN);
++        let (nonce, body) = sealed.split_at(NONCE_LEN);
+         let nonce =
+             Nonce::try_assume_unique_for_key(nonce).map_err(|_| CryptoError::InvalidToken)?;
+-        let plain = self
++        let mut message = Zeroizing::new(body.to_vec());
++        let plain_len = self
+             .aead()?
+-            .open_in_place(nonce, Aad::from(aad), body)
+-            .map_err(|_| CryptoError::InvalidToken)?;
+-        Ok(Zeroizing::new(plain.to_vec()))
++            .open_in_place(nonce, Aad::from(aad), &mut message)
++            .map_err(|_| CryptoError::InvalidToken)?
++            .len();
++        message.truncate(plain_len);
++        Ok(message)
+     }
+ }
+ 
+@@ -98,4 +120,26 @@ mod tests {
+         assert!(key.open(b"aad", "AQ").is_err());
+         assert_eq!(format!("{key:?}"), "Aes256GcmKey([REDACTED])");
+     }
++
++    #[test]
++    fn raw_seals_add_only_the_nonce_and_tag_and_bind_the_aad() {
++        let key = Aes256GcmKey::generate().unwrap();
++        let sealed = key.seal_bytes(b"aad", b"secret").unwrap();
++        assert_eq!(sealed.len(), b"secret".len() + AES_256_GCM_OVERHEAD);
++        assert_eq!(&*key.open_bytes(b"aad", &sealed).unwrap(), b"secret");
++        assert!(key.open_bytes(b"other", &sealed).is_err());
++        let mut flipped = sealed.clone();
++        if let Some(last) = flipped.last_mut() {
++            *last ^= 1;
++        }
++        assert!(key.open_bytes(b"aad", &flipped).is_err());
++        assert!(
++            key.open_bytes(b"aad", &sealed[..AES_256_GCM_OVERHEAD - 1])
++                .is_err()
++        );
++        assert!(key.open_bytes(b"aad", &[]).is_err());
++        let empty = key.seal_bytes(b"aad", b"").unwrap();
++        assert_eq!(empty.len(), AES_256_GCM_OVERHEAD);
++        assert!(key.open_bytes(b"aad", &empty).unwrap().is_empty());
++    }
+ }
+diff --git a/crates/grdr-crypto/src/lib.rs b/crates/grdr-crypto/src/lib.rs
+index 640d0ede768639976214720cbb7ccaf2d862c990..8d1c7aa180821787d5b16358a94e6792e2b803b3 100644
+--- a/crates/grdr-crypto/src/lib.rs
++++ b/crates/grdr-crypto/src/lib.rs
+@@ -26,7 +26,7 @@ mod key_file_acl_win_sec;
+ mod secret_key;
+ pub mod win_sid;
+ pub use aead::{AeadKey, open_token, seal_token};
+-pub use aes_gcm::{AES_256_KEY_LEN, Aes256GcmKey};
++pub use aes_gcm::{AES_256_GCM_OVERHEAD, AES_256_KEY_LEN, Aes256GcmKey};
+ pub use asymmetric::{
+     EcdsaCurve, RsaPadding, der_ecdsa_sig_to_fixed_rs, validate_ecdsa_public_key,
+     validate_rsa_public_key, verify_ecdsa_jws, verify_rsa_sha256,
+diff --git a/crates/grdr-lake/README.md b/crates/grdr-lake/README.md
+index d00c1e9d280cc62d1ac395150f36fe583391d3cd..6657d4cb39035c91195ec20f42f6bc828522808d 100644
+--- a/crates/grdr-lake/README.md
++++ b/crates/grdr-lake/README.md
+@@ -21,10 +21,10 @@ It implements `EventsPort` from [`grdr-ports`](../grdr-ports/) and stores bytes
+ ## How events are stored
+ 
+ - One segment is one Parquet file with one row group of at most `row_group_max_rows` rows, compressed with zstd, with column statistics and page indexes on. Rows are sorted by device, session, epoch, monotonic time, lane and sequence, so a session sits in a few contiguous ranges.
+-- Every page and the footer are encrypted with Parquet modular encryption. Each file gets a fresh random key, wrapped under the organisation's key for that class and day and stored in the footer. The organisation, class, day and object path are bound into every page, so a copied or moved object fails to open.
++- Every object is sealed: the Parquet file is cut into `seal_chunk_bytes` chunks and each chunk is its own AES-256-GCM message, made by [`grdr-crypto`](../grdr-crypto/) (so a FIPS build covers it). Each object gets a fresh random file key, wrapped under the organisation's key for that class and day and stored in the object header. The organisation, class, day and object path are bound into every chunk, with the chunk's position and whether it is the last, so a copied, moved, reordered or truncated object fails to open. A read fetches the header, the footer and the column ranges it needs, and decrypts only the chunks they cover.
+ - The columns are the record envelope, the fields listed in [`lake_columns.toml`](lake_columns.toml) (typed from the schema registry, so a duration is a number and `9` sorts before `100`) and a map for every other field. To promote another field, add it to that file; nothing in the code names it.
+-- Bloom filters live in the catalogue next to the segment statistics, not inside the Parquet file, because Parquet cannot write bloom filters on encrypted columns. The columns that get one are the ones `lake_columns.toml` marks.
+-- The raw batches the server received are kept byte for byte in an archive object per lane and day: also Parquet, also encrypted, with the payload compressed by zstd. Erasing a session strips the payload of the batches that carry it and keeps their digests.
++- Bloom filters live in the catalogue next to the segment statistics, not inside the Parquet file, so a query rules a segment out before it fetches a byte of it. The columns that get one are the ones `lake_columns.toml` marks.
++- The raw batches the server received are kept byte for byte in an archive object per lane and day: also Parquet, also sealed, with the payload compressed by zstd. Erasing a session strips the payload of the batches that carry it and keeps their digests.
+ 
+ ## How queries run
+ 
+@@ -34,7 +34,7 @@ A query takes the unflushed tail and the catalogue under short locks and then le
+ 
+ ## Limits
+ 
+-All bounds come from `[server.lake]` in `contracts/limits.toml`: segment rows and bytes, zstd level, bloom filter size and minimum rows, query memory, how many batches the scan may run ahead, rows per batch and the compaction merge buffer.
++All bounds come from `[server.lake]` in `contracts/limits.toml`: segment rows and bytes, zstd level, sealed chunk size, bloom filter size and minimum rows, query memory, how many batches the scan may run ahead, rows per batch and the compaction merge buffer.
+ 
+ ## Use it
+ 
+diff --git a/crates/grdr-lake/src/archive.rs b/crates/grdr-lake/src/archive.rs
+index f54d96ad799c35518baa213bc77ad95fca8d3da0..a1ccec99ebe2b1d445a56f19f2af6e9e1366ef80 100644
+--- a/crates/grdr-lake/src/archive.rs
++++ b/crates/grdr-lake/src/archive.rs
+@@ -10,7 +10,7 @@ use arrow::datatypes::{DataType, Field, Schema};
+ use arrow::record_batch::RecordBatch;
+ use bytes::Bytes;
+ use parquet::arrow::ArrowWriter;
+-use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
++use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+ use parquet::basic::{Compression, ZstdLevel};
+ use parquet::file::properties::WriterProperties;
+ use parquet::schema::types::ColumnPath;
+@@ -21,6 +21,7 @@ use grdr_ports::LakeRecord;
+ 
+ use crate::errors::{arrow_err, parquet_err, segment_err};
+ use crate::flush::json_io_err;
++use crate::object_seal::{open_object, seal_object};
+ use crate::segment_bounds::SegmentBounds;
+ use crate::segment_crypto::ObjectKeys;
+ 
+@@ -132,22 +133,21 @@ pub(crate) fn encode_archive(
+         .set_compression(Compression::ZSTD(level))
+         .set_column_dictionary_enabled(ColumnPath::from(COL_PAYLOAD), false)
+         .set_column_dictionary_enabled(ColumnPath::from(COL_RECORDS), false)
+-        .with_file_encryption_properties(keys.encryption()?)
+         .build();
+-    let mut out = Vec::new();
++    let mut plain = Vec::new();
+     let mut writer =
+-        ArrowWriter::try_new(&mut out, archive_schema(), Some(props)).map_err(parquet_err)?;
++        ArrowWriter::try_new(&mut plain, archive_schema(), Some(props)).map_err(parquet_err)?;
+     writer.write(&batch).map_err(parquet_err)?;
+     writer.close().map_err(parquet_err)?;
+-    Ok(out)
++    seal_object(keys, &plain, bounds.seal_chunk_bytes())
+ }
+ 
+ pub(crate) fn decode_archive(
+     keys: &ObjectKeys<'_>,
+     bytes: Vec<u8>,
+ ) -> Result<Vec<ArchiveEntry>, CodedError> {
+-    let options = ArrowReaderOptions::new().with_file_decryption_properties(keys.decryption()?);
+-    let reader = ParquetRecordBatchReaderBuilder::try_new_with_options(Bytes::from(bytes), options)
++    let plain = open_object(keys, &bytes)?;
++    let reader = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(plain))
+         .map_err(parquet_err)?
+         .build()
+         .map_err(parquet_err)?;
+diff --git a/crates/grdr-lake/src/lib.rs b/crates/grdr-lake/src/lib.rs
+index 6e869fff5cf89364e666391484ce8c80422df671..80f9c0a109ac3e4211b7dfc1f946b443eaa352d9 100644
+--- a/crates/grdr-lake/src/lib.rs
++++ b/crates/grdr-lake/src/lib.rs
+@@ -14,6 +14,7 @@ mod fence;
+ mod flush;
+ mod lake_columns;
+ mod manifest_verify;
++mod object_seal;
+ mod query;
+ mod query_build;
+ mod query_content;
+@@ -41,6 +42,8 @@ pub use export_scan::{ExportScanCursor, ExportScanPage, ExportScanRange};
+ pub use rebuild::LakeRebuildResult;
+ pub use store::LakeStore;
+ 
++#[cfg(test)]
++mod object_seal_tests;
+ #[cfg(test)]
+ mod query_tests;
+ #[cfg(test)]
+diff --git a/crates/grdr-lake/src/object_seal.rs b/crates/grdr-lake/src/object_seal.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9055f86d7acdc26c5568eb47eaa30975d1d11ab9
+--- /dev/null
++++ b/crates/grdr-lake/src/object_seal.rs
+@@ -0,0 +1,291 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Sealed lake objects. The plain bytes are cut into chunks and each chunk is its own
++//! AES-256-GCM message from `grdr-crypto`, so a reader decrypts only the chunks a byte range
++//! touches. Each chunk's additional data holds the object's identity, the chunk size, the chunk's
++//! index and whether it is the last one, so a copied, moved, reordered or truncated object fails
++//! to open.
++//!
++//! Layout: `MAGIC | VERSION | chunk_plain u32 | wrapped_key_len u16 | wrapped_key` then the
++//! chunks, each `nonce | ciphertext | tag`. Every chunk holds `chunk_plain` plain bytes except
++//! the last, which holds the remainder (an empty object is one empty chunk).
++
++use std::num::NonZeroU64;
++
++use grdr_crypto::{AES_256_GCM_OVERHEAD, Aes256GcmKey};
++use grdr_model::CodedError;
++
++use crate::errors::segment_err;
++use crate::segment_crypto::ObjectKeys;
++
++const MAGIC: &[u8; 8] = b"GRDRSEAL";
++const VERSION: u8 = 1;
++const CHUNK_LEN_BYTES: usize = 4;
++const WRAPPED_LEN_BYTES: usize = 2;
++const HEADER_PREFIX_BYTES: usize = MAGIC.len() + 1 + CHUNK_LEN_BYTES + WRAPPED_LEN_BYTES;
++
++/// How much of an object's start a reader fetches to find its header: the header is the prefix
++/// plus one wrapped file key, far below this.
++pub(crate) const HEADER_READ_BYTES: u64 = 256;
++
++/// An object whose header has been read and whose file key has been unwrapped.
++pub(crate) struct SealedObject {
++    key: Aes256GcmKey,
++    aad_prefix: Vec<u8>,
++    header_len: u64,
++    chunk_plain: NonZeroU64,
++    chunks: u64,
++    last_plain: u64,
++}
++
++/// The sealed bytes that cover one plain range, and where the range sits inside them once opened.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) struct ChunkSpan {
++    first_chunk: u64,
++    chunk_count: u64,
++    sealed_start: u64,
++    sealed_len: u64,
++    skip: usize,
++    take: usize,
++}
++
++impl ChunkSpan {
++    pub(crate) fn sealed_start(&self) -> u64 {
++        self.sealed_start
++    }
++
++    pub(crate) fn sealed_len(&self) -> u64 {
++        self.sealed_len
++    }
++}
++
++impl SealedObject {
++    /// Parses the header held in `head` (the first bytes of an object of `sealed_len` bytes) and
++    /// checks that the object's size is a whole number of chunks of an allowed size.
++    pub(crate) fn open_header(
++        keys: &ObjectKeys<'_>,
++        head: &[u8],
++        sealed_len: u64,
++        max_chunk_plain: u64,
++    ) -> Result<Self, CodedError> {
++        let prefix = head
++            .get(..HEADER_PREFIX_BYTES)
++            .ok_or_else(|| segment_err("sealed object header is truncated"))?;
++        let (magic, rest) = prefix.split_at(MAGIC.len());
++        let (version, rest) = rest
++            .split_first()
++            .ok_or_else(|| segment_err("sealed object header is truncated"))?;
++        if magic != MAGIC || *version != VERSION {
++            return Err(segment_err("object is not a sealed lake object"));
++        }
++        let (chunk_bytes, wrapped_bytes) = rest.split_at(CHUNK_LEN_BYTES);
++        let chunk_plain = u32::from_le_bytes(
++            chunk_bytes
++                .try_into()
++                .map_err(|_| segment_err("unreadable sealed chunk size"))?,
++        );
++        let wrapped_len = usize::from(u16::from_le_bytes(
++            wrapped_bytes
++                .try_into()
++                .map_err(|_| segment_err("unreadable wrapped key length"))?,
++        ));
++        let header_len = HEADER_PREFIX_BYTES.saturating_add(wrapped_len);
++        let wrapped = head
++            .get(HEADER_PREFIX_BYTES..header_len)
++            .ok_or_else(|| segment_err("sealed object header is truncated"))?;
++        let chunk_plain = NonZeroU64::new(u64::from(chunk_plain))
++            .filter(|size| size.get() <= max_chunk_plain)
++            .ok_or_else(|| segment_err("sealed chunk size is out of bounds"))?;
++        let header_len = u64::try_from(header_len).unwrap_or(u64::MAX);
++        let (chunks, last_plain) = chunk_shape(sealed_len, header_len, chunk_plain)?;
++        Ok(Self {
++            key: keys.unwrap_file_key(wrapped)?,
++            aad_prefix: keys.aad_prefix(),
++            header_len,
++            chunk_plain,
++            chunks,
++            last_plain,
++        })
++    }
++
++    pub(crate) fn plain_len(&self) -> u64 {
++        self.chunks
++            .saturating_sub(1)
++            .saturating_mul(self.chunk_plain.get())
++            .saturating_add(self.last_plain)
++    }
++
++    /// The sealed bytes to fetch for `len` plain bytes at `start`.
++    pub(crate) fn span(&self, start: u64, len: u64) -> Result<ChunkSpan, CodedError> {
++        let end = start
++            .checked_add(len)
++            .filter(|end| *end <= self.plain_len())
++            .ok_or_else(|| segment_err("plain range exceeds the sealed object"))?;
++        let skip = usize::try_from(start % self.chunk_plain)
++            .map_err(|_| segment_err("plain range offset overflow"))?;
++        let take = usize::try_from(len).map_err(|_| segment_err("plain range length overflow"))?;
++        if len == 0 {
++            return Ok(ChunkSpan {
++                first_chunk: 0,
++                chunk_count: 0,
++                sealed_start: self.header_len,
++                sealed_len: 0,
++                skip: 0,
++                take: 0,
++            });
++        }
++        let first_chunk = start / self.chunk_plain;
++        let last_chunk = end.saturating_sub(1) / self.chunk_plain;
++        let chunk_count = last_chunk.saturating_sub(first_chunk).saturating_add(1);
++        let sealed_start = self.sealed_offset(first_chunk);
++        let sealed_end = self.sealed_offset(last_chunk.saturating_add(1));
++        Ok(ChunkSpan {
++            first_chunk,
++            chunk_count,
++            sealed_start,
++            sealed_len: sealed_end.saturating_sub(sealed_start),
++            skip,
++            take,
++        })
++    }
++
++    /// Decrypts the chunks of `span`, which `sealed` holds from `span.sealed_start()`, and
++    /// returns exactly the requested plain range.
++    pub(crate) fn open_span(&self, span: &ChunkSpan, sealed: &[u8]) -> Result<Vec<u8>, CodedError> {
++        if u64::try_from(sealed.len()) != Ok(span.sealed_len) {
++            return Err(segment_err("sealed range has an unexpected length"));
++        }
++        let mut plain = Vec::with_capacity(span.take.saturating_add(span.skip));
++        let mut rest = sealed;
++        for offset in 0..span.chunk_count {
++            let index = span.first_chunk.saturating_add(offset);
++            let is_last = index.saturating_add(1) == self.chunks;
++            let plain_len = if is_last {
++                self.last_plain
++            } else {
++                self.chunk_plain.get()
++            };
++            let sealed_chunk_len = plain_len.saturating_add(overhead());
++            let (chunk, tail) = usize::try_from(sealed_chunk_len)
++                .ok()
++                .filter(|len| *len <= rest.len())
++                .map(|len| rest.split_at(len))
++                .ok_or_else(|| segment_err("sealed chunk is truncated"))?;
++            rest = tail;
++            let opened = self
++                .key
++                .open_bytes(&self.chunk_aad(index, is_last), chunk)
++                .map_err(|_| segment_err("a sealed chunk failed authentication"))?;
++            plain.extend_from_slice(&opened);
++        }
++        plain.truncate(span.skip.saturating_add(span.take));
++        plain.drain(..span.skip.min(plain.len()));
++        Ok(plain)
++    }
++
++    fn sealed_offset(&self, chunk: u64) -> u64 {
++        let full = chunk.min(self.chunks.saturating_sub(1));
++        let mut offset = self
++            .header_len
++            .saturating_add(full.saturating_mul(self.chunk_plain.get().saturating_add(overhead())));
++        if chunk >= self.chunks {
++            offset = offset.saturating_add(self.last_plain.saturating_add(overhead()));
++        }
++        offset
++    }
++
++    fn chunk_aad(&self, index: u64, is_last: bool) -> Vec<u8> {
++        chunk_aad(&self.aad_prefix, self.chunk_plain.get(), index, is_last)
++    }
++}
++
++/// Seals `plain` in chunks of `chunk_plain` bytes under a fresh file key wrapped for `keys`.
++pub(crate) fn seal_object(
++    keys: &ObjectKeys<'_>,
++    plain: &[u8],
++    chunk_plain: usize,
++) -> Result<Vec<u8>, CodedError> {
++    let chunk_size = u32::try_from(chunk_plain)
++        .ok()
++        .filter(|size| *size > 0)
++        .ok_or_else(|| segment_err("sealed chunk size is out of bounds"))?;
++    let (key, wrapped) = keys.new_file_key()?;
++    let wrapped_len = u16::try_from(wrapped.len())
++        .map_err(|_| segment_err("wrapped file key exceeds the header"))?;
++    let aad_prefix = keys.aad_prefix();
++    let mut pieces: Vec<&[u8]> = plain.chunks(chunk_plain).collect();
++    if pieces.is_empty() {
++        pieces.push(&[]);
++    }
++    let sealed_size = plain
++        .len()
++        .saturating_add(pieces.len().saturating_mul(AES_256_GCM_OVERHEAD))
++        .saturating_add(HEADER_PREFIX_BYTES)
++        .saturating_add(wrapped.len());
++    let mut out = Vec::with_capacity(sealed_size);
++    out.extend_from_slice(MAGIC);
++    out.push(VERSION);
++    out.extend_from_slice(&chunk_size.to_le_bytes());
++    out.extend_from_slice(&wrapped_len.to_le_bytes());
++    out.extend_from_slice(wrapped.as_bytes());
++    let count = pieces.len();
++    for (index, piece) in pieces.into_iter().enumerate() {
++        let index = u64::try_from(index).map_err(|_| segment_err("too many sealed chunks"))?;
++        let is_last = usize::try_from(index.saturating_add(1)) == Ok(count);
++        let aad = chunk_aad(&aad_prefix, u64::from(chunk_size), index, is_last);
++        let sealed = key
++            .seal_bytes(&aad, piece)
++            .map_err(|e| segment_err(format!("sealing a chunk failed: {e}")))?;
++        out.extend_from_slice(&sealed);
++    }
++    Ok(out)
++}
++
++/// Opens a whole object held in memory.
++pub(crate) fn open_object(keys: &ObjectKeys<'_>, sealed: &[u8]) -> Result<Vec<u8>, CodedError> {
++    let sealed_len = u64::try_from(sealed.len()).unwrap_or(u64::MAX);
++    let object = SealedObject::open_header(keys, sealed, sealed_len, sealed_len)?;
++    let span = object.span(0, object.plain_len())?;
++    let body = sealed
++        .get(usize::try_from(span.sealed_start).unwrap_or(usize::MAX)..)
++        .ok_or_else(|| segment_err("sealed object has no chunks"))?;
++    object.open_span(&span, body)
++}
++
++fn overhead() -> u64 {
++    u64::try_from(AES_256_GCM_OVERHEAD).unwrap_or(u64::MAX)
++}
++
++fn chunk_aad(aad_prefix: &[u8], chunk_plain: u64, index: u64, is_last: bool) -> Vec<u8> {
++    let mut aad = Vec::with_capacity(aad_prefix.len().saturating_add(17));
++    aad.extend_from_slice(aad_prefix);
++    aad.extend_from_slice(&chunk_plain.to_be_bytes());
++    aad.extend_from_slice(&index.to_be_bytes());
++    aad.push(u8::from(is_last));
++    aad
++}
++
++/// The chunk count and the plain length of the last chunk for an object of `sealed_len` bytes.
++fn chunk_shape(
++    sealed_len: u64,
++    header_len: u64,
++    chunk_plain: NonZeroU64,
++) -> Result<(u64, u64), CodedError> {
++    let body = sealed_len
++        .checked_sub(header_len)
++        .filter(|body| *body >= overhead())
++        .ok_or_else(|| segment_err("sealed object has no chunks"))?;
++    let full_len = NonZeroU64::new(chunk_plain.get().saturating_add(overhead()))
++        .ok_or_else(|| segment_err("sealed chunk size is out of bounds"))?;
++    let full = body / full_len;
++    let rest = body % full_len;
++    if rest == 0 {
++        return Ok((full, chunk_plain.get()));
++    }
++    let last_plain = rest
++        .checked_sub(overhead())
++        .filter(|plain| *plain > 0 || full == 0)
++        .ok_or_else(|| segment_err("sealed object ends inside a chunk"))?;
++    Ok((full.saturating_add(1), last_plain))
++}
+diff --git a/crates/grdr-lake/src/object_seal_tests.rs b/crates/grdr-lake/src/object_seal_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d6e5c59d588fedf77a783eb6032abe34a3832af
+--- /dev/null
++++ b/crates/grdr-lake/src/object_seal_tests.rs
+@@ -0,0 +1,228 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use grdr_crypto::{AES_256_GCM_OVERHEAD, AeadKey};
++use grdr_ports::{CODE_LAKE_IO, OrgId};
++
++use crate::crypto::derive_segment_dek;
++use crate::object_seal::{HEADER_READ_BYTES, SealedObject, open_object, seal_object};
++use crate::segment_crypto::ObjectKeys;
++
++const DAY: &str = "2023-11-14";
++const REL_KEY: &str = "class=activity/day=2023-11-14/seg-x.parquet";
++const CHUNK: usize = 64;
++const WRAPPED_LEN_AT: usize = 13;
++const PREFIX_LEN: usize = 15;
++
++struct Setup {
++    org: OrgId,
++    key_id: String,
++    dek: AeadKey,
++}
++
++fn setup() -> Setup {
++    let org = OrgId::new("org-seal").unwrap();
++    let (key_id, dek) = derive_segment_dek(&AeadKey::generate().unwrap(), &org, "activity", DAY);
++    Setup { org, key_id, dek }
++}
++
++impl Setup {
++    fn keys(&self) -> ObjectKeys<'_> {
++        ObjectKeys {
++            org_id: &self.org,
++            class_label: "activity",
++            day: DAY,
++            data_key_id: &self.key_id,
++            rel_key: REL_KEY,
++            day_dek: &self.dek,
++        }
++    }
++}
++
++fn plain_of(len: usize) -> Vec<u8> {
++    (0..len)
++        .map(|i| u8::try_from(i % 251).unwrap_or(0))
++        .collect()
++}
++
++fn header_len(sealed: &[u8]) -> usize {
++    let wrapped = u16::from_le_bytes([sealed[WRAPPED_LEN_AT], sealed[WRAPPED_LEN_AT + 1]]);
++    PREFIX_LEN + usize::from(wrapped)
++}
++
++fn chunk_len() -> usize {
++    CHUNK + AES_256_GCM_OVERHEAD
++}
++
++fn open_range(
++    s: &Setup,
++    sealed: &[u8],
++    start: u64,
++    len: u64,
++) -> Result<Vec<u8>, grdr_model::CodedError> {
++    let size = u64::try_from(sealed.len()).unwrap();
++    let head = &sealed[..sealed
++        .len()
++        .min(usize::try_from(HEADER_READ_BYTES).unwrap())];
++    let object = SealedObject::open_header(&s.keys(), head, size, size)?;
++    let span = object.span(start, len)?;
++    let from = usize::try_from(span.sealed_start()).unwrap();
++    let to = from + usize::try_from(span.sealed_len()).unwrap();
++    object.open_span(&span, &sealed[from..to])
++}
++
++#[test]
++fn objects_of_every_shape_round_trip() {
++    let s = setup();
++    for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK, 3 * CHUNK + 7] {
++        let plain = plain_of(len);
++        let sealed = seal_object(&s.keys(), &plain, CHUNK).unwrap();
++        assert_eq!(open_object(&s.keys(), &sealed).unwrap(), plain, "len {len}");
++    }
++}
++
++#[test]
++fn a_range_opens_only_the_chunks_it_covers() {
++    let s = setup();
++    let plain = plain_of(5 * CHUNK + 9);
++    let sealed = seal_object(&s.keys(), &plain, CHUNK).unwrap();
++    let total = u64::try_from(plain.len()).unwrap();
++    for (start, len) in [
++        (0, total),
++        (0, 1),
++        (CHUNK as u64 - 1, 2),
++        (CHUNK as u64, CHUNK as u64),
++        (3 * CHUNK as u64 + 5, 2 * CHUNK as u64 + 4),
++        (total - 1, 1),
++        (total, 0),
++    ] {
++        let got = open_range(&s, &sealed, start, len).unwrap();
++        let from = usize::try_from(start).unwrap();
++        assert_eq!(got, plain[from..from + usize::try_from(len).unwrap()]);
++    }
++    assert!(open_range(&s, &sealed, total, 1).is_err());
++    assert!(open_range(&s, &sealed, 0, total + 1).is_err());
++
++    let head = &sealed[..HEADER_READ_BYTES as usize];
++    let object =
++        SealedObject::open_header(&s.keys(), head, sealed.len() as u64, sealed.len() as u64)
++            .unwrap();
++    let span = object.span(CHUNK as u64 + 3, 4).unwrap();
++    assert_eq!(span.sealed_len(), chunk_len() as u64);
++    assert_eq!(
++        span.sealed_start(),
++        (header_len(&sealed) + chunk_len()) as u64
++    );
++}
++
++#[test]
++fn the_object_shows_no_plain_bytes_and_every_seal_is_fresh() {
++    let s = setup();
++    let plain = b"PAR1 secret-prompt-text PAR1".repeat(20);
++    let sealed = seal_object(&s.keys(), &plain, CHUNK).unwrap();
++    assert!(sealed.starts_with(b"GRDRSEAL"));
++    assert!(!String::from_utf8_lossy(&sealed).contains("secret-prompt-text"));
++    assert_ne!(sealed, seal_object(&s.keys(), &plain, CHUNK).unwrap());
++}
++
++#[test]
++fn another_identity_or_key_cannot_open_the_object() {
++    let s = setup();
++    let sealed = seal_object(&s.keys(), &plain_of(300), CHUNK).unwrap();
++    let other_org = OrgId::new("org-other").unwrap();
++    let wrong_org = ObjectKeys {
++        org_id: &other_org,
++        ..s.keys()
++    };
++    let moved = ObjectKeys {
++        rel_key: "class=activity/day=2023-11-14/elsewhere.parquet",
++        ..s.keys()
++    };
++    let other_dek = AeadKey::generate().unwrap();
++    let wrong_key = ObjectKeys {
++        day_dek: &other_dek,
++        ..s.keys()
++    };
++    for keys in [wrong_org, moved, wrong_key] {
++        assert_eq!(open_object(&keys, &sealed).unwrap_err().code, CODE_LAKE_IO);
++    }
++}
++
++#[test]
++fn reordered_dropped_duplicated_and_extended_chunks_fail() {
++    let s = setup();
++    let sealed = seal_object(&s.keys(), &plain_of(3 * CHUNK), CHUNK).unwrap();
++    let head = header_len(&sealed);
++    let chunk = |i: usize| sealed[head + i * chunk_len()..head + (i + 1) * chunk_len()].to_vec();
++    let rebuild = |order: &[usize]| {
++        let mut out = sealed[..head].to_vec();
++        for i in order {
++            out.extend(chunk(*i));
++        }
++        out
++    };
++    assert_eq!(
++        open_object(&s.keys(), &rebuild(&[0, 1, 2])).unwrap().len(),
++        3 * CHUNK
++    );
++    for (label, order) in [
++        ("swapped", vec![1, 0, 2]),
++        ("dropped last", vec![0, 1]),
++        ("dropped first", vec![1, 2]),
++        ("duplicated", vec![0, 1, 1, 2]),
++        ("repeated tail", vec![0, 1, 2, 2]),
++    ] {
++        assert_eq!(
++            open_object(&s.keys(), &rebuild(&order)).unwrap_err().code,
++            CODE_LAKE_IO,
++            "{label}"
++        );
++    }
++}
++
++#[test]
++fn hostile_headers_are_rejected_before_any_allocation() {
++    let s = setup();
++    let sealed = seal_object(&s.keys(), &plain_of(200), CHUNK).unwrap();
++    let size = sealed.len() as u64;
++    let open = |bytes: &[u8], max: u64| SealedObject::open_header(&s.keys(), bytes, size, max);
++
++    assert!(open(&sealed, size).is_ok());
++    assert!(
++        open(&sealed, CHUNK as u64 - 1).is_err(),
++        "chunk above the bound"
++    );
++    assert!(
++        open(&sealed[..PREFIX_LEN - 1], size).is_err(),
++        "short prefix"
++    );
++    assert!(
++        open(&sealed[..PREFIX_LEN + 3], size).is_err(),
++        "short wrapped key"
++    );
++
++    let damaged = |at: usize, value: &[u8]| {
++        let mut bytes = sealed.clone();
++        bytes[at..at + value.len()].copy_from_slice(value);
++        bytes
++    };
++    assert!(open(&damaged(0, b"NOTSEAL!"), size).is_err(), "magic");
++    assert!(open(&damaged(8, &[9]), size).is_err(), "version");
++    assert!(
++        open(&damaged(9, &0u32.to_le_bytes()), size).is_err(),
++        "zero chunk"
++    );
++    assert!(
++        open(&damaged(9, &u32::MAX.to_le_bytes()), size).is_err(),
++        "huge chunk"
++    );
++    assert!(
++        open(&damaged(WRAPPED_LEN_AT, &u16::MAX.to_le_bytes()), size).is_err(),
++        "wrapped key length"
++    );
++    assert!(
++        open_object(&s.keys(), &damaged(9, &128u32.to_le_bytes())).is_err(),
++        "a chunk size the chunks were not sealed with"
++    );
++    assert!(open(&sealed[..header_len(&sealed)], header_len(&sealed) as u64).is_err());
++}
+diff --git a/crates/grdr-lake/src/segment_bounds.rs b/crates/grdr-lake/src/segment_bounds.rs
+index fa39ce700210bdc03ed428fd4e85be192c189396..a6d9405b8f75ac77dfbd155aa8902d59825dc5d9 100644
+--- a/crates/grdr-lake/src/segment_bounds.rs
++++ b/crates/grdr-lake/src/segment_bounds.rs
+@@ -15,6 +15,7 @@ pub(crate) struct SegmentBounds {
+     row_group_max_rows: usize,
+     segment_max_bytes: u64,
+     zstd_level: i32,
++    seal_chunk_bytes: usize,
+     bloom_filter_fpp: f64,
+     bloom_filter_min_rows: usize,
+     query_memory_bytes: usize,
+@@ -67,6 +68,7 @@ impl SegmentBounds {
+                     "Verify embedded contracts/limits.toml configuration.",
+                 )
+             })?,
++            seal_chunk_bytes: size(u64::from(lake.seal_chunk_bytes), "seal_chunk_bytes")?,
+             bloom_filter_fpp: lake.bloom_filter_fpp,
+             bloom_filter_min_rows: size(
+                 u64::from(lake.bloom_filter_min_rows),
+@@ -98,6 +100,7 @@ impl SegmentBounds {
+             row_group_max_rows,
+             segment_max_bytes,
+             zstd_level: 3,
++            seal_chunk_bytes: 65_536,
+             bloom_filter_fpp: 0.01,
+             bloom_filter_min_rows: 10_000,
+             query_memory_bytes: 268_435_456,
+@@ -122,6 +125,12 @@ impl SegmentBounds {
+         self
+     }
+ 
++    #[cfg(test)]
++    pub(crate) fn with_seal_chunk_bytes(mut self, bytes: usize) -> Self {
++        self.seal_chunk_bytes = bytes;
++        self
++    }
++
+     #[cfg(test)]
+     pub(crate) fn with_query_memory_bytes(mut self, bytes: usize) -> Self {
+         self.query_memory_bytes = bytes;
+@@ -146,6 +155,10 @@ impl SegmentBounds {
+         self.zstd_level
+     }
+ 
++    pub(crate) fn seal_chunk_bytes(&self) -> usize {
++        self.seal_chunk_bytes
++    }
++
+     pub(crate) fn bloom_filter_fpp(&self) -> f64 {
+         self.bloom_filter_fpp
+     }
+diff --git a/crates/grdr-lake/src/segment_check.rs b/crates/grdr-lake/src/segment_check.rs
+index c0094afae1310021787308d4e77efa11623e5b7c..0e1fb70b3a1b53b23134719dc381be2e9381db39 100644
+--- a/crates/grdr-lake/src/segment_check.rs
++++ b/crates/grdr-lake/src/segment_check.rs
+@@ -1,63 +1,10 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-use std::io::Cursor;
+-use std::sync::Arc;
+-
+-use bytes::Bytes;
+-use parquet::encryption::decrypt::FileDecryptionProperties;
+-use parquet::errors::{ParquetError, Result as ParquetResult};
+-use parquet::file::metadata::{
+-    ColumnChunkMask, PageIndexPolicy, ParquetMetaData, ParquetMetaDataReader,
+-};
+-use parquet::file::reader::{ChunkReader, Length};
+-
+ use grdr_model::CodedError;
+-use grdr_ports::{BlobPort, CODE_LAKE_IO};
++use grdr_ports::CODE_LAKE_IO;
+ 
+ use crate::crypto::sha256_hex;
+-use crate::errors::{parquet_err, segment_err};
+-use crate::segment_read::{FetchedRanges, SegmentSource};
+-
+-const CIPHER_LEN_BYTES: usize = 4;
+-const NONCE_BYTES: usize = 12;
+-const TAG_BYTES: usize = 16;
+-const MIN_CIPHERTEXT_LEN: usize = NONCE_BYTES + TAG_BYTES;
+-
+-struct IndexSliceReader {
+-    file_len: u64,
+-    start: u64,
+-    bytes: Bytes,
+-}
+-
+-impl Length for IndexSliceReader {
+-    fn len(&self) -> u64 {
+-        self.file_len
+-    }
+-}
+-
+-impl ChunkReader for IndexSliceReader {
+-    type T = Cursor<Bytes>;
+-
+-    fn get_read(&self, start: u64) -> ParquetResult<Self::T> {
+-        let len = self.bytes.len().saturating_sub(
+-            usize::try_from(start.saturating_sub(self.start)).unwrap_or(usize::MAX),
+-        );
+-        Ok(Cursor::new(self.get_bytes(start, len)?))
+-    }
+-
+-    fn get_bytes(&self, start: u64, length: usize) -> ParquetResult<Bytes> {
+-        let offset = start
+-            .checked_sub(self.start)
+-            .and_then(|o| usize::try_from(o).ok())
+-            .ok_or_else(|| ParquetError::General("offset index read before range".into()))?;
+-        let end = offset
+-            .checked_add(length)
+-            .filter(|e| *e <= self.bytes.len())
+-            .ok_or_else(|| ParquetError::General("offset index read past range".into()))?;
+-        Ok(self.bytes.slice(offset..end))
+-    }
+-}
+ 
+ /// Verifies a full object's SHA-256 digest against the catalogue row before decoding it.
+ pub(crate) fn verify_blob_digest(
+@@ -74,109 +21,3 @@ pub(crate) fn verify_blob_digest(
+     }
+     Ok(())
+ }
+-
+-// Pre-checks parquet-60.2.0's unvalidated 4-byte ciphertext_len on the offset index and on every
+-// dictionary/data page location before parquet allocates or subtracts from it.
+-pub(crate) fn validate_page_ciphertext_headers<B: BlobPort + Sync>(
+-    source: &SegmentSource<'_, B>,
+-    fetched: &FetchedRanges,
+-    metadata: &ParquetMetaData,
+-    decryption: &Arc<FileDecryptionProperties>,
+-    row_group_index: usize,
+-    leaves: &[usize],
+-    max_segment_bytes: u64,
+-) -> Result<(), CodedError> {
+-    let group = metadata
+-        .row_groups()
+-        .get(row_group_index)
+-        .ok_or_else(|| segment_err("row group index out of range"))?;
+-    for leaf in leaves {
+-        let column = group
+-            .columns()
+-            .get(*leaf)
+-            .ok_or_else(|| segment_err("column index out of range"))?;
+-        if let Some(dict_offset) = column.dictionary_page_offset() {
+-            validate_ciphertext_header_at(fetched, dict_offset, max_segment_bytes)?;
+-        }
+-        validate_ciphertext_header_at(fetched, column.data_page_offset(), max_segment_bytes)?;
+-
+-        let (Some(raw_off), Some(raw_len)) =
+-            (column.offset_index_offset(), column.offset_index_length())
+-        else {
+-            return Err(segment_err("column chunk lacks an offset index"));
+-        };
+-        let off =
+-            u64::try_from(raw_off).map_err(|_| segment_err("negative offset index offset"))?;
+-        let len =
+-            u64::try_from(raw_len).map_err(|_| segment_err("negative offset index length"))?;
+-        if len > max_segment_bytes || off.checked_add(len).is_none_or(|end| end > source.size) {
+-            return Err(segment_err("offset index range exceeds segment bounds"));
+-        }
+-        let idx_bytes = source.fetch(off, len)?;
+-        validate_ciphertext_block(&idx_bytes, max_segment_bytes, "offset index")?;
+-        let slice_reader = IndexSliceReader {
+-            file_len: source.size,
+-            start: off,
+-            bytes: Bytes::from(idx_bytes),
+-        };
+-        let mut idx_reader = ParquetMetaDataReader::new_with_metadata(metadata.clone())
+-            .with_decryption_properties(Some(Arc::clone(decryption)))
+-            .with_column_index_policy(PageIndexPolicy::Skip)
+-            .with_offset_index_policy(PageIndexPolicy::Required)
+-            .with_offset_index_mask(ColumnChunkMask::columns([*leaf]));
+-        idx_reader
+-            .read_page_indexes_sized(&slice_reader, source.size)
+-            .map_err(parquet_err)?;
+-        let idx_meta = idx_reader.finish().map_err(parquet_err)?;
+-        let page_index = idx_meta.page_index_for_row_group(row_group_index);
+-        let Some(pages) = page_index.offset_index(*leaf) else {
+-            return Err(segment_err("column chunk offset index failed to load"));
+-        };
+-        if column.num_values() > 0 && pages.page_locations().is_empty() {
+-            return Err(segment_err("non-empty column chunk has empty offset index"));
+-        }
+-        for page in pages.page_locations() {
+-            validate_ciphertext_header_at(fetched, page.offset, max_segment_bytes)?;
+-        }
+-    }
+-    Ok(())
+-}
+-
+-fn validate_ciphertext_header_at(
+-    fetched: &FetchedRanges,
+-    raw_offset: i64,
+-    max_segment_bytes: u64,
+-) -> Result<(), CodedError> {
+-    let offset = u64::try_from(raw_offset).map_err(|_| segment_err("negative page offset"))?;
+-    let remaining = fetched
+-        .slice_from(offset)
+-        .map_err(|_| segment_err("page offset lies outside fetched column range"))?;
+-    validate_ciphertext_block(&remaining, max_segment_bytes, "page")
+-}
+-
+-fn validate_ciphertext_block(
+-    bytes: &[u8],
+-    max_segment_bytes: u64,
+-    what: &str,
+-) -> Result<(), CodedError> {
+-    let header = bytes
+-        .get(..CIPHER_LEN_BYTES)
+-        .ok_or_else(|| segment_err(format!("{what} ciphertext length header is truncated")))?;
+-    let len_bytes: [u8; CIPHER_LEN_BYTES] = header
+-        .try_into()
+-        .map_err(|_| segment_err(format!("unreadable {what} ciphertext length header")))?;
+-    let ct_len = usize::try_from(u32::from_le_bytes(len_bytes))
+-        .map_err(|_| segment_err(format!("{what} ciphertext length exceeds platform size")))?;
+-    let total = CIPHER_LEN_BYTES
+-        .checked_add(ct_len)
+-        .ok_or_else(|| segment_err(format!("{what} ciphertext length overflow")))?;
+-    if ct_len < MIN_CIPHERTEXT_LEN
+-        || u64::try_from(ct_len).is_ok_and(|n| n > max_segment_bytes)
+-        || total > bytes.len()
+-    {
+-        return Err(segment_err(format!(
+-            "{what} ciphertext length is out of bounds"
+-        )));
+-    }
+-    Ok(())
+-}
+diff --git a/crates/grdr-lake/src/segment_crypto.rs b/crates/grdr-lake/src/segment_crypto.rs
+index 13f61dca6ee6d12516aa9f89a21dd0bc6482cfea..3867764d4cff4bc113485e15ea65c0b95614986b 100644
+--- a/crates/grdr-lake/src/segment_crypto.rs
++++ b/crates/grdr-lake/src/segment_crypto.rs
+@@ -1,27 +1,19 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-use std::sync::Arc;
+-
+-use parquet::encryption::decrypt::{
+-    DecryptionPropertiesBuilderWithRetriever, FileDecryptionProperties, KeyRetriever,
+-};
+-use parquet::encryption::encrypt::FileEncryptionProperties;
+-use parquet::errors::{ParquetError, Result as ParquetResult};
+ use zeroize::Zeroizing;
+ 
+-use grdr_crypto::{AeadKey, fill_random, open_token, seal_token};
++use grdr_crypto::{AES_256_KEY_LEN, AeadKey, Aes256GcmKey, fill_random, open_token, seal_token};
+ use grdr_model::CodedError;
+ use grdr_ports::{CODE_LAKE_IO, OrgId};
+ 
+ use crate::crypto::build_aad;
+-use crate::errors::{parquet_err, segment_err};
++use crate::errors::segment_err;
+ 
+-const FILE_KEY_WRAP_DOMAIN: &str = "lake.parquet.file_key.v1";
+-const FILE_KEY_LEN: usize = 32;
++const FILE_KEY_WRAP_DOMAIN: &str = "lake.object.file_key.v1";
+ 
+ /// Where one lake object sits in the key hierarchy: its day key wraps the object's own file key,
+-/// and its identity is bound into every encrypted page as the AAD prefix.
++/// and its identity is bound into every sealed chunk.
+ pub(crate) struct ObjectKeys<'a> {
+     pub(crate) org_id: &'a OrgId,
+     pub(crate) class_label: &'a str,
+@@ -31,11 +23,6 @@ pub(crate) struct ObjectKeys<'a> {
+     pub(crate) day_dek: &'a AeadKey,
+ }
+ 
+-struct DayKeyRetriever {
+-    day_dek: AeadKey,
+-    aad_prefix: Vec<u8>,
+-}
+-
+ impl ObjectKeys<'_> {
+     pub(crate) fn aad_prefix(&self) -> Vec<u8> {
+         build_aad(&[
+@@ -47,12 +34,10 @@ impl ObjectKeys<'_> {
+         ])
+     }
+ 
+-    /// Encryption properties for a new object: a fresh random file key, wrapped under the day key
+-    /// and stored in the footer key metadata, with the AAD prefix kept out of the file.
+-    pub(crate) fn encryption(&self) -> Result<Arc<FileEncryptionProperties>, CodedError> {
+-        let aad_prefix = self.aad_prefix();
+-        let mut file_key = Zeroizing::new([0u8; FILE_KEY_LEN]);
+-        fill_random(file_key.as_mut()).map_err(|e| {
++    /// A fresh random file key and its wrapping under the day key, for the object header.
++    pub(crate) fn new_file_key(&self) -> Result<(Aes256GcmKey, String), CodedError> {
++        let mut bytes = Zeroizing::new([0u8; AES_256_KEY_LEN]);
++        fill_random(bytes.as_mut()).map_err(|e| {
+             CodedError::new(
+                 CODE_LAKE_IO,
+                 format!("Failed generating a lake file key: {e}"),
+@@ -62,36 +47,29 @@ impl ObjectKeys<'_> {
+         let wrapped = seal_token(
+             self.day_dek,
+             FILE_KEY_WRAP_DOMAIN,
+-            &aad_prefix,
+-            file_key.as_slice(),
++            &self.aad_prefix(),
++            bytes.as_slice(),
+         )
+         .map_err(|e| segment_err(format!("file key wrapping failed: {e}")))?;
+-        FileEncryptionProperties::builder(file_key.to_vec())
+-            .with_footer_key_metadata(wrapped.into_bytes())
+-            .with_aad_prefix(aad_prefix)
+-            .with_aad_prefix_storage(false)
+-            .build()
+-            .map_err(parquet_err)
++        Ok((Aes256GcmKey::from_bytes(&bytes), wrapped))
+     }
+ 
+-    pub(crate) fn decryption(&self) -> Result<Arc<FileDecryptionProperties>, CodedError> {
+-        let aad_prefix = self.aad_prefix();
+-        let retriever = DayKeyRetriever {
+-            day_dek: self.day_dek.clone(),
+-            aad_prefix: aad_prefix.clone(),
+-        };
+-        DecryptionPropertiesBuilderWithRetriever::new(Arc::new(retriever))
+-            .with_aad_prefix(aad_prefix)
+-            .build()
+-            .map_err(parquet_err)
+-    }
+-}
+-
+-impl KeyRetriever for DayKeyRetriever {
+-    fn retrieve_key(&self, key_metadata: &[u8]) -> ParquetResult<Vec<u8>> {
+-        let token = std::str::from_utf8(key_metadata)
+-            .map_err(|_| ParquetError::General("lake file key metadata is not text".into()))?;
+-        open_token(&self.day_dek, FILE_KEY_WRAP_DOMAIN, &self.aad_prefix, token)
+-            .map_err(|_| ParquetError::General("lake file key failed authentication".into()))
++    pub(crate) fn unwrap_file_key(&self, wrapped: &[u8]) -> Result<Aes256GcmKey, CodedError> {
++        let token = std::str::from_utf8(wrapped)
++            .map_err(|_| segment_err("lake file key metadata is not text"))?;
++        let bytes = Zeroizing::new(
++            open_token(
++                self.day_dek,
++                FILE_KEY_WRAP_DOMAIN,
++                &self.aad_prefix(),
++                token,
++            )
++            .map_err(|_| segment_err("lake file key failed authentication"))?,
++        );
++        let bytes: &[u8; AES_256_KEY_LEN] = bytes
++            .as_slice()
++            .try_into()
++            .map_err(|_| segment_err("lake file key has the wrong length"))?;
++        Ok(Aes256GcmKey::from_bytes(bytes))
+     }
+ }
+diff --git a/crates/grdr-lake/src/segment_file.rs b/crates/grdr-lake/src/segment_file.rs
+index a1f4bc58c8421fc7acfeebffc8d75fb23fb97867..890b7fd2c46f509d3dfac9611e46a31eeaa086ed 100644
+--- a/crates/grdr-lake/src/segment_file.rs
++++ b/crates/grdr-lake/src/segment_file.rs
+@@ -15,6 +15,7 @@ use crate::errors::{parquet_err, segment_err};
+ use crate::lake_columns::{
+     COL_EPOCH, COL_MONOTONIC_NS, COL_OBSERVED_TIME_MS, COL_RECEIVED_AT_MS, COL_SEQ, LakeColumns,
+ };
++use crate::object_seal::seal_object;
+ use crate::record_batch::records_to_batch;
+ use crate::segment_bounds::SegmentBounds;
+ use crate::segment_crypto::ObjectKeys;
+@@ -34,7 +35,7 @@ const DELTA_COLUMNS: &[&str] = &[
+     COL_RECEIVED_AT_MS,
+ ];
+ const FOOTER_TRAILER_BYTES: usize = 8;
+-const PARE_MAGIC: &[u8; 4] = b"PARE";
++const PAR1_MAGIC: &[u8; 4] = b"PAR1";
+ 
+ pub(crate) struct EncodedSegment {
+     pub(crate) bytes: Vec<u8>,
+@@ -42,7 +43,7 @@ pub(crate) struct EncodedSegment {
+     pub(crate) filters: Vec<ColumnFilter>,
+ }
+ 
+-/// Writes `records` as one encrypted Parquet file with a single row group.
++/// Writes `records` as one Parquet file with a single row group, sealed in AES-256-GCM chunks.
+ pub(crate) fn encode_segment(
+     keys: &ObjectKeys<'_>,
+     bounds: &SegmentBounds,
+@@ -51,11 +52,11 @@ pub(crate) fn encode_segment(
+     let columns = LakeColumns::get()?;
+     let batch = records_to_batch(columns, records)?;
+     let props = writer_properties(keys, bounds)?;
+-    let mut bytes = Vec::new();
+-    write_batches(&mut bytes, columns.schema(), props, &batch)?;
+-    let footer_len = footer_length(&bytes)?;
++    let mut plain = Vec::new();
++    write_batches(&mut plain, columns.schema(), props, &batch)?;
++    let footer_len = footer_length(&plain)?;
+     Ok(EncodedSegment {
+-        bytes,
++        bytes: seal_object(keys, &plain, bounds.seal_chunk_bytes())?,
+         footer_len,
+         filters: build_filters(columns, bounds, records)?,
+     })
+@@ -88,7 +89,6 @@ fn writer_properties(
+     ];
+     Ok(base_properties(bounds)?
+         .set_key_value_metadata(Some(metadata))
+-        .with_file_encryption_properties(keys.encryption()?)
+         .build())
+ }
+ 
+@@ -126,7 +126,7 @@ fn key_value(key: &str, value: &str) -> KeyValue {
+     KeyValue::new(key.to_string(), value.to_string())
+ }
+ 
+-/// Length of the footer block (crypto metadata and encrypted footer), read from the file trailer.
++/// Length of the Parquet footer, read from the trailer of the plain file.
+ pub(crate) fn footer_length(bytes: &[u8]) -> Result<u64, CodedError> {
+     let trailer = bytes
+         .len()
+@@ -134,8 +134,8 @@ pub(crate) fn footer_length(bytes: &[u8]) -> Result<u64, CodedError> {
+         .and_then(|start| bytes.get(start..))
+         .ok_or_else(|| segment_err("file is shorter than the Parquet trailer"))?;
+     let (len, magic) = trailer.split_at(4);
+-    if magic != PARE_MAGIC {
+-        return Err(segment_err("file trailer magic is not PARE"));
++    if magic != PAR1_MAGIC {
++        return Err(segment_err("file trailer magic is not PAR1"));
+     }
+     let len: [u8; 4] = len
+         .try_into()
+diff --git a/crates/grdr-lake/src/segment_hostile_tests.rs b/crates/grdr-lake/src/segment_hostile_tests.rs
+index da81782c0bc25b523b4cac7458250fd9fc578622..8b657a4057973a4ff902fa913d582cd926f81604 100644
+--- a/crates/grdr-lake/src/segment_hostile_tests.rs
++++ b/crates/grdr-lake/src/segment_hostile_tests.rs
+@@ -23,6 +23,7 @@ struct Fixture {
+     dek: AeadKey,
+     records: Vec<LakeRecord>,
+     bytes: Vec<u8>,
++    footer_len: u64,
+ }
+ 
+ fn record(seq: u64) -> LakeRecord {
+@@ -55,15 +56,14 @@ fn fixture() -> Fixture {
+     let (key_id, dek) = derive_segment_dek(&AeadKey::generate().unwrap(), &org, "activity", DAY);
+     let records: Vec<LakeRecord> = (0..50).map(record).collect();
+     let keys = keys(&org, &key_id, &dek, REL_KEY);
+-    let bytes = encode_segment(&keys, &SegmentBounds::new(1_000, u64::MAX), &records)
+-        .unwrap()
+-        .bytes;
++    let encoded = encode_segment(&keys, &SegmentBounds::new(1_000, u64::MAX), &records).unwrap();
+     Fixture {
+         org,
+         key_id,
+         dek,
+         records,
+-        bytes,
++        bytes: encoded.bytes,
++        footer_len: encoded.footer_len,
+     }
+ }
+ 
+@@ -128,8 +128,8 @@ fn every_truncation_of_a_segment_is_an_error() {
+     }
+ }
+ 
+-/// A flipped byte either fails authentication or lands in framing the reader does not use (the
+-/// opening magic, the length prefix of an encrypted page), so it never changes what is returned.
++/// A flipped byte either fails authentication or lands in a base64 padding bit of the wrapped
++/// file key, so it never changes what is returned.
+ #[test]
+ fn a_flipped_byte_never_changes_the_records_that_come_back() {
+     let f = fixture();
+@@ -153,105 +153,6 @@ fn a_flipped_byte_never_changes_the_records_that_come_back() {
+     );
+ }
+ 
+-#[test]
+-fn the_object_is_encrypted_footer_parquet_without_readable_values() {
+-    let f = fixture();
+-    assert_eq!(f.bytes.get(..4), Some(&b"PARE"[..]));
+-    assert_eq!(
+-        f.bytes.get(f.bytes.len().saturating_sub(4)..),
+-        Some(&b"PARE"[..])
+-    );
+-    let text = String::from_utf8_lossy(&f.bytes);
+-    for leaked in ["evt-7", "sess-1", "a.example.test", "sealed-token", "allow"] {
+-        assert!(
+-            !text.contains(leaked),
+-            "`{leaked}` is readable in the object"
+-        );
+-    }
+-}
+-
+-#[test]
+-fn hostile_page_ciphertext_lengths_are_rejected_without_oom_or_panic() {
+-    let f = fixture();
+-    let own = keys(&f.org, &f.key_id, &f.dek, REL_KEY);
+-    let footer_len = crate::segment_file::footer_length(&f.bytes).unwrap();
+-    let options = parquet::arrow::arrow_reader::ArrowReaderOptions::new()
+-        .with_file_decryption_properties(own.decryption().unwrap());
+-    let reader = bytes::Bytes::from(f.bytes.clone());
+-    let meta = parquet::arrow::arrow_reader::ArrowReaderMetadata::load(&reader, options).unwrap();
+-    let col = meta
+-        .metadata()
+-        .row_group(0)
+-        .columns()
+-        .iter()
+-        .find(|c| c.column_path().string() == "event_id")
+-        .unwrap();
+-    let page_off = usize::try_from(
+-        col.dictionary_page_offset()
+-            .unwrap_or_else(|| col.data_page_offset()),
+-    )
+-    .unwrap();
+-    let path =
+-        grdr_ports::TenantPath::parse(&grdr_ports::SingleCtx::new(f.org.clone()), REL_KEY).unwrap();
+-    let read_ctx = grdr_ports::TenantCtx::Single(grdr_ports::SingleCtx::new(f.org.clone()));
+-    let tuning = SegmentBounds::new(1_000, u64::MAX).read_tuning();
+-
+-    for bad_len in [0u32, 27u32, u32::MAX] {
+-        let mut damaged = f.bytes.clone();
+-        damaged[page_off..page_off + 4].copy_from_slice(&bad_len.to_le_bytes());
+-        let blobs = grdr_ports_testkit::MemoryBlobStore::default();
+-        grdr_ports::BlobPort::put(
+-            &blobs,
+-            &grdr_ports::SingleCtx::new(f.org.clone()),
+-            &path,
+-            &damaged,
+-        )
+-        .unwrap();
+-        let source = crate::segment_read::SegmentSource {
+-            blobs: &blobs,
+-            ctx: &read_ctx,
+-            path: &path,
+-            size: u64::try_from(damaged.len()).unwrap(),
+-        };
+-        let opened =
+-            crate::segment_read::OpenedSegment::open(&source, &own, footer_len, 50, u64::MAX)
+-                .unwrap();
+-        let err = opened
+-            .read_row_group(&source, 0, &["event_id"], tuning, u64::MAX)
+-            .err()
+-            .unwrap();
+-        assert_eq!(err.code, CODE_LAKE_IO, "bad_len={bad_len}");
+-    }
+-}
+-
+-#[test]
+-fn non_pare_trailer_magic_is_rejected() {
+-    let f = fixture();
+-    let mut bad = f.bytes.clone();
+-    let last = bad.len() - 1;
+-    bad[last] ^= 0x01;
+-    assert_eq!(
+-        crate::segment_file::footer_length(&bad).unwrap_err().code,
+-        CODE_LAKE_IO
+-    );
+-    let own = keys(&f.org, &f.key_id, &f.dek, REL_KEY);
+-    let ctx = grdr_ports::SingleCtx::new(f.org.clone());
+-    let path = grdr_ports::TenantPath::parse(&ctx, REL_KEY).unwrap();
+-    let blobs = grdr_ports_testkit::MemoryBlobStore::default();
+-    grdr_ports::BlobPort::put(&blobs, &ctx, &path, &bad).unwrap();
+-    let source = crate::segment_read::SegmentSource {
+-        blobs: &blobs,
+-        ctx: &grdr_ports::TenantCtx::Single(ctx),
+-        path: &path,
+-        size: u64::try_from(bad.len()).unwrap(),
+-    };
+-    let footer_len = crate::segment_file::footer_length(&f.bytes).unwrap();
+-    let err = crate::segment_read::OpenedSegment::open(&source, &own, footer_len, 50, u64::MAX)
+-        .err()
+-        .unwrap();
+-    assert_eq!(err.code, CODE_LAKE_IO);
+-}
+-
+ #[test]
+ fn residual_fields_cannot_overwrite_envelope_columns() {
+     let mut rec = record(1);
+@@ -466,105 +367,118 @@ fn mixed_memtable_erasure_flushes_reduced_archive_without_erased_session() {
+     assert!(records_text.contains("evt-2"));
+ }
+ 
+-#[test]
+-fn multi_page_column_rejects_hostile_page_one_and_offset_index_lengths() {
+-    use parquet::arrow::ArrowWriter;
+-    use parquet::file::metadata::{PageIndexPolicy, ParquetMetaDataReader};
+-    use parquet::file::properties::{EnabledStatistics, WriterProperties};
+-    use std::sync::Arc;
++const SMALL_CHUNK: usize = 1_024;
+ 
+-    let org = OrgId::new("org-multipage").unwrap();
+-    let (key_id, dek) = derive_segment_dek(&AeadKey::generate().unwrap(), &org, "activity", DAY);
+-    let own = keys(&org, &key_id, &dek, REL_KEY);
+-    let columns = crate::lake_columns::LakeColumns::get().unwrap();
+-    let records: Vec<LakeRecord> = (0..400)
++fn many_records(count: u64) -> Vec<LakeRecord> {
++    (0..count)
+         .map(|seq| {
+             let mut rec = record(seq);
+             rec.event_id = format!("evt-{seq:04}-{}", "x".repeat(48));
+             rec
+         })
+-        .collect();
+-    let batch = crate::record_batch::records_to_batch(columns, &records).unwrap();
+-    let props = WriterProperties::builder()
+-        .set_data_page_size_limit(64)
+-        .set_column_dictionary_enabled(parquet::schema::types::ColumnPath::from("event_id"), false)
+-        .set_statistics_enabled(EnabledStatistics::Page)
+-        .with_file_encryption_properties(own.encryption().unwrap())
+-        .build();
+-    let mut seg_bytes = Vec::new();
+-    let mut writer = ArrowWriter::try_new(&mut seg_bytes, columns.schema(), Some(props)).unwrap();
+-    writer.write(&batch).unwrap();
+-    writer.close().unwrap();
+-
+-    let footer_len = crate::segment_file::footer_length(&seg_bytes).unwrap();
+-    let decryption = own.decryption().unwrap();
+-    let meta = ParquetMetaDataReader::new()
+-        .with_decryption_properties(Some(Arc::clone(&decryption)))
+-        .with_column_index_policy(PageIndexPolicy::Skip)
+-        .with_offset_index_policy(PageIndexPolicy::Required)
+-        .parse_and_finish(&bytes::Bytes::from(seg_bytes.clone()))
+-        .unwrap();
+-    let (leaf, col) = meta
+-        .row_group(0)
+-        .columns()
+-        .iter()
+-        .enumerate()
+-        .find(|(_, c)| c.column_path().string() == "event_id")
+-        .unwrap();
+-    let page_index = meta.page_index_for_row_group(0);
+-    let page_locations = page_index.offset_index(leaf).unwrap().page_locations();
+-    assert!(
+-        page_locations.len() >= 2,
+-        "expected >= 2 data pages, got {}",
+-        page_locations.len()
+-    );
+-    let page1_off = usize::try_from(page_locations[1].offset).unwrap();
+-    let idx_off = usize::try_from(col.offset_index_offset().unwrap()).unwrap();
++        .collect()
++}
+ 
+-    let ctx = grdr_ports::SingleCtx::new(org.clone());
+-    let read_ctx = grdr_ports::TenantCtx::Single(ctx.clone());
++/// Opens `bytes` as a stored segment and reads every row of its `event_id` column by range reads.
++fn read_event_ids(
++    f: &Fixture,
++    bytes: &[u8],
++    footer_len: u64,
++    rows: u64,
++) -> Result<usize, grdr_model::CodedError> {
++    let own = keys(&f.org, &f.key_id, &f.dek, REL_KEY);
++    let ctx = grdr_ports::SingleCtx::new(f.org.clone());
+     let path = grdr_ports::TenantPath::parse(&ctx, REL_KEY).unwrap();
+-    let tuning = SegmentBounds::new(1_000, u64::MAX).read_tuning();
+-
+-    // Clean multi-page read succeeds through the offset-index pre-validator.
+-    let good_blobs = grdr_ports_testkit::MemoryBlobStore::default();
+-    grdr_ports::BlobPort::put(&good_blobs, &ctx, &path, &seg_bytes).unwrap();
+-    let good_source = crate::segment_read::SegmentSource {
+-        blobs: &good_blobs,
++    let blobs = grdr_ports_testkit::MemoryBlobStore::default();
++    grdr_ports::BlobPort::put(&blobs, &ctx, &path, bytes).unwrap();
++    let read_ctx = grdr_ports::TenantCtx::Single(ctx);
++    let source = crate::segment_read::SegmentSource {
++        blobs: &blobs,
+         ctx: &read_ctx,
+         path: &path,
+-        size: u64::try_from(seg_bytes.len()).unwrap(),
++        size: u64::try_from(bytes.len()).unwrap(),
+     };
+-    let good_opened =
+-        crate::segment_read::OpenedSegment::open(&good_source, &own, footer_len, 400, u64::MAX)
+-            .unwrap();
+-    let good_rows: usize = good_opened
+-        .read_row_group(&good_source, 0, &["event_id"], tuning, u64::MAX)
+-        .unwrap()
+-        .map(|b| b.unwrap().num_rows())
+-        .sum();
+-    assert_eq!(good_rows, 400);
++    let opened =
++        crate::segment_read::OpenedSegment::open(&source, &own, footer_len, rows, u64::MAX)?;
++    let tuning = SegmentBounds::new(1_000, u64::MAX).read_tuning();
++    let mut read = 0usize;
++    for batch in opened.read_row_group(&source, 0, &["event_id"], tuning, u64::MAX)? {
++        read += batch.unwrap().num_rows();
++    }
++    Ok(read)
++}
+ 
+-    for (label, off) in [("page1", page1_off), ("offset_index", idx_off)] {
+-        for bad_len in [0u32, 27u32, u32::MAX] {
+-            let mut damaged = seg_bytes.clone();
+-            damaged[off..off + 4].copy_from_slice(&bad_len.to_le_bytes());
+-            let blobs = grdr_ports_testkit::MemoryBlobStore::default();
+-            grdr_ports::BlobPort::put(&blobs, &ctx, &path, &damaged).unwrap();
+-            let source = crate::segment_read::SegmentSource {
+-                blobs: &blobs,
+-                ctx: &read_ctx,
+-                path: &path,
+-                size: u64::try_from(damaged.len()).unwrap(),
+-            };
+-            let opened =
+-                crate::segment_read::OpenedSegment::open(&source, &own, footer_len, 400, u64::MAX)
+-                    .unwrap();
+-            let err = opened
+-                .read_row_group(&source, 0, &["event_id"], tuning, u64::MAX)
+-                .err()
+-                .unwrap();
+-            assert_eq!(err.code, CODE_LAKE_IO, "{label} bad_len={bad_len}");
+-        }
++#[test]
++fn a_segment_of_many_chunks_reads_back_through_range_reads() {
++    let f = fixture();
++    let records = many_records(400);
++    let own = keys(&f.org, &f.key_id, &f.dek, REL_KEY);
++    let bounds = SegmentBounds::new(1_000, u64::MAX).with_seal_chunk_bytes(SMALL_CHUNK);
++    let encoded = encode_segment(&own, &bounds, &records).unwrap();
++    assert!(
++        encoded.bytes.len() > 4 * SMALL_CHUNK,
++        "the segment spans many chunks"
++    );
++    assert_eq!(
++        read_event_ids(&f, &encoded.bytes, encoded.footer_len, 400).unwrap(),
++        400
++    );
++    assert_eq!(decode_segment(&own, encoded.bytes, 400).unwrap(), records);
++}
++
++#[test]
++fn a_damaged_chunk_fails_the_range_read_that_touches_it() {
++    let f = fixture();
++    let own = keys(&f.org, &f.key_id, &f.dek, REL_KEY);
++    let bounds = SegmentBounds::new(1_000, u64::MAX).with_seal_chunk_bytes(SMALL_CHUNK);
++    let encoded = encode_segment(&own, &bounds, &many_records(400)).unwrap();
++    let chunk_len = SMALL_CHUNK + grdr_crypto::AES_256_GCM_OVERHEAD;
++    let header_len = 15 + usize::from(u16::from_le_bytes([encoded.bytes[13], encoded.bytes[14]]));
++    let plain = crate::object_seal::open_object(&own, &encoded.bytes).unwrap();
++    let meta = parquet::arrow::arrow_reader::ArrowReaderMetadata::load(
++        &bytes::Bytes::from(plain),
++        parquet::arrow::arrow_reader::ArrowReaderOptions::new(),
++    )
++    .unwrap();
++    let column = meta
++        .metadata()
++        .row_group(0)
++        .columns()
++        .iter()
++        .find(|c| c.column_path().string() == "event_id")
++        .unwrap();
++    let column_at = usize::try_from(
++        column
++            .dictionary_page_offset()
++            .unwrap_or_else(|| column.data_page_offset()),
++    )
++    .unwrap();
++    let column_chunk_at = header_len + column_at / SMALL_CHUNK * chunk_len + chunk_len / 2;
++    let last_chunk_at = encoded.bytes.len() - 1;
++    for (label, position) in [
++        ("event_id column chunk", column_chunk_at),
++        ("footer chunk", last_chunk_at),
++    ] {
++        let mut damaged = encoded.bytes.clone();
++        damaged[position] ^= 0x01;
++        let err = read_event_ids(&f, &damaged, encoded.footer_len, 400).unwrap_err();
++        assert_eq!(err.code, CODE_LAKE_IO, "{label}");
++    }
++}
++
++#[test]
++fn a_footer_length_that_does_not_fit_the_segment_is_rejected() {
++    let f = fixture();
++    for footer_len in [u64::MAX - 8, u64::MAX, 1_000_000_000] {
++        let err = read_event_ids(&f, &f.bytes, footer_len, 50).unwrap_err();
++        assert_eq!(err.code, CODE_LAKE_IO, "footer_len={footer_len}");
+     }
++    let mut not_parquet = vec![0u8; 64];
++    not_parquet[..8].copy_from_slice(b"notparq1");
++    assert_eq!(
++        crate::segment_file::footer_length(&not_parquet)
++            .unwrap_err()
++            .code,
++        CODE_LAKE_IO
++    );
+ }
+diff --git a/crates/grdr-lake/src/segment_read.rs b/crates/grdr-lake/src/segment_read.rs
+index 59af6fd4ab23725e9ca2b580632c223fdb43f547..646c71b58f420e37c391ac1752748dcfec455718 100644
+--- a/crates/grdr-lake/src/segment_read.rs
++++ b/crates/grdr-lake/src/segment_read.rs
+@@ -2,7 +2,6 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+ use std::io::Cursor;
+-use std::sync::Arc;
+ 
+ use bytes::Bytes;
+ use parquet::arrow::ProjectionMask;
+@@ -10,7 +9,6 @@ use parquet::arrow::arrow_reader::{
+     ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader,
+     ParquetRecordBatchReaderBuilder,
+ };
+-use parquet::encryption::decrypt::FileDecryptionProperties;
+ use parquet::errors::{ParquetError, Result as ParquetResult};
+ use parquet::file::metadata::RowGroupMetaData;
+ use parquet::file::reader::{ChunkReader, Length};
+@@ -21,13 +19,13 @@ use grdr_ports::{BlobPort, ByteRange, CODE_LAKE_IO, LakeRecord, TenantCtx, Tenan
+ 
+ use crate::errors::{parquet_err, segment_err};
+ use crate::lake_columns::{COL_OBSERVED_TIME_MS, LakeColumns};
++use crate::object_seal::{HEADER_READ_BYTES, SealedObject, open_object};
+ use crate::record_batch::batch_to_records;
+ use crate::segment_bounds::ReadTuning;
+-use crate::segment_check::validate_page_ciphertext_headers;
+ use crate::segment_crypto::ObjectKeys;
+ 
+ const FOOTER_TRAILER_BYTES: u64 = 8;
+-const PARE_MAGIC: &[u8; 4] = b"PARE";
++const PAR1_MAGIC: &[u8; 4] = b"PAR1";
+ 
+ /// One stored segment: where its bytes are and how large they are.
+ pub(crate) struct SegmentSource<'a, B: BlobPort + Sync> {
+@@ -54,15 +52,22 @@ pub(crate) enum RowGroupCondition {
+     },
+ }
+ 
+-/// A segment whose encrypted footer has been read and authenticated.
++/// A segment whose sealed header and footer have been read and authenticated.
+ pub(crate) struct OpenedSegment {
+     metadata: ArrowReaderMetadata,
+-    decryption: Arc<FileDecryptionProperties>,
++    object: SealedObject,
+ }
+ 
+-/// Footer reads: serves the cached footer block and falls back to range reads.
+-struct FooterReader<'a, B: BlobPort + Sync> {
++/// A sealed segment seen as the plain Parquet file inside it: offsets and lengths are plain
++/// ones, and each fetch reads and opens only the sealed chunks it covers.
++struct PlainView<'a, B: BlobPort + Sync> {
+     source: &'a SegmentSource<'a, B>,
++    object: &'a SealedObject,
++}
++
++/// Footer reads: serves the cached footer block of the plain file.
++struct FooterReader {
++    file_len: u64,
+     footer_start: u64,
+     footer: Bytes,
+ }
+@@ -104,9 +109,25 @@ impl<B: BlobPort + Sync> SegmentSource<'_, B> {
+     }
+ }
+ 
++impl<B: BlobPort + Sync> PlainView<'_, B> {
++    fn len(&self) -> u64 {
++        self.object.plain_len()
++    }
++
++    fn fetch(&self, start: u64, length: u64) -> Result<Vec<u8>, CodedError> {
++        let span = self.object.span(start, length)?;
++        if span.sealed_len() == 0 {
++            return Ok(Vec::new());
++        }
++        let sealed = self.source.fetch(span.sealed_start(), span.sealed_len())?;
++        self.object.open_span(&span, &sealed)
++    }
++}
++
+ impl OpenedSegment {
+-    /// Reads and authenticates the footer. `footer_len` comes from the catalogue, so the footer is
+-    /// one range read; `expected_rows` is the row count the catalogue recorded for the segment.
++    /// Reads and authenticates the header and the footer. `footer_len` comes from the catalogue, so
++    /// the footer is one range read; `expected_rows` is the row count the catalogue recorded for
++    /// the segment.
+     pub(crate) fn open<B: BlobPort + Sync>(
+         source: &SegmentSource<'_, B>,
+         keys: &ObjectKeys<'_>,
+@@ -117,28 +138,31 @@ impl OpenedSegment {
+         if source.size > max_segment_bytes {
+             return Err(segment_err("segment size exceeds the configured bound"));
+         }
++        let head_len = source.size.min(HEADER_READ_BYTES);
++        let head = source.fetch(0, head_len)?;
++        let object = SealedObject::open_header(keys, &head, source.size, max_segment_bytes)?;
++        let view = PlainView {
++            source,
++            object: &object,
++        };
++        let file_len = view.len();
+         let block_len = footer_len
+             .checked_add(FOOTER_TRAILER_BYTES)
+-            .filter(|len| *len <= source.size)
++            .filter(|len| *len <= file_len)
+             .ok_or_else(|| segment_err("footer length exceeds the segment size"))?;
+-        let footer_start = source.size.saturating_sub(block_len);
+-        let footer = Bytes::from(source.fetch(footer_start, block_len)?);
+-        if !footer.ends_with(PARE_MAGIC) {
+-            return Err(segment_err("segment trailer magic is not PARE"));
++        let footer_start = file_len.saturating_sub(block_len);
++        let footer = Bytes::from(view.fetch(footer_start, block_len)?);
++        if !footer.ends_with(PAR1_MAGIC) {
++            return Err(segment_err("segment trailer magic is not PAR1"));
+         }
+         let reader = FooterReader {
+-            source,
++            file_len,
+             footer_start,
+             footer,
+         };
+-        let decryption = keys.decryption()?;
+-        let options =
+-            ArrowReaderOptions::new().with_file_decryption_properties(Arc::clone(&decryption));
+-        let metadata = ArrowReaderMetadata::load(&reader, options).map_err(parquet_err)?;
+-        let opened = Self {
+-            metadata,
+-            decryption,
+-        };
++        let metadata =
++            ArrowReaderMetadata::load(&reader, ArrowReaderOptions::new()).map_err(parquet_err)?;
++        let opened = Self { metadata, object };
+         if opened.rows() != expected_rows {
+             return Err(segment_err("row count differs from its catalogue row"));
+         }
+@@ -194,22 +218,17 @@ impl OpenedSegment {
+         let leaves: Vec<usize> = (0..schema.num_columns())
+             .filter(|leaf| roots.contains(&schema.get_column_root_idx(*leaf)))
+             .collect();
+-        let fetched = FetchedRanges::fetch(
++        let view = PlainView {
+             source,
++            object: &self.object,
++        };
++        let fetched = FetchedRanges::fetch(
++            &view,
+             group,
+             &leaves,
+             tuning.merge_gap_bytes,
+             max_segment_bytes,
+         )?;
+-        validate_page_ciphertext_headers(
+-            source,
+-            &fetched,
+-            metadata,
+-            &self.decryption,
+-            index,
+-            &leaves,
+-            max_segment_bytes,
+-        )?;
+         ParquetRecordBatchReaderBuilder::new_with_metadata(fetched, self.metadata.clone())
+             .with_row_groups(vec![index])
+             .with_projection(ProjectionMask::roots(schema, roots))
+@@ -221,7 +240,7 @@ impl OpenedSegment {
+ 
+ impl FetchedRanges {
+     fn fetch<B: BlobPort + Sync>(
+-        source: &SegmentSource<'_, B>,
++        view: &PlainView<'_, B>,
+         group: &RowGroupMetaData,
+         leaves: &[usize],
+         merge_gap_bytes: u64,
+@@ -240,9 +259,7 @@ impl FetchedRanges {
+             let length = u64::try_from(column.compressed_size())
+                 .map_err(|_| segment_err("negative column size"))?;
+             if length > max_segment_bytes
+-                || start
+-                    .checked_add(length)
+-                    .is_none_or(|end| end > source.size)
++                || start.checked_add(length).is_none_or(|end| end > view.len())
+             {
+                 return Err(segment_err("column range exceeds segment bounds"));
+             }
+@@ -267,10 +284,10 @@ impl FetchedRanges {
+         }
+         let mut parts = Vec::with_capacity(merged.len());
+         for (start, length) in merged {
+-            parts.push((start, Bytes::from(source.fetch(start, length)?)));
++            parts.push((start, Bytes::from(view.fetch(start, length)?)));
+         }
+         Ok(Self {
+-            file_len: source.size,
++            file_len: view.len(),
+             parts,
+         })
+     }
+@@ -302,17 +319,17 @@ impl FetchedRanges {
+     }
+ }
+ 
+-impl<B: BlobPort + Sync> Length for FooterReader<'_, B> {
++impl Length for FooterReader {
+     fn len(&self) -> u64 {
+-        self.source.size
++        self.file_len
+     }
+ }
+ 
+-impl<B: BlobPort + Sync> ChunkReader for FooterReader<'_, B> {
++impl ChunkReader for FooterReader {
+     type T = Cursor<Bytes>;
+ 
+     fn get_read(&self, start: u64) -> ParquetResult<Self::T> {
+-        let length = self.source.size.saturating_sub(start);
++        let length = self.file_len.saturating_sub(start);
+         let bytes = self.get_bytes(start, usize::try_from(length).unwrap_or(usize::MAX))?;
+         Ok(Cursor::new(bytes))
+     }
+@@ -322,7 +339,7 @@ impl<B: BlobPort + Sync> ChunkReader for FooterReader<'_, B> {
+         let end = start
+             .checked_add(wanted)
+             .ok_or_else(|| ParquetError::General("footer range overflow".into()))?;
+-        if start >= self.footer_start && end <= self.source.size {
++        if start >= self.footer_start && end <= self.file_len {
+             let offset = usize::try_from(start.saturating_sub(self.footer_start))
+                 .map_err(|_| ParquetError::General("footer offset overflow".into()))?;
+             let slice_end = offset
+@@ -416,10 +433,9 @@ pub(crate) fn decode_projected_segment(
+     columns: Option<&[&str]>,
+ ) -> Result<Vec<LakeRecord>, CodedError> {
+     let lake_columns = LakeColumns::get()?;
+-    let options = ArrowReaderOptions::new().with_file_decryption_properties(keys.decryption()?);
++    let plain = open_object(keys, &bytes)?;
+     let builder =
+-        ParquetRecordBatchReaderBuilder::try_new_with_options(Bytes::from(bytes), options)
+-            .map_err(parquet_err)?;
++        ParquetRecordBatchReaderBuilder::try_new(Bytes::from(plain)).map_err(parquet_err)?;
+     let rows = u64::try_from(builder.metadata().file_metadata().num_rows()).unwrap_or(0);
+     if rows != expected_rows {
+         return Err(segment_err("row count differs from its catalogue row"));
+diff --git a/crates/grdr-lake/tests/lake_archive_rebuild_tests.rs b/crates/grdr-lake/tests/lake_archive_rebuild_tests.rs
+index 93cdc98785a172c587cb6a039c3e49e2b175f459..3788b5aa38c64c904541fa7b737c0793cfa04b49 100644
+--- a/crates/grdr-lake/tests/lake_archive_rebuild_tests.rs
++++ b/crates/grdr-lake/tests/lake_archive_rebuild_tests.rs
+@@ -173,7 +173,7 @@ impl Fixture {
+             .unwrap()
+             .unwrap()
+             .bytes;
+-        // Flip inside the encrypted footer tag so both whole-blob digest and range-read footer auth fail.
++        // Flip inside the tag of the last sealed chunk, which holds the footer, so both the whole-blob digest and the range-read footer authentication fail.
+         let pos = bytes.len() - 16;
+         bytes[pos] ^= 0x01;
+         self.lake.blobs().put(&self.ctx, &path, &bytes).unwrap();
+diff --git a/crates/grdr-lake/tests/lake_parquet_tests.rs b/crates/grdr-lake/tests/lake_parquet_tests.rs
+index 41fe2e7f7bc20bc5c75f546ff2927bb3c82101f6..742a972755d83cbc8969732e0fe608f7f5f6eb24 100644
+--- a/crates/grdr-lake/tests/lake_parquet_tests.rs
++++ b/crates/grdr-lake/tests/lake_parquet_tests.rs
+@@ -139,7 +139,7 @@ fn make_record(
+ }
+ 
+ #[test]
+-fn lake_parquet_modular_encryption_per_session_erasure_and_cross_org_isolation() {
++fn lake_sealed_parquet_per_session_erasure_and_cross_org_isolation() {
+     let kek = AeadKey::generate().unwrap();
+     let signer = SigningKeypair::generate().unwrap();
+     let lake = LakeStore::open_in_memory(MemoryBlobStore::default(), kek.clone())
+@@ -191,14 +191,14 @@ fn lake_parquet_modular_encryption_per_session_erasure_and_cross_org_isolation()
+     assert!(seg_key.ends_with(".parquet"));
+     assert_eq!(lake.verify_manifest_chain(&read_a).unwrap(), 1);
+ 
+-    // Raw blob is PARE modular encrypted, revealing zero prompt plaintext.
++    // Raw blob is a sealed AES-256-GCM object, revealing zero prompt plaintext.
+     let raw_obj = lake
+         .blobs()
+         .get(&read_a, &TenantPath::parse(&ctx_a, &seg_key).unwrap())
+         .unwrap()
+         .unwrap();
+-    assert_eq!(&raw_obj.bytes[..4], b"PARE");
+-    assert_eq!(&raw_obj.bytes[raw_obj.bytes.len() - 4..], b"PARE");
++    assert_eq!(&raw_obj.bytes[..8], b"GRDRSEAL");
++    assert_ne!(&raw_obj.bytes[raw_obj.bytes.len() - 4..], b"PAR1");
+     assert!(!String::from_utf8_lossy(&raw_obj.bytes).contains("secret-stays-intact"));
+     assert!(!String::from_utf8_lossy(&raw_obj.bytes).contains("secret-to-shred"));
+ 
+@@ -213,7 +213,7 @@ fn lake_parquet_modular_encryption_per_session_erasure_and_cross_org_isolation()
+             .is_err()
+     );
+ 
+-    // Cross-org copied object fails AEAD footer/column AAD under org_b's key/AAD context.
++    // Cross-org copied object fails AEAD chunk AAD under org_b's key/AAD context.
+     let _ = kek;
+     let r_b_dummy = make_record("evt-b-dummy", 1, "sess-b", "p-b", None, now_ms);
+     lake.append(
+diff --git a/crates/grdr-schema/src/limits_sections_server.rs b/crates/grdr-schema/src/limits_sections_server.rs
+index 263ad630c27707cc39e48464cd02295c497f0f73..df0507d89a5bcd1799afa8c2bfee31efe57499f1 100644
+--- a/crates/grdr-schema/src/limits_sections_server.rs
++++ b/crates/grdr-schema/src/limits_sections_server.rs
+@@ -48,6 +48,7 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
+             "segment_max_bytes",
+             "segment_max_rows",
+             "zstd_level",
++            "seal_chunk_bytes",
+             "bloom_filter_fpp",
+             "bloom_filter_min_rows",
+             "query_memory_bytes",
+diff --git a/crates/grdr-schema/src/limits_server.rs b/crates/grdr-schema/src/limits_server.rs
+index 97fbbcaa4b33c52a0d7aaa960b9c23f48fe22170..8e9bec88892dfa7a8863a1911dd2248f3837a249 100644
+--- a/crates/grdr-schema/src/limits_server.rs
++++ b/crates/grdr-schema/src/limits_server.rs
+@@ -64,6 +64,7 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
+             segment_max_bytes: req_u64(sections, l, "segment_max_bytes")?,
+             segment_max_rows: req_u32(sections, l, "segment_max_rows")?,
+             zstd_level: req_u32(sections, l, "zstd_level")?,
++            seal_chunk_bytes: req_u32(sections, l, "seal_chunk_bytes")?,
+             bloom_filter_fpp: req_f64(sections, l, "bloom_filter_fpp")?,
+             bloom_filter_min_rows: req_u32(sections, l, "bloom_filter_min_rows")?,
+             query_memory_bytes: req_u64(sections, l, "query_memory_bytes")?,
+diff --git a/crates/grdr-schema/src/limits_types.rs b/crates/grdr-schema/src/limits_types.rs
+index 782d3acee587ea33fc7e67063af5b0e15f015e02..fbc6b8fe963404f11a8dec08b8fa9f1c643a08d6 100644
+--- a/crates/grdr-schema/src/limits_types.rs
++++ b/crates/grdr-schema/src/limits_types.rs
+@@ -487,6 +487,7 @@ pub struct ServerLakeLimits {
+     pub segment_max_bytes: u64,
+     pub segment_max_rows: u32,
+     pub zstd_level: u32,
++    pub seal_chunk_bytes: u32,
+     pub bloom_filter_fpp: f64,
+     pub bloom_filter_min_rows: u32,
+     pub query_memory_bytes: u64,
+diff --git a/crates/grdr-schema/src/limits_validate.rs b/crates/grdr-schema/src/limits_validate.rs
+index be84df69797d0d656a5867c6abd8a07111c8a022..130655c7e1a7a0318037724c341e153240b72d8d 100644
+--- a/crates/grdr-schema/src/limits_validate.rs
++++ b/crates/grdr-schema/src/limits_validate.rs
+@@ -191,6 +191,10 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
+             u64::from(s.lake.segment_max_rows),
+         ),
+         ("server.lake.zstd_level", u64::from(s.lake.zstd_level)),
++        (
++            "server.lake.seal_chunk_bytes",
++            u64::from(s.lake.seal_chunk_bytes),
++        ),
+         (
+             "server.lake.bloom_filter_min_rows",
+             u64::from(s.lake.bloom_filter_min_rows),
+@@ -268,6 +272,17 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
+         1,
+         22,
+     )?;
++    ensure_range(
++        "server.lake.seal_chunk_bytes",
++        u64::from(s.lake.seal_chunk_bytes),
++        4_096,
++        16_777_216,
++    )?;
++    ensure_le(
++        "server.lake.seal_chunk_bytes",
++        u64::from(s.lake.seal_chunk_bytes),
++        s.lake.segment_max_bytes,
++    )?;
+     for (k, v, min, max) in [
+         (
+             "server.preflight.backup_max_age_hours",
+diff --git a/docs/design/03-system-architecture-and-modularity.md b/docs/design/03-system-architecture-and-modularity.md
+index 2179aff5d2a0889ca8aa08e1d2654be548e26e17..c2e5c5de8b9658c94e4c7b47ff33d06a3673bc41 100644
+--- a/docs/design/03-system-architecture-and-modularity.md
++++ b/docs/design/03-system-architecture-and-modularity.md
+@@ -79,7 +79,7 @@ A crate may depend only on lower-numbered layers, plus the same-layer edges list
+ | 1 | `grdr-compat` | The compatibility resolver of section 7 (D-71): takes the components' declared contract ranges and a release manifest's `compat` block, returns the accepted combination or the first mismatch naming the component and contract; no I/O | The release manifest's `compat` block (24) |
+ | 2 | `grdr-ports`, `grdr-ports-testkit` | Port traits; reference in-memory adapters and conformance suite | Nothing |
+ | 2 | `grdr-ports-kitkey` | `KitKey` guarding `Setup::for_kit` (`surface = "internal"`, no dependencies; RFC 0002 Rule 1) | `grdr-ports` (`kit` feature) and `grdr-ports-testkit` |
+-| 2 | `grdr-crypto` | The only crate that links cryptography (temporary exception: `parquet` 60.2.0 modular encryption hardcodes `ring::aead`; see section 8) | Nothing |
++| 2 | `grdr-crypto` | The only crate that links cryptography | Nothing |
+ | 2 | `grdr-wire` | IPC and uplink framing, size caps, the local link, connector, acceptor and peer-reader seams (`Link`, `Connector`, `Acceptor`, `PeerReader`), the peer-authentication decision (`peer_auth`), and the `Dialer` through which every outbound network connection is made (24 section 3; RFC 0003, ADR-0051) | Nothing |
+ | 2 | `grdr-wire-testkit` | In-memory `MemLink` and `MemNet` harness for local links, connectors and acceptors (public, `core` squad, `test-support`: excluded from `[workspace] default-members` and never in a layer 4 program's normal closure; RFC 0003, ADR-0051) | `grdr-wire` |
+ | 2 | `grdr-egress` | The outbound delivery transport shared by `grdr-export` and `grdr-integrations`: address rules (internal space as `grdr-wire`'s dialer defines it, metadata refused always, administrator-allowed internal ranges), pinned DNS, TLS, timeouts from `[egress.delivery]` and the one `DeliveryOutcome` (25; #417) | `grdr-wire` |
+@@ -332,7 +332,7 @@ Build profiles choose what is compiled, a different axis from the server profile
+ | `sensor` | All endpoint programs for one target triple | Standalone is this build without enrolment state (D-01). A targeted install (D-23) is installer component selection plus configuration |
+ | `server` | `grdr-server`, one image | All release-gating adapters compiled in; server profile chosen at start |
+ | `embedded` (telemetry kit) | `libgrdr_kit` (`cdylib` + `staticlib`) + `contracts/abi/grdr_kit.h`, `grdr-kit-service`, `grdr-kit-hook`, `grdr-kit-mcp` | `[kit]` forbidden-crate closure in `contracts/architecture.toml` enforced by `check-architecture.mjs` (no daemon, server, uplink, store, bus, broker, sandbox engine, or `grdr-core`); pure-Rust hashing only (zero `aws-lc` symbols in static archive); permissive licences only (`security/deny.embedded.toml`); no trust root or brand manifest baked in |
+-| `fips` variant | The same artefacts with `grdr-crypto` linked to the AWS-LC FIPS module | Linux (static or shared) and Windows (shared only). macOS compiles but is not on AWS-LC's platform list, so no claim there. Lake Parquet modular encryption (`parquet` 60.2.0 `encryption` feature) hardcodes `ring::aead` internally (`pub(crate)` cipher traits with no provider hook), so FIPS-validated claims do not cover lake Parquet page/footer encryption yet. On 2026-11-09 the active certificate covered AWS-LC 3, version 4 was in process, and aws-lc-rs's documents disagree on which it binds (brief 23). The SBOM records the bound module version; "uses a validated module" is said only when that version holds an active certificate for the operating environment |
++| `fips` variant | The same artefacts with `grdr-crypto` linked to the AWS-LC FIPS module | Linux (static or shared) and Windows (shared only). macOS compiles but is not on AWS-LC's platform list, so no claim there. Lake objects are sealed by `grdr-lake` in AES-256-GCM chunks from `grdr-crypto` (`parquet`'s own `encryption` feature, which hardcodes `ring::aead` with no provider hook, is not enabled), so bulk lake encryption runs in the same AWS-LC module. The lake's wrapped file keys and per-session content tokens still use the XChaCha20-Poly1305 `AeadKey` sealing, which that module does not cover until #1518 lands. On 2026-11-09 the active certificate covered AWS-LC 3, version 4 was in process, and aws-lc-rs's documents disagree on which it binds (brief 23). The SBOM records the bound module version; "uses a validated module" is said only when that version holds an active certificate for the operating environment |
+ 
+ Cargo features exist only in layers 3 and 4 (`linux-bpf`, `macos-ne`, `macos-es`, `windows-wfp`, `rune-desktop`), plus `fips` in `grdr-crypto`, `jit` where YARA-X is linked (ARCH-008), and `kit` in `grdr-ports`, which only `grdr-ports-testkit` enables and no program's resolve may contain (RFC 0002 Rule 1). Prebuilt signed kernel objects are fetched as artefacts, so a default build needs no kernel toolchain. `default-members` are layers 0 to 2 except `grdr-ports-testkit`, `grdr-ports-kitkey` and `grdr-wire-testkit`, `grdr-store-local`, `grdr-agents` and the four programs `grdr-daemon`, `grdr-engine`, `grdr-hook` and `grdr`. Release and distribution builds build each program in its own cargo invocation (`cargo build -p <program>`), never with `--workspace` or at the root. There is no runtime flag service: a toggle is a configuration key with a stability class, removed when it stops varying. Release builds of programs use `panic = "abort"` only where the process's supervisor restarts it within the restart budget `limits.toml` names for it (11 section 1); since no non-test code has a panic path (section 10), the setting decides only what a defect costs.
+ 
+diff --git a/docs/design/20-server-platform-and-storage.md b/docs/design/20-server-platform-and-storage.md
+index fe6f5f3b34a83f93c2a41c6b6b12b606e810d9f4..29f8a18b0f65c174a5039b395da1e344bbc9fc9c 100644
+--- a/docs/design/20-server-platform-and-storage.md
++++ b/docs/design/20-server-platform-and-storage.md
+@@ -11,7 +11,7 @@ This document specifies `grdr-server`: what each target does, how the two proces
+ 3. **The lake is Parquet with a SQL catalogue on the relational port**, written and queried in process by DataFusion. DuckLake's catalogue layout is the first candidate, Iceberg the second, and a bespoke catalogue the fallback (D-34). The same sidecar tables (holds, key ids, archive segments, content keys, fencing, manifests) sit beside whichever catalogue wins.
+ 4. **Three physical tables per organisation**, one per retention class: `decision` (13 months), `activity` (184 days) and `content` (30 days). The categories of 04 are views over them. After compaction a small organisation holds at most 9 data objects per day (lake files, the `observable` table and archive segments) and spends at most 200 PUTs per day (targets, S-02).
+ 5. **One writer per bus partition, fenced.** A `store` instance holds a lease on each bus partition it consumes. Every catalogue commit carries the lease's fencing token, so two writers can never commit for the same partition.
+-6. **Two layers of keys from 21's hierarchy.** Content values are sealed per root session, at the application level, under a content key wrapped by the organisation KEK. Every Parquet file is also encrypted, through Parquet modular encryption, under the data key of its organisation, class and day. Destroying a session key erases that session's content even after compaction has mixed sessions in one file (D-57). The byte-exact archive cannot be sealed per value, so subject erasure reduces it (section 5.7).
++6. **Two layers of keys from 21's hierarchy.** Content values are sealed per root session, at the application level, under a content key wrapped by the organisation KEK. Every lake object is also sealed in AES-256-GCM chunks under the data key of its organisation, class and day. Destroying a session key erases that session's content even after compaction has mixed sessions in one file (D-57). The byte-exact archive cannot be sealed per value, so subject erasure reduces it (section 5.7).
+ 7. **A typed query IR in the port**, compiled to DataFusion plans. User SQL is a restricted dialect that lowers to the same IR. A ClickHouse adapter would implement this IR if S-02 fails at both volumes (D-34 revisit).
+ 8. **Restore is a signed state transition.** It mints a new server epoch. Monotonic state (revocations, kill states, consumed token ids, destroyed content keys) is replayed from a versioned `state-log/` prefix in object storage. Sensors re-send from a durable watermark that advances only behind backup health (D-57).
+ 9. **Quota samples raw fidelity; overload delays it.** Ingest never samples or drops `decision` or `spine`; under cell overload it delays every lane but `decision` with a spread `retry_after_ms`, lowest priority first (section 4 step 3). Over quota its flow-control reply tells the sensor to sample `bulk` and defer evidence and backfill, and the sensor records each degradation as a coverage gap (D-52, D-68; 21 section 15, 22 section 2.7).
+@@ -178,7 +178,7 @@ The partition day is the UTC date of `observed_time`, clamped to `[received_at 
+ 
+ - The memtable has a per-process budget of 1 GiB (target, `limits.toml`). Beyond that it spills to local Arrow IPC staging files. Neither the memtable nor staging is durable: the bus is.
+ - A flush (`Events::flush`) commits by organisation, all of an organisation's due tables and archive segments together (triggered at 32 MB of encoded Parquet or 60 minutes, whichever comes first, and always before the partition's bus retention minus 6 hours). For each due organisation, flush writes the archive segments first (`org=<id>/class=archive/lane=<l>/day=<d>/<uuidv7>.seg`), then one Parquet object per due table named `<uuidv7>.parquet`, then one lease-checked catalogue transaction (RFC 0002 Rule 5) committing the lake files, their statistics, data key ids and `lake_archive_segment` rows. Only after that commit is visible does it drop the committed rows from the memtable. Objects left unreferenced by an interrupted flush before the catalogue commit are removed by `store` only after a `limits.toml` grace measured by a clock the writer does not set. Flush returns `committed_through`, the greatest offset such that every batch appended under that fence up to that offset has its rows and segments committed or recorded as skipped (distinct from the sensor-facing `durable_through` of section 9), and `store` commits the bus offset to `committed_through`.
+-- The archive: the same flush writes the received batch bytes from `LakeBatch`, unchanged, to `org=<id>/class=archive/lane=<l>/day=<d>/<uuidv7>.seg`, and records the segment in `lake_archive_segment` in the same catalogue transaction. A segment is a length-prefixed sequence of batches with an index footer, encrypted in 64 KiB AES-256-GCM chunks under the data key of `(org, archive, day)` so range reads still work. Implementation note (#246): a segment is a Parquet file (bus offset, root sessions, digest, payload, `records_json`) under the same modular encryption, which is AES-GCM per page; reduction nulls `payload`, removes the erased session's records from `records_json` (setting `records_json` to null if empty), and keeps the digest and any other sessions' records. This is the byte-exact archive of D-39, so it keeps the device-side pseudonyms the batch was signed with. The lake can be rebuilt from it, after a restore or an import, by re-deriving server pseudonyms under the ingest pseudonym key (R-64), and reduction (04 section 10) is the only rewrite it ever undergoes.
++- The archive: the same flush writes the received batch bytes from `LakeBatch`, unchanged, to `org=<id>/class=archive/lane=<l>/day=<d>/<uuidv7>.seg`, and records the segment in `lake_archive_segment` in the same catalogue transaction. A segment is a length-prefixed sequence of batches with an index footer, encrypted in 64 KiB AES-256-GCM chunks under the data key of `(org, archive, day)` so range reads still work. Implementation note (#246, #1332): a segment is a Parquet file (bus offset, root sessions, digest, payload, `records_json`) sealed in the same chunked AES-256-GCM container as every lake object; reduction nulls `payload`, removes the erased session's records from `records_json` (setting `records_json` to null if empty), and keeps the digest and any other sessions' records. This is the byte-exact archive of D-39, so it keeps the device-side pseudonyms the batch was signed with. The lake can be rebuilt from it, after a restore or an import, by re-deriving server pseudonyms under the ingest pseudonym key (R-64), and reduction (04 section 10) is the only rewrite it ever undergoes.
+ - Tail reads: the Events adapter unions buffered rows inside `Events::execute` (from its own buffers and, in `distributed`, from partition owners over `grdr.internal.v1alpha1.StoreTail`, whose message carries the per-organisation floor), de-duplicating on `(device, epoch, lane, seq)`; `query` calls `plan_query` and `run_query` and does not perform the union itself. `execute` reads buffered rows first, then fixes the catalogue snapshot; it queries every partition recorded in `lake_org_partition` for the organisation, reading that record from where it is written (never a cache). Every memtable answer, `StoreTail`'s included, carries a per-organisation floor kept per fence: the greater of the newest `lake_org_head` snapshot whose commit dropped rows from that fence's memtable and the `lake_org_head` snapshot its holder read on the catalogue's primary after acquiring the partition under that fence (read on the first answer for that organisation under that fence). A partition owner answers in the order memtable read, fence check (`Leases::check`), floor read (or floor read in the same step), and only while its fence is current. Any partition with no owner, an owner that does not answer, or an owner whose fence was superseded is a failed tail read: `execute` still returns the lake rows and ends with `Coverage::WithoutTail` (`Ending::resume()` keeping that coverage across pages), shown as "could not look" (P9). Freshness is therefore bus-commit latency plus decode, not flush interval.
+ 
+ DuckLake's data inlining is switched off explicitly: brief 11's verification found it on by default with a 10-row limit. It would put trickle data into the relational catalogue, and memtable tail reads already meet the 60 s freshness target without loading PostgreSQL.
+@@ -229,7 +229,7 @@ PUT budget per small organisation-day (target): 24 hourly flushes × 3 tables (7
+ - **Content keys.** Each root session gets a 256-bit key at its first content row, wrapped in process under the organisation KEK by the Keys port's local `wrap` (21 section 11), never by a KMS call per session. Wrapped keys are cached unwrapped in `store` and `query` for at most 10 minutes. Content retention destroys keys whose `destroy_after` has passed (30 days after the session's last content row), then deletes the `content` files after the PITR window. Destruction writes a record to `state-log/` before the catalogue row is deleted (section 9).
+ - **Subject erasure.** The `identity` target deletes the pseudonym mapping (21). In one job, `store` finds the subject's root sessions through `session_summary`, destroys their content keys, and reduces their events in every archive segment that `lake_archive_segment` lists for those sessions, as below. Metadata rows keep a pseudonym nobody can resolve (D-51, D-57). No free-text rewrite is needed because no metadata column holds a name (P8); `EvidenceSpan` text lives in `content`. Target: one subject erased in under 1 hour at the 10,000-endpoint organisation (S-02 measures it).
+ - **Archive reduction.** At 30 days, and at once for an erased subject's sessions, a job rewrites only segments whose footer marks a batch as carrying content-class fields or their salts (at `metadata`, the `evidence` lane and `finding.state` evidence spans in `decision`) and strips those fields and salts. It keeps `d_c`, writes the reduced segment, deletes the old one through the hold check, sets `reduced_at`, and records `audit.admin` (04 section 10). The reduced batch still verifies.
+-- **Data keys.** Each Parquet file uses Parquet modular encryption under 21's data key for its `(org, class, day)`, with the AAD prefix `org_id ‖ class ‖ day ‖ key_id`, so a read across prefixes fails authentication (21 section 2). DataFusion supports modular encryption behind its `parquet_encryption` feature, with a pluggable `EncryptionFactory` for key retrieval (read by the author on docs.rs for 52.1.0, not in the briefs; S-02 confirms it on 56.0.0). Note: `parquet 60.2.0`'s modular encryption hardcodes `ring::aead` internally (`BlockEncryptor`/`BlockDecryptor` are `pub(crate)` with no provider hook), so FIPS-validated module claims do not cover Parquet page/footer encryption yet. Object-store server-side encryption is added beneath it, not relied on.
++- **Data keys.** Each lake object is a plain Parquet file that `grdr-lake` seals in AES-256-GCM chunks (`seal_chunk_bytes`, 64 KiB by default) through `grdr-crypto`, under a fresh file key wrapped by 21's data key for its `(org, class, day)`. Every chunk's additional data is the prefix `org_id ‖ class ‖ day ‖ key_id ‖ object key` plus the chunk size, the chunk index and a last-chunk flag, so a read across prefixes, a reordered chunk or a truncated object fails authentication, and a range read decrypts only the chunks it covers (the header, the footer, then the column ranges of the row groups a query needs). Parquet's own modular encryption is not used: `parquet` 60.2.0 hardcodes `ring::aead` (`BlockEncryptor`/`BlockDecryptor` are `pub(crate)` with no provider hook), so it could not sit inside a FIPS-validated module. Object-store server-side encryption is added beneath it, not relied on.
+ - **`state-log/`** records are kept while any restorable backup predates them (35 days), then folded into relational state and pruned.
+ - **Organisation deletion** (D-67) destroys the organisation KEK, which renders every data key and content key unreadable, then purges the prefix after the PITR window.
+ 
+@@ -655,7 +655,7 @@ The Requires column is filled only where ordering matters.
+ | **L** | **Lake** | | |
+ | L-1 | Memtable, flush, archive segments, tail reads | Freshness p99 under 60 s at both volumes | S-3 |
+ | L-2 | Catalogue (S-02 winner) plus sidecar tables, fenced commits | Two writers forced on one partition: one commit refused | P-3 |
+-| L-3 | Parquet modular encryption under day data keys, archive chunk encryption, session-key sealing | A file is unreadable without its data key; a file copied under another organisation's prefix fails authentication; destroying a session key leaves other sessions in the same file readable | L-1; 21's key hierarchy |
++| L-3 | Chunked AES-256-GCM sealing of lake objects under day data keys, archive chunk encryption, session-key sealing | A file is unreadable without its data key; a file copied under another organisation's prefix fails authentication; destroying a session key leaves other sessions in the same file readable | L-1; 21's key hierarchy |
+ | L-4 | Compaction, late-file folding, archive rewrite into frames, `observable` and `agg_daily` files, PUT budget | At most 9 data objects and 200 PUTs per small organisation-day over 30 simulated days | L-2 |
+ | L-5 | Retention, holds, erasure, reduction, noncurrent-version lifecycle, including `blobs.lifecycle = "server"` | Holds and erasure tests pass; reduced archive verifies; no object or noncurrent version older than retention plus the PITR window remains, with and without bucket lifecycle rules | L-2, L-3 |
+ | L-6 | Query layer, `Hunt` subset, limits, provider statements, background hunts, aggregate result cache | Storage row of spine section 6 met; fuzzed `Hunt` finds no escape; a hunt estimated above 50 GB runs as a background Operation; no cached entry holds a `content` column | L-2 |
+@@ -695,7 +695,7 @@ Measures:
+ - versioning and noncurrent-version expiry on SeaweedFS and Ceph RGW;
+ - one-subject erasure time;
+ - restore to one hour earlier with `--verify`;
+-- Parquet modular encryption overhead;
++- Chunk sealing overhead;
+ - cost per endpoint-month;
+ - the hostile-query arm (20 concurrent 30-day hunts in one organisation during compaction).
+ 
+diff --git a/docs/design/21-tenancy-keys-and-access.md b/docs/design/21-tenancy-keys-and-access.md
+index 4cccfdebb767e1e692721ff173417fcd1339742e..2869aa1917d80f0006be5320cb6dd52410afc3a7 100644
+--- a/docs/design/21-tenancy-keys-and-access.md
++++ b/docs/design/21-tenancy-keys-and-access.md
+@@ -75,7 +75,7 @@ Every organisation record carries `operator_id`, `provider_id`, `parent_provider
+ | Service framework | `TenantCtx` is a non-constructible enum (`Single(SingleCtx)` or `Set(SetCtx)` carrying `DelegationSnapshotId`, `ProviderId`, `SetPurpose::Workbench` and token expiry) minted only by `grdr-ports`, through purpose-bound handles the composition root builds once per process in `tenant::start` for the authentication middleware (`TokenMinter`), partition consumer runners (`Consumer`, `ConsumerSubscription`), the workbench read path (`MemberReadAuthority`) and the job runner (`JobSteps`), with `MintAuthority` private inside `tenant` and guarded by `ARCH-029` `context-mint` and `ARCH-032` / the macro-expanded `unsafe` register check. A `SingleCtx` carries the organisation's lifecycle state, the `OrgWork` work kind it was minted for and the token's optional delegation; port traits are sealed (`seal::Sealed`, Rule 12), and `Admitted` / `AdmittedTx` / `AdmittedStream` check the authority's current lifecycle answer for that work, the delegation and the expiry on every store operation. Every port method handling tenant data takes or returns a tenant witness (RFC 0002 Rule 3); listed deployment-scoped methods returning tenant data take `PortsCall<Self>`. A `SetCtx` has no write methods (enforced by type), and its lake and blob reads go through `MemberCtx` (via `tenant::members`), which cannot reach `Content` or `Archive` (`PathError::ClassForMember`). `ARCH-015` `tenant-path` (03's register, R-21) enforces witness/call-token signatures and keeps SQL text and object keys inside adapters; `ARCH-030` `transaction-type` keeps transaction runners private | Compile error, lint failure, or store refusal |
+ | Relational (PostgreSQL 18) | Every tenant table has `organisation_id` as the first column of its primary key, every unique index and every foreign key, so integrity checks cannot act as a cross-tenant covert channel (PostgreSQL documents that unique and foreign-key checks bypass row security). `ENABLE` and `FORCE ROW LEVEL SECURITY` on all tenant tables; the application role owns no table and lacks `BYPASSRLS`; migrations run as a separate owner role that the server process never holds at runtime. Binding: set at transaction open by a path no declared statement can reach; `Single` binds one organisation (and optional delegation), and `Set` binds both the snapshot id and the set's provider (`delegation_snapshot`), where a snapshot row counts only while its delegation is that provider's, `active` or `expiring` at the epoch recorded in the snapshot, with no revocation marker newer than that epoch, running where each statement sees the latest committed revocation so a revoked, expired or rebound member leaves every `Set` read at its next statement. With no binding no row is visible (default deny). `#2002` designs PostgreSQL's mechanism for Store Properties 1 to 12 | Empty result or error (`GRDR-REL-0001`..`0016` / `Refused`); a CI check and store tests verify every rule |
+ | Relational (SQLite, `embedded`) | Single organisation only; the adapter refuses a second organisation at start (D-34) and refuses `snapshot_members`, `Set`, a second organisation's `SingleCtx` and any delegated context at the port (`RelError::SingleOrganisation`, `GRDR-REL-0002`), holding Store Properties 3, 7, 8, 10 and 12 for its one organisation (`#301`) | Start refused with `GRDR-CFG-0011`; port call refused with `GRDR-REL-0002` |
+-| Lake and blobs | Object keys (`TenantPath`, `ReadPath`, `ListPrefix`) follow `org=<id>/class=<class>/day=<date>/…` (`month=<yyyy-mm>` for `agg_daily`, `class=archive/lane=<lane>/day=<date>` for archive) and are built only in `grdr-ports::tenant::path` from `SingleCtx` or `OrgRead` (`MemberCtx` is refused for `Content` and `Archive` with `PathError::ClassForMember`). Every object is AES-256-GCM encrypted under a per-organisation, per-class, per-day data key with additional data `grdr-aad-v1` (`org_id ‖ class ‖ partition ‖ key_id`, with `archive.<lane>` for archive). A read that crosses prefixes fails authentication even if a path bug occurs. Lake files use Parquet modular encryption with this binding as the AAD prefix, and archive segments use chunked AES-256-GCM under the same data key (20 section 5.7); external readers such as DuckDB read the decrypted files of an export (20, extension point 4). Query plans are built per organisation (`Planned` and `OrgRows` via `plan_query` and `run_query`); a `Set` report reads `agg_day_group` (20 section 5.5) under `SetCtx`, and a cross-organisation lake scan is N per-organisation plans merged on `organisation_id`, at most 16 in parallel, each under a `MemberCtx` from `tenant::members` | AEAD failure is an alarm, not a retry |
++| Lake and blobs | Object keys (`TenantPath`, `ReadPath`, `ListPrefix`) follow `org=<id>/class=<class>/day=<date>/…` (`month=<yyyy-mm>` for `agg_daily`, `class=archive/lane=<lane>/day=<date>` for archive) and are built only in `grdr-ports::tenant::path` from `SingleCtx` or `OrgRead` (`MemberCtx` is refused for `Content` and `Archive` with `PathError::ClassForMember`). Every object is AES-256-GCM encrypted under a per-organisation, per-class, per-day data key with additional data `grdr-aad-v1` (`org_id ‖ class ‖ partition ‖ key_id`, with `archive.<lane>` for archive). A read that crosses prefixes fails authentication even if a path bug occurs. Lake objects, archive segments included, are sealed in chunked AES-256-GCM with this binding as the AAD prefix, under a per-object file key wrapped by the same data key (20 section 5.7); external readers such as DuckDB read the decrypted files of an export (20, extension point 4). Query plans are built per organisation (`Planned` and `OrgRows` via `plan_query` and `run_query`); a `Set` report reads `agg_day_group` (20 section 5.5) under `SetCtx`, and a cross-organisation lake scan is N per-organisation plans merged on `organisation_id`, at most 16 in parallel, each under a `MemberCtx` from `tenant::members` | AEAD failure is an alarm, not a retry |
+ | Bus | Streams, subjects and partitioning are 20 section 7's: tenants never connect to the bus; every message carries the `org` header and optional delegation (`DelegationId` and epoch) of the appending context, enforced on append under Store Properties 1 to 3 and 9, and consumers attribute and re-check work by them. Log on the relational port (`embedded`, `ha`): `bus_message` carries `organisation_id` and delegation under those rules, and the consumer read of `bus_message` across organisations runs under a deployment binding that only the bus consumer path sets, returning rows to module code only inside `OrgBatch` values via `fetch_batches` on a `ConsumerSubscription` (the binding's form is a placeholder until the deployment-scoped-transaction RFC of RFC 0002 unresolved question 3 settles it) | A message without `org` stops that partition at `Unattributed` (`GRDR-BUS-0005`) |
+ | Workers | `detect`, `store`, `review` and export jobs process one organisation per batch and drop all state between batches (SR-42; ADV-8). Caches key on `(org_id, …)` through a typed key (`TenantKey`) | A batch with two organisation ids is rejected |
+ | Logs and metrics | Server logs carry `organisation_id` and request id only; content-class fields are not loggable (`LogSafe`, 03). Metric labels carry organisation id only on per-organisation quota series, exported for the 100 largest organisations per cell; the usage ledger holds the rest | Lint |
+@@ -554,7 +554,7 @@ Operating C1 to C3 as a hosted service additionally requires the hosted service'
+ 
+ | Item | Risk or question | Settled by |
+ |---|---|---|
+-| Lake encryption against external readers | DuckDB cannot read encrypted lake files in place | Settled in 20 section 5.7 (Parquet modular encryption); external readers go through `grdr org-bundle open` or the query API; S-02 confirms DataFusion's support on the pinned version |
++| Lake encryption against external readers | DuckDB cannot read encrypted lake files in place | Settled in 20 section 5.7 (chunked AES-256-GCM sealing); external readers go through `grdr org-bundle open` or the query API; S-02 confirms DataFusion's support on the pinned version |
+ | RLS cost with set contexts | A set context of any size is one indexed join on `delegation_snapshot` (section 2) | SP-Q4 (shared with 23): 5,000 organisations and 200,000 endpoints, queue page under 1 s at p95 using the `organisation_id` index |
+ | SP-21-3 Provider scale | Do snapshot tokens, cross-cell exchange and `SignedSet` hold for a large provider? | 20,000 organisations across 4 cells on one host: workbench p95 under 1 s; tokens under 2 KB; delegation revocation under 5 s; cross-cell technician deprovision under 60 s; one `SignedSet` assertion activates a baseline in all 20,000 |
+ | SP-21-4 SCIM storm | Does the SCIM queue keep deprovisioning fast under bulk load? | 1,000,000 operations at 200 a second plus a 100,000-member removal: zero 5xx; every deprovision revoked within 60 s at p99 while creates queue; just-in-time sign-in works |
+diff --git a/docs/design/24-deployment-and-packaging.md b/docs/design/24-deployment-and-packaging.md
+index 44e2fe74fdc1f42b0be578df4b1ee866f8e45465..35c3350b50523d97b53c2048b37d9d1058d9122e 100644
+--- a/docs/design/24-deployment-and-packaging.md
++++ b/docs/design/24-deployment-and-packaging.md
+@@ -701,7 +701,7 @@ Above the `ha` ceiling a self-hoster runs `distributed` once its load test (S-24
+   - (c) In a namespace with failing DNS and the clock 3 years ahead, these pass for every artefact: `grdr verify-artefact` (verifies the Sigstore bundle against a `trusted_root.json` pinned by `--trusted-root-sha256` or a verified TUF target, the release identity from `dist.toml [signing]`, and, with `--tuf-root`, a root pinned by `--expected-root-fingerprint`), `cosign verify-blob` with the bundle and trusted root, `cosign verify` against the internal registry, and `gh attestation verify --bundle --custom-trusted-root`. 35's forgery cases are rejected, and a bundle without an inclusion proof is rejected, not looked up.
+ 
+ **E9 FIPS**
+-- 24-19 `fips` variant for Linux packages, the server image (`<v>-fips`) and the Windows MSI. Requires: SP-24-2. Accept: the SBOM names the bound module and the docs claim validation only when that version holds an active certificate for the environment (03 §8); macOS ships no FIPS claim, and lake Parquet modular encryption (`parquet` 60.2.0 `encryption` feature, hardcoded to `ring::aead`) is explicitly excluded from FIPS claims until upstream exposes a cipher provider hook or `grdr-lake` adds an AWS-LC-backed encryption layer.
++- 24-19 `fips` variant for Linux packages, the server image (`<v>-fips`) and the Windows MSI. Requires: SP-24-2. Accept: the SBOM names the bound module and the docs claim validation only when that version holds an active certificate for the environment (03 §8); macOS ships no FIPS claim, and lake objects are sealed by `grdr-lake` in AES-256-GCM chunks through `grdr-crypto`, so the lake's bulk encryption runs in the same module; the wrapped file keys and per-session content tokens stay outside the claim until #1518.
+ 
+ **E10 Lifecycle and portability**
+ - 24-20 LTS branch tooling, patch backports, channel publication. Accept: a security fix lands on all patched lines within seven days in a drill.
+@@ -732,7 +732,7 @@ Above the `ha` ceiling a self-hoster runs `distributed` once its load test (S-24
+ | Windows ARM64 runner coverage and ASR prevalence rule blocking fresh release binaries (l04) | Risk | Tier A Defender runs on ARM64 runners; publisher-based exclusions in the coexistence pack; measure in S-04 |
+ | Helm 3 security support ends 2026-11-11 while AWS validates on Helm 3.19+ | Risk | Dual-render rule; drop Helm 3 from tests when AWS's validator moves |
+ | SeaweedFS versioning | Unverified (20) | S-02 probe; without it SeaweedFS is untested for `ha` |
+-| Lake Parquet modular encryption in FIPS builds | Open | `parquet` 60.2.0 `encryption` feature hardcodes `ring::aead` with `pub(crate)` cipher traits and no provider hook; FIPS validation claims exclude lake Parquet page/footer encryption until upstream adds a pluggable provider or `grdr-lake` wraps objects with `grdr-crypto` |
++| Lake key wraps and content tokens in FIPS builds | Open | Lake objects are sealed in AES-256-GCM chunks through `grdr-crypto` (#1332), but `AeadKey` sealing (file key wrap, session content tokens) is XChaCha20-Poly1305 outside the module; #1518 moves it to AES-256-GCM |
+ | Lab MDM server choice | Open | Pick a free, self-hostable MDM (for example Fleet or NanoMDM) run on a tier B machine; it needs Apple user-approved MDM for system-extension payloads, which requires an Apple push certificate for the MDM server: verify it can be obtained without a paid account |
+ | Whether to list on marketplaces before a hosted offer | External precondition | Each listing needs a marketplace account in Loonaro's name; recommendation: free listings only once 24-23's preconditions hold |
+ 

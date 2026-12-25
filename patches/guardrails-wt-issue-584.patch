@@ -1,0 +1,2289 @@
+# worktree: E:/guardrails-wt/issue-584
+# branch: fix/584-hook-fail-closed
+# base: 8eb013fd5da745e62e777819a6014b3957bfa648
+# apply: git checkout 8eb013fd5da745e62e777819a6014b3957bfa648 && git apply --index guardrails-wt-issue-584.patch
+diff --git a/crates/grdr-agents/README.md b/crates/grdr-agents/README.md
+index 522388f6f3b65e3f756999f68a7ca23a718ee98c..9a08c47ba9bb48ede7230c37ac8de2cc3eabe204 100644
+--- a/crates/grdr-agents/README.md
++++ b/crates/grdr-agents/README.md
+@@ -13,7 +13,7 @@ The `grdr` command (`grdr scan`, `grdr doctor`, `grdr hook ...`) and the contrib
+ - **One entry per agent**: every other list that names agents is derived from the catalogue entry. The hook format table, the agent control paths every Mode protects (`packs/agents/lists/agent-control-files.yaml`), the L0 agent image list (`packs/lists/l0-agent-images.yaml`), the console icons and the macOS sandbox table are generated from it by `cargo run -p grdr-interface-gen`, whose `--check` mode fails when a generated file is out of date, and a test fails when a pack names an agent the catalogue does not have.
+ - **Discovery over a snapshot**: `snapshot_fs::SnapshotLocalFs` presents files a privileged process captured as a read-only filesystem, so the sandboxed engine runs the four passes on them without touching the disk. `AgentCatalogue::with_entry` layers a runtime catalogue entry over the one built into the release, and `route_plan` lists the paths and model hosts the catalogue makes worth looking at. A process that matches no catalogue entry but calls a model host and then acts in a loop is listed as a `shadow-agent`, and observed hosts, signers and artifact digests feed the declared-versus-observed diff. YAML agent configurations, such as `.continue/config.yaml`, are read for MCP servers like JSON and TOML ones.
+ - **Building blocks**: scans a workspace for agent SDKs and frameworks listed in [`packs/building-blocks/`](../../packs/building-blocks/), within fixed time and size budgets.
+-- **Hook install and removal**: shows a dry-run diff, writes the hook where the agent loads it (a JSON hooks file, one executable per event, or a plugin module, as the catalogue entry's `install_layout` says), keeps a journal, and restores or removes it on uninstall (`install_hook`, `uninstall_hook`, `hook_status`). A script it did not write is never replaced.
++- **Hook install and removal**: shows a dry-run diff, writes the hook where the agent loads it (a JSON hooks file, one executable per event, or a plugin module, as the catalogue entry's `install_layout` says), keeps a journal, and restores or removes it on uninstall (`install_hook`, `uninstall_hook`, `hook_status`). A script it did not write is never replaced. Each entry carries the wait the catalogue registers (always longer than the hook's own ceiling) and, where the vendor has one, the agent's own setting that stops the action when the hook gives no answer; an install written without them reports as outdated and is repaired. Managed-profile templates are built from the same entries and carry every event.
+ - **Hook health**: a canary check that proves the hook really runs.
+ - **Inventory**: compares what is declared with what is observed, notes drift, and exports an agent bill of materials in CycloneDX 1.7 or OCSF (an open security event schema) format.
+ - **Credential inventory**: lists where credentials are stored, using the locators in [`packs/credential-locator/`](../../packs/credential-locator/).
+diff --git a/crates/grdr-agents/src/catalogue.rs b/crates/grdr-agents/src/catalogue.rs
+index 9e5b49ed24ce3a825ebf7df9a5ddd4733bc3033f..c75d5b032fb1718a7070ed005833482905c9aa19 100644
+--- a/crates/grdr-agents/src/catalogue.rs
++++ b/crates/grdr-agents/src/catalogue.rs
+@@ -112,6 +112,35 @@ pub enum TimeoutUnit {
+     #[default]
+     Milliseconds,
+     Seconds,
++    /// The agent's hook entry has no timeout field, so its own default applies.
++    NotWritten,
++}
++
++/// Whether the agent stops the action when its hook gives no answer, as the vendor documents it
++/// (`docs/design/07` section 14).
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
++#[serde(rename_all = "kebab-case")]
++pub enum AchievableFailMode {
++    #[default]
++    Open,
++    Closed,
++}
++
++/// A scalar the installer writes as a hook entry value.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(untagged)]
++pub enum HookSettingValue {
++    Flag(bool),
++    Text(String),
++}
++
++/// The agent's own setting that makes it stop the action when the hook fails, written into every
++/// handler the installer registers.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct StrictSetting {
++    /// Dotted path inside the handler object.
++    pub key: String,
++    pub value: HookSettingValue,
+ }
+ 
+ /// Where the agent loads a hook from, and so what the installer writes.
+@@ -171,9 +200,11 @@ pub struct HookSpec {
+     pub events: Vec<String>,
+     pub all_events: Vec<String>,
+     pub payload_session_keys: Vec<String>,
+-    pub timeout_ms: u32,
++    /// The wait the agent is told to give the hook, never below the hook's own ceiling.
++    pub registered_timeout_ms: u32,
+     pub timeout_unit: TimeoutUnit,
+-    pub fail_mode: String,
++    pub achievable_fail_mode: AchievableFailMode,
++    pub strict_setting: Option<StrictSetting>,
+     pub mdm_ids: MdmIds,
+ }
+ 
+@@ -261,9 +292,10 @@ impl Default for HookSpec {
+             events: Vec::new(),
+             all_events: Vec::new(),
+             payload_session_keys: Vec::new(),
+-            timeout_ms: 250,
++            registered_timeout_ms: 0,
+             timeout_unit: TimeoutUnit::Milliseconds,
+-            fail_mode: String::new(),
++            achievable_fail_mode: AchievableFailMode::Open,
++            strict_setting: None,
+             mdm_ids: MdmIds::default(),
+         }
+     }
+diff --git a/crates/grdr-agents/src/catalogue_hook.rs b/crates/grdr-agents/src/catalogue_hook.rs
+index 997815bda5c869cf0eaced9033cebee71409ba48..e03c741bb49b20fae86c8a7b1d17fb39e79bf6b9 100644
+--- a/crates/grdr-agents/src/catalogue_hook.rs
++++ b/crates/grdr-agents/src/catalogue_hook.rs
+@@ -8,9 +8,14 @@ use std::collections::BTreeMap;
+ use grdr_discover::yaml::YamlValue;
+ use grdr_model::CodedError;
+ 
+-use crate::catalogue::{HookInstallLayout, embedded_hook_script};
++use crate::catalogue::{
++    AchievableFailMode, HookInstallLayout, HookSettingValue, StrictSetting, TimeoutUnit,
++    embedded_hook_script,
++};
+ use crate::catalogue_parse::{cat_err, opt_clean_str, opt_str};
+ 
++const HOOK_CODE: &str = "GRDR-AGENTS-0004";
++
+ pub(crate) fn parse_install_layout(
+     hook_map: &BTreeMap<String, YamlValue>,
+     id: &str,
+@@ -69,3 +74,148 @@ pub(crate) fn all_registered_events(installed: &[String], observed: Vec<String>)
+     all.extend(observed.into_iter().filter(|ev| !installed.contains(ev)));
+     all
+ }
++
++/// The shortest wait that always outlasts the hook's own ceiling: `shim_hang_max` plus the
++/// watchdog margin, both from `contracts/limits.toml`.
++pub(crate) fn min_registered_timeout_ms() -> Result<u32, CodedError> {
++    let latency = &grdr_schema::limits::embedded_limits()
++        .map_err(|e| {
++            cat_err(
++                HOOK_CODE,
++                format!("the embedded limits could not be read: {e}"),
++            )
++        })?
++        .endpoint
++        .latency_ms;
++    latency
++        .shim_hang_max
++        .checked_add(latency.watchdog_margin)
++        .ok_or_else(|| cat_err(HOOK_CODE, "the hook ceiling and margin overflow"))
++}
++
++/// `hook.registered_timeout_ms`, which defaults to the shortest wait the hook's ceiling allows.
++pub(crate) fn parse_registered_timeout_ms(
++    hook_map: &BTreeMap<String, YamlValue>,
++    id: &str,
++) -> Result<u32, CodedError> {
++    let floor = min_registered_timeout_ms()?;
++    let Some(raw) = hook_map.get("registered_timeout_ms") else {
++        return Ok(floor);
++    };
++    let ms = raw
++        .as_i64()
++        .and_then(|n| u32::try_from(n).ok())
++        .ok_or_else(|| {
++            cat_err(
++                HOOK_CODE,
++                format!("invalid hook.registered_timeout_ms in `{id}`"),
++            )
++        })?;
++    if ms < floor {
++        return Err(cat_err(
++            HOOK_CODE,
++            format!(
++                "hook.registered_timeout_ms {ms} of `{id}` is below {floor}, the hook ceiling plus its margin"
++            ),
++        ));
++    }
++    Ok(ms)
++}
++
++pub(crate) fn parse_timeout_unit(
++    hook_map: &BTreeMap<String, YamlValue>,
++    id: &str,
++) -> Result<TimeoutUnit, CodedError> {
++    match opt_str(hook_map, "timeout_unit").as_str() {
++        "milliseconds" | "" => Ok(TimeoutUnit::Milliseconds),
++        "seconds" => Ok(TimeoutUnit::Seconds),
++        "none" => Ok(TimeoutUnit::NotWritten),
++        other => Err(cat_err(
++            HOOK_CODE,
++            format!("unknown hook.timeout_unit `{other}` in `{id}`"),
++        )),
++    }
++}
++
++/// `hook.achievable_fail_mode` and `hook.strict_setting`, which must agree: a declared strict
++/// setting is what makes `closed` achievable, and a script Guardrails writes may carry it instead.
++pub(crate) fn parse_fail_mode(
++    hook_map: &BTreeMap<String, YamlValue>,
++    script: Option<&str>,
++    id: &str,
++) -> Result<(AchievableFailMode, Option<StrictSetting>), CodedError> {
++    let mode = match opt_str(hook_map, "achievable_fail_mode").as_str() {
++        "open" | "" => AchievableFailMode::Open,
++        "closed" => AchievableFailMode::Closed,
++        other => {
++            return Err(cat_err(
++                HOOK_CODE,
++                format!("unknown hook.achievable_fail_mode `{other}` in `{id}`"),
++            ));
++        }
++    };
++    let strict = parse_strict_setting(hook_map, id)?;
++    let backed = strict.is_some() || script.is_some();
++    match (mode, backed, strict.is_some()) {
++        (AchievableFailMode::Closed, false, _) => Err(cat_err(
++            HOOK_CODE,
++            format!("agent `{id}` is `closed` but declares no hook.strict_setting or hook.script"),
++        )),
++        (AchievableFailMode::Open, _, true) => Err(cat_err(
++            HOOK_CODE,
++            format!("agent `{id}` declares hook.strict_setting but is not `closed`"),
++        )),
++        _ => Ok((mode, strict)),
++    }
++}
++
++fn parse_strict_setting(
++    hook_map: &BTreeMap<String, YamlValue>,
++    id: &str,
++) -> Result<Option<StrictSetting>, CodedError> {
++    let Some(raw) = hook_map.get("strict_setting") else {
++        return Ok(None);
++    };
++    let map = raw.as_map().ok_or_else(|| {
++        cat_err(
++            HOOK_CODE,
++            format!("hook.strict_setting of `{id}` must be a map"),
++        )
++    })?;
++    if let Some(unknown) = map.keys().find(|k| !matches!(k.as_str(), "key" | "value")) {
++        return Err(cat_err(
++            HOOK_CODE,
++            format!("unknown hook.strict_setting field `{unknown}` in `{id}`"),
++        ));
++    }
++    let key = opt_clean_str(map, "key", HOOK_CODE)?
++        .filter(|key| key.split('.').all(is_setting_segment))
++        .ok_or_else(|| {
++            cat_err(
++                HOOK_CODE,
++                format!("hook.strict_setting.key of `{id}` must be a dotted path of plain names"),
++            )
++        })?;
++    let value = match map.get("value") {
++        Some(v) if v.as_bool().is_some() => v.as_bool().map(HookSettingValue::Flag),
++        Some(v) => v
++            .as_str()
++            .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
++            .map(|text| HookSettingValue::Text(text.to_owned())),
++        None => None,
++    }
++    .ok_or_else(|| {
++        cat_err(
++            HOOK_CODE,
++            format!("hook.strict_setting.value of `{id}` must be a boolean or plain text"),
++        )
++    })?;
++    Ok(Some(StrictSetting { key, value }))
++}
++
++fn is_setting_segment(segment: &str) -> bool {
++    !segment.is_empty()
++        && segment
++            .bytes()
++            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
++}
+diff --git a/crates/grdr-agents/src/catalogue_keys.rs b/crates/grdr-agents/src/catalogue_keys.rs
+index d77a6a70a18fccdd36411b8785aed3d8e3485079..e56868960d76e1426ff876eaf51baa12f007cf26 100644
+--- a/crates/grdr-agents/src/catalogue_keys.rs
++++ b/crates/grdr-agents/src/catalogue_keys.rs
+@@ -61,7 +61,7 @@ const ARTIFACT_KEYS: [&str; 6] = [
+     "subagents",
+     "transcripts",
+ ];
+-const HOOK_KEYS: [&str; 24] = [
++const HOOK_KEYS: [&str; 25] = [
+     "supported",
+     "config_rel",
+     "config_format",
+@@ -82,9 +82,10 @@ const HOOK_KEYS: [&str; 24] = [
+     "default_event",
+     "event_hints",
+     "tool_hints",
+-    "timeout_ms",
+-    "timeout_unit_secs",
+-    "fail_mode",
++    "registered_timeout_ms",
++    "timeout_unit",
++    "achievable_fail_mode",
++    "strict_setting",
+     "mdm_ids",
+ ];
+ const OBSERVE_RESPONSE_KEYS: [&str; 2] = ["stdout", "exit_code"];
+diff --git a/crates/grdr-agents/src/catalogue_parse.rs b/crates/grdr-agents/src/catalogue_parse.rs
+index 3bfce5b15c1315667244ec08eda6193e1169a260..4d4dae8da852c99b4f6d536d23434da0db2aa43d 100644
+--- a/crates/grdr-agents/src/catalogue_parse.rs
++++ b/crates/grdr-agents/src/catalogue_parse.rs
+@@ -12,10 +12,13 @@ use grdr_ports::LocalFsPort;
+ 
+ use crate::catalogue::{
+     AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
+-    HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox, SandboxDelegation, TimeoutUnit,
++    HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox, SandboxDelegation,
+ };
+ use crate::catalogue_attribution::parse_attribution_spec;
+-use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
++use crate::catalogue_hook::{
++    all_registered_events, parse_fail_mode, parse_hook_script, parse_install_layout,
++    parse_registered_timeout_ms, parse_timeout_unit,
++};
+ use crate::catalogue_keys::check_entry_keys;
+ use crate::catalogue_parse_hook::parse_hook_format;
+ use crate::catalogue_routes::{SectionDefault, parse_route_list};
+@@ -230,14 +233,6 @@ pub(crate) fn parse_agent_map(
+     fs_safe::validate_safe_rel_path(&config_rel, false, false, !supported)
+         .map_err(|e| cat_err("GRDR-AGENTS-0004", format!("in agent `{id}`: {e}")))?;
+ 
+-    let timeout_ms = match hook_map.get("timeout_ms") {
+-        None => 250,
+-        Some(v) => v
+-            .as_i64()
+-            .and_then(|n| u32::try_from(n).ok())
+-            .filter(|n| *n > 0 && *n <= 60_000)
+-            .ok_or_else(|| cat_err("GRDR-AGENTS-0004", "invalid hook.timeout_ms"))?,
+-    };
+     let version_field = match hook_map.get("version_field") {
+         None => None,
+         Some(v) => Some(
+@@ -263,13 +258,11 @@ pub(crate) fn parse_agent_map(
+         return Err(cat_err("GRDR-AGENTS-0004", "unsafe registry_subkey"));
+     }
+ 
+-    let timeout_unit = if opt_bool(hook_map, "timeout_unit_secs", false, "GRDR-AGENTS-0004")? {
+-        TimeoutUnit::Seconds
+-    } else {
+-        TimeoutUnit::Milliseconds
+-    };
+     let install_layout = parse_install_layout(hook_map, &id)?;
+     let script = parse_hook_script(hook_map, install_layout, &id)?;
++    let registered_timeout_ms = parse_registered_timeout_ms(hook_map, &id)?;
++    let timeout_unit = parse_timeout_unit(hook_map, &id)?;
++    let (achievable_fail_mode, strict_setting) = parse_fail_mode(hook_map, script.as_deref(), &id)?;
+     let events = hook_event_list(hook_map, "events")?;
+     let format = parse_hook_format(hook_map, install_layout, &id)?;
+     if format.is_some() && !supported {
+@@ -316,9 +309,10 @@ pub(crate) fn parse_agent_map(
+                 "payload_session_keys",
+                 "GRDR-AGENTS-0004",
+             )?,
+-            timeout_ms,
++            registered_timeout_ms,
+             timeout_unit,
+-            fail_mode: opt_str(hook_map, "fail_mode"),
++            achievable_fail_mode,
++            strict_setting,
+             mdm_ids: MdmIds {
+                 plist_domain,
+                 registry_subkey,
+diff --git a/crates/grdr-agents/src/discover.rs b/crates/grdr-agents/src/discover.rs
+index 01865aa94f3fcf6289ef0d02eff6727c80cfc70c..ae18818d5d1b1121e53d6407694017a65399ba85 100644
+--- a/crates/grdr-agents/src/discover.rs
++++ b/crates/grdr-agents/src/discover.rs
+@@ -298,7 +298,8 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
+             .is_some_and(|p| fs.is_regular_file_nofollow(p))
+             || running_proc.is_some();
+         if match_state == Pass1MatchState::InstalledMatched || has_config_or_proc {
+-            let assurance = assurance_for_hook(hook_installed, profile);
++            let assurance =
++                assurance_for_hook(hook_installed, profile, manifest.hook.achievable_fail_mode);
+             agents.push(DiscoveredAgent {
+                 id: format!("agent-{}", manifest.id),
+                 name: manifest.name.clone(),
+@@ -500,6 +501,7 @@ fn failed_discovery_report(
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::catalogue::AchievableFailMode;
+     use crate::test_fs::TestLocalFs;
+     use grdr_model::{AssuranceLevel, ControlStrength};
+     use std::fs;
+@@ -560,7 +562,8 @@ mod tests {
+         assert!(report.mcp_servers.iter().any(|m| m.name == "postgres"));
+         assert!(report.mcp_servers.iter().any(|m| m.name == "docs"));
+ 
+-        let protected = assurance_for_hook(true, InstallProfile::Protected);
++        let protected =
++            assurance_for_hook(true, InstallProfile::Protected, AchievableFailMode::Closed);
+         assert_eq!(protected.control, ControlStrength::None);
+         assert_eq!(protected.level(), AssuranceLevel::Al1Observed);
+ 
+diff --git a/crates/grdr-agents/src/discover_routes.rs b/crates/grdr-agents/src/discover_routes.rs
+index 8e7331882c27924f5d098555a1d4525296187101..8f535bf07cfcd7c6393dc49f96a5ca5d27f88933 100644
+--- a/crates/grdr-agents/src/discover_routes.rs
++++ b/crates/grdr-agents/src/discover_routes.rs
+@@ -17,7 +17,7 @@ use grdr_model::{
+ };
+ use grdr_ports::{LocalFsPort, validate_safe_rel_path};
+ 
+-use crate::catalogue::{AgentManifest, HookInstallLayout};
++use crate::catalogue::{AchievableFailMode, AgentManifest, HookInstallLayout};
+ use crate::install_layout;
+ use crate::parse::{
+     display_path, extract_mcp_servers_by_key, extract_toml_mcp_headers, json_contains_hook_command,
+@@ -308,7 +308,7 @@ pub fn evaluate_hook_assurance(
+     profile: InstallProfile,
+     hook_installed: bool,
+     health: crate::canary::HookHealthState,
+-    fail_closed_declared: bool,
++    achievable_fail_mode: AchievableFailMode,
+     containment: ContainmentTier,
+ ) -> AssuranceRecord {
+     use crate::canary::HookHealthState;
+@@ -339,10 +339,9 @@ pub fn evaluate_hook_assurance(
+             // Doc 07: hooks provide Request-level (AL2) at most once passive canary passes,
+             // never ScopedBoundary (AL3), even under InstallProfile::Protected.
+             if hook_installed && health == HookHealthState::Effective {
+-                let on_failure = if profile == InstallProfile::Protected && fail_closed_declared {
+-                    OnFailure::Closed
+-                } else {
+-                    OnFailure::Open
++                let on_failure = match (profile, achievable_fail_mode) {
++                    (InstallProfile::Protected, AchievableFailMode::Closed) => OnFailure::Closed,
++                    _ => OnFailure::Open,
+                 };
+                 AssuranceRecord {
+                     visibility: Visibility::Claimed,
+@@ -362,7 +361,11 @@ pub fn evaluate_hook_assurance(
+     }
+ }
+ 
+-pub(crate) fn assurance_for_hook(hook_installed: bool, profile: InstallProfile) -> AssuranceRecord {
++pub(crate) fn assurance_for_hook(
++    hook_installed: bool,
++    profile: InstallProfile,
++    achievable_fail_mode: AchievableFailMode,
++) -> AssuranceRecord {
+     // Static discovery only observes installed config entries; live canary corroboration
+     // is required before claiming Request/AL2 effectiveness.
+     let _ = hook_installed;
+@@ -370,7 +373,7 @@ pub(crate) fn assurance_for_hook(hook_installed: bool, profile: InstallProfile)
+         profile,
+         hook_installed,
+         crate::canary::HookHealthState::Configured,
+-        false,
++        achievable_fail_mode,
+         ContainmentTier::HookOnly,
+     )
+ }
+diff --git a/crates/grdr-agents/src/hook_command.rs b/crates/grdr-agents/src/hook_command.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f853f3a4f22f8029abefa415982ffd79465f1f9
+--- /dev/null
++++ b/crates/grdr-agents/src/hook_command.rs
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The command line one hook entry runs, quoted for the shell the agent starts it with.
++
++use crate::catalogue::AgentManifest;
++
++/// Wraps one argument in POSIX single quotes so `/bin/sh` never splits or interprets it.
++pub(crate) fn posix_shell_quote(arg: &str) -> String {
++    let mut out = String::with_capacity(arg.len().saturating_add(2));
++    out.push('\'');
++    for ch in arg.chars() {
++        if ch == '\'' {
++            out.push_str("'\\''");
++        } else {
++            out.push(ch);
++        }
++    }
++    out.push('\'');
++    out
++}
++
++fn is_windows_path(arg: &str) -> bool {
++    let bytes = arg.as_bytes();
++    let has_drive = matches!(bytes, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
++    has_drive || arg.starts_with(r"\\")
++}
++
++/// Quotes one argument for Windows `CommandLineToArgvW` command lines.
++fn windows_double_quote(arg: &str) -> String {
++    let mut out = String::with_capacity(arg.len().saturating_add(2));
++    out.push('"');
++    let mut backslashes = 0usize;
++    for ch in arg.chars() {
++        if ch == '\\' {
++            backslashes = backslashes.saturating_add(1);
++        } else if ch == '"' {
++            for _ in 0..backslashes.saturating_mul(2).saturating_add(1) {
++                out.push('\\');
++            }
++            out.push('"');
++            backslashes = 0;
++        } else {
++            for _ in 0..backslashes {
++                out.push('\\');
++            }
++            out.push(ch);
++            backslashes = 0;
++        }
++    }
++    for _ in 0..backslashes.saturating_mul(2) {
++        out.push('\\');
++    }
++    out.push('"');
++    out
++}
++
++fn quote_if_needed(arg: &str) -> String {
++    let safe = !arg.is_empty()
++        && arg
++            .chars()
++            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@'));
++    if safe {
++        arg.to_owned()
++    } else if cfg!(windows) || is_windows_path(arg) {
++        windows_double_quote(arg)
++    } else {
++        posix_shell_quote(arg)
++    }
++}
++
++/// The command one hook entry runs; `--event` binds the entry's phase so the shim never has to
++/// infer pre-action or post-action from the payload alone. Elements with whitespace or shell
++/// metacharacters are double-quoted on Windows (or for Windows paths) and POSIX-single-quoted otherwise.
++pub(crate) fn format_hook_command(
++    manifest: &AgentManifest,
++    hook_command: &str,
++    event_key: &str,
++) -> String {
++    hook_command_argv(manifest, hook_command, event_key)
++        .into_iter()
++        .map(|arg| quote_if_needed(&arg))
++        .collect::<Vec<_>>()
++        .join(" ")
++}
++
++/// The same command as separate arguments, for an agent that starts it without a shell.
++pub(crate) fn hook_command_argv(
++    manifest: &AgentManifest,
++    hook_command: &str,
++    event_key: &str,
++) -> Vec<String> {
++    vec![
++        hook_command.to_owned(),
++        "--agent".to_owned(),
++        manifest.id.clone(),
++        "--event".to_owned(),
++        event_key.to_owned(),
++    ]
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::catalogue::AgentCatalogue;
++
++    const HOOK: &str = "/opt/grdr/grdr-hook";
++
++    fn claude() -> AgentManifest {
++        AgentCatalogue::embedded()
++            .unwrap()
++            .resolve("claude-code")
++            .unwrap()
++            .clone()
++    }
++
++    #[test]
++    fn format_hook_command_quotes_spaces_and_shell_metacharacters() {
++        let manifest = claude();
++        assert_eq!(
++            format_hook_command(&manifest, HOOK, "PreToolUse"),
++            "/opt/grdr/grdr-hook --agent claude-code --event PreToolUse"
++        );
++        let tricky = "/opt/My Hooks/grdr's; $(id)/grdr-hook";
++        let formatted = format_hook_command(&manifest, tricky, "PreToolUse");
++        if cfg!(windows) {
++            assert_eq!(
++                formatted,
++                "\"/opt/My Hooks/grdr's; $(id)/grdr-hook\" --agent claude-code --event PreToolUse"
++            );
++        } else {
++            assert_eq!(
++                formatted,
++                "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook' --agent claude-code --event PreToolUse"
++            );
++        }
++        assert_eq!(
++            posix_shell_quote(tricky),
++            "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook'"
++        );
++        let win_path = r"C:\Program Files\grdr\grdr-hook.exe";
++        assert_eq!(
++            format_hook_command(&manifest, win_path, "PreToolUse"),
++            "\"C:\\Program Files\\grdr\\grdr-hook.exe\" --agent claude-code --event PreToolUse"
++        );
++        assert_eq!(
++            windows_double_quote(r#"C:\a\"b\grdr-hook.exe"#),
++            r#""C:\a\\\"b\grdr-hook.exe""#
++        );
++    }
++}
+diff --git a/crates/grdr-agents/src/hook_handler.rs b/crates/grdr-agents/src/hook_handler.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b60383883125ba8e4eeb3d8ae294f387c05fbd47
+--- /dev/null
++++ b/crates/grdr-agents/src/hook_handler.rs
+@@ -0,0 +1,89 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The fields the installer owns on each hook handler beside its command: the wait the agent gives
++//! the hook and the agent's own setting that stops the action when the hook gives no answer.
++
++use serde_json::{Map, Value};
++
++use crate::catalogue::{AgentManifest, HookSettingValue, StrictSetting, TimeoutUnit};
++
++const TIMEOUT_KEY: &str = "timeout";
++
++/// The wait written into the agent's hook entry, in the agent's own unit, or `None` when the
++/// entry has no timeout field. A unit of whole seconds rounds up so the wait never shrinks.
++pub(crate) fn written_timeout(manifest: &AgentManifest) -> Option<u32> {
++    match manifest.hook.timeout_unit {
++        TimeoutUnit::Seconds => Some(manifest.hook.registered_timeout_ms.div_ceil(1000).max(1)),
++        TimeoutUnit::Milliseconds => Some(manifest.hook.registered_timeout_ms),
++        TimeoutUnit::NotWritten => None,
++    }
++}
++
++/// The wait the agent actually gives the hook, in milliseconds.
++#[must_use]
++pub fn written_timeout_ms(manifest: &AgentManifest) -> Option<u32> {
++    let written = written_timeout(manifest)?;
++    match manifest.hook.timeout_unit {
++        TimeoutUnit::Seconds => written.checked_mul(1000),
++        TimeoutUnit::Milliseconds | TimeoutUnit::NotWritten => Some(written),
++    }
++}
++
++/// Writes the registered wait and the strict setting into one handler object.
++pub(crate) fn apply_owned_settings(handler: &mut Map<String, Value>, manifest: &AgentManifest) {
++    if let Some(timeout) = written_timeout(manifest) {
++        handler.insert(TIMEOUT_KEY.into(), Value::from(timeout));
++    }
++    if let Some(strict) = &manifest.hook.strict_setting {
++        set_path(handler, &strict.key, setting_json(strict));
++    }
++}
++
++/// Whether the handler already carries exactly what [`apply_owned_settings`] would write.
++pub(crate) fn owned_settings_current(
++    handler: &Map<String, Value>,
++    manifest: &AgentManifest,
++) -> bool {
++    let timeout_current = written_timeout(manifest)
++        .is_none_or(|timeout| handler.get(TIMEOUT_KEY) == Some(&Value::from(timeout)));
++    let strict_current = manifest
++        .hook
++        .strict_setting
++        .as_ref()
++        .is_none_or(|strict| get_path(handler, &strict.key) == Some(&setting_json(strict)));
++    timeout_current && strict_current
++}
++
++fn setting_json(setting: &StrictSetting) -> Value {
++    match &setting.value {
++        HookSettingValue::Flag(flag) => Value::Bool(*flag),
++        HookSettingValue::Text(text) => Value::String(text.clone()),
++    }
++}
++
++fn set_path(map: &mut Map<String, Value>, path: &str, value: Value) {
++    match path.split_once('.') {
++        None => {
++            map.insert(path.to_owned(), value);
++        }
++        Some((head, rest)) => {
++            let child = map
++                .entry(head.to_owned())
++                .or_insert_with(|| Value::Object(Map::new()));
++            if !child.is_object() {
++                *child = Value::Object(Map::new());
++            }
++            if let Some(child_map) = child.as_object_mut() {
++                set_path(child_map, rest, value);
++            }
++        }
++    }
++}
++
++fn get_path<'a>(map: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
++    match path.split_once('.') {
++        None => map.get(path),
++        Some((head, rest)) => get_path(map.get(head)?.as_object()?, rest),
++    }
++}
+diff --git a/crates/grdr-agents/src/install.rs b/crates/grdr-agents/src/install.rs
+index 8e200e90771e4948d8eb89cd4500dd894848b764..f85cf427802e151448ab57303a65a3ce787611ad 100644
+--- a/crates/grdr-agents/src/install.rs
++++ b/crates/grdr-agents/src/install.rs
+@@ -13,7 +13,7 @@ use serde_json::Value;
+ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
+ 
+ use crate::canary::HookHealthState;
+-use crate::catalogue::{AgentCatalogue, AgentManifest, HookInstallLayout};
++use crate::catalogue::{AchievableFailMode, AgentCatalogue, AgentManifest, HookInstallLayout};
+ use crate::hook_dialects::HookFormatState;
+ use crate::install_audit::audit_installed_entries;
+ use crate::install_entries::{
+@@ -57,6 +57,9 @@ pub struct HookStatusReport {
+     pub agent: String,
+     pub state: HookInstallState,
+     pub health: HookHealthState,
++    /// Whether the agent itself stops the action when the hook gives no answer. `Open` means Block
++    /// is a request unless a sensor or sandbox backs it.
++    pub achievable_fail_mode: AchievableFailMode,
+     pub installed: bool,
+     pub config_path: PathBuf,
+     #[serde(default)]
+@@ -227,6 +230,7 @@ pub fn hook_status_with_catalogue(
+         agent: manifest.id.clone(),
+         state,
+         health,
++        achievable_fail_mode: manifest.hook.achievable_fail_mode,
+         installed,
+         config_path,
+         stale_matcher,
+diff --git a/crates/grdr-agents/src/install_audit.rs b/crates/grdr-agents/src/install_audit.rs
+index b310f9c1a9288568e4abecfbba28324cad997882..014dcd05e8dd27b339052532640c6695efe0cfe4 100644
+--- a/crates/grdr-agents/src/install_audit.rs
++++ b/crates/grdr-agents/src/install_audit.rs
+@@ -6,7 +6,8 @@
+ use serde_json::Value;
+ 
+ use crate::catalogue::{AgentManifest, HookEntryStyle};
+-use crate::install_entries::format_hook_command;
++use crate::hook_command::format_hook_command;
++use crate::hook_handler::owned_settings_current;
+ use crate::parse::{json_value_contains_hook_command, runs_hook_command};
+ 
+ const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
+@@ -52,23 +53,32 @@ fn command_has_expected_binding(
+     actual_tokens.len() >= expected_tokens.len() && actual_tokens.ends_with(flag_tokens)
+ }
+ 
+-fn our_commands_have_binding(
++/// Whether every handler of ours in the entry has the event binding and the settings the
++/// installer owns.
++fn our_handlers_are_current(
+     item: &Value,
+     hook_command: &str,
+     manifest: &AgentManifest,
+     event_key: &str,
+ ) -> bool {
+     match item {
+-        Value::Object(map) => map.iter().all(|(key, val)| {
+-            if COMMAND_KEYS.contains(&key.as_str()) && runs_hook_command(val, hook_command) {
+-                command_has_expected_binding(val, hook_command, manifest, event_key)
+-            } else {
+-                our_commands_have_binding(val, hook_command, manifest, event_key)
+-            }
+-        }),
++        Value::Object(map) => {
++            let is_ours = map.iter().any(|(key, val)| {
++                COMMAND_KEYS.contains(&key.as_str()) && runs_hook_command(val, hook_command)
++            });
++            (!is_ours || owned_settings_current(map, manifest))
++                && map.iter().all(|(key, val)| {
++                    if COMMAND_KEYS.contains(&key.as_str()) && runs_hook_command(val, hook_command)
++                    {
++                        command_has_expected_binding(val, hook_command, manifest, event_key)
++                    } else {
++                        our_handlers_are_current(val, hook_command, manifest, event_key)
++                    }
++                })
++        }
+         Value::Array(items) => items
+             .iter()
+-            .all(|val| our_commands_have_binding(val, hook_command, manifest, event_key)),
++            .all(|val| our_handlers_are_current(val, hook_command, manifest, event_key)),
+         _ => true,
+     }
+ }
+@@ -103,7 +113,7 @@ pub(crate) fn audit_installed_entries(
+             .any(|item| !entry_matcher_matches(item, expected_matcher));
+         let binding_stale = ours
+             .iter()
+-            .any(|item| !our_commands_have_binding(item, hook_command, manifest, event_key));
++            .any(|item| !our_handlers_are_current(item, hook_command, manifest, event_key));
+         if matcher_stale {
+             audit.stale_matcher = true;
+         }
+diff --git a/crates/grdr-agents/src/install_entries.rs b/crates/grdr-agents/src/install_entries.rs
+index d74b938462afea5b7d27e9014a945615e75d707e..84d034d23f9f5ed810c680f2e25390089c346f62 100644
+--- a/crates/grdr-agents/src/install_entries.rs
++++ b/crates/grdr-agents/src/install_entries.rs
+@@ -9,7 +9,9 @@ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
+ use serde::{Deserialize, Serialize};
+ use serde_json::{Map, Value, json};
+ 
+-use crate::catalogue::{AgentCatalogue, AgentManifest, HookEntryStyle, TimeoutUnit};
++use crate::catalogue::{AgentCatalogue, AgentManifest, HookEntryStyle};
++use crate::hook_command::format_hook_command;
++use crate::hook_handler::{apply_owned_settings, owned_settings_current, written_timeout_ms};
+ use crate::install_audit::{entry_matcher_matches, expected_matcher_for};
+ use crate::json_edit::insert_array_entries_preserving_spans;
+ use crate::parse::{json_value_contains_hook_command, runs_hook_command};
+@@ -190,7 +192,7 @@ fn plan_event_entries(
+         let state = if ours.peek().is_none() {
+             EntryState::Missing
+         } else if ours.all(|item| {
+-            our_commands_are(item, hook_command, &expected)
++            our_handlers_are_current(item, manifest, hook_command, &expected)
+                 && entry_matcher_matches(item, expected_matcher)
+         }) {
+             EntryState::Current
+@@ -202,39 +204,66 @@ fn plan_event_entries(
+     Ok(plan)
+ }
+ 
+-/// Whether every command in the entry that runs `hook_command` is exactly `expected`.
+-fn our_commands_are(item: &Value, hook_command: &str, expected: &str) -> bool {
++fn is_our_command(key: &str, val: &Value, hook_command: &str) -> bool {
++    COMMAND_KEYS.contains(&key) && runs_hook_command(val, hook_command)
++}
++
++/// Whether every handler in the entry that runs `hook_command` has exactly the `expected` command
++/// and the settings the installer owns.
++fn our_handlers_are_current(
++    item: &Value,
++    manifest: &AgentManifest,
++    hook_command: &str,
++    expected: &str,
++) -> bool {
+     match item {
+-        Value::Object(map) => map.iter().all(|(key, val)| {
+-            if COMMAND_KEYS.contains(&key.as_str()) && runs_hook_command(val, hook_command) {
+-                val.as_str().is_some_and(|text| text.trim() == expected)
+-            } else {
+-                our_commands_are(val, hook_command, expected)
+-            }
+-        }),
++        Value::Object(map) => {
++            let is_ours = map
++                .iter()
++                .any(|(key, val)| is_our_command(key, val, hook_command));
++            (!is_ours || owned_settings_current(map, manifest))
++                && map.iter().all(|(key, val)| {
++                    if is_our_command(key, val, hook_command) {
++                        val.as_str().is_some_and(|text| text.trim() == expected)
++                    } else {
++                        our_handlers_are_current(val, manifest, hook_command, expected)
++                    }
++                })
++        }
+         Value::Array(items) => items
+             .iter()
+-            .all(|val| our_commands_are(val, hook_command, expected)),
++            .all(|val| our_handlers_are_current(val, manifest, hook_command, expected)),
+         _ => true,
+     }
+ }
+ 
+-/// Points every command in the entry that runs `hook_command` at `expected`, keeping the entry's
+-/// other fields and any other hooks it holds.
+-fn rewrite_our_commands(item: &mut Value, hook_command: &str, expected: &str) {
++/// Points every handler in the entry that runs `hook_command` at `expected` and the settings the
++/// installer owns, keeping the entry's other fields and any other hooks it holds.
++fn rewrite_our_handlers(
++    item: &mut Value,
++    manifest: &AgentManifest,
++    hook_command: &str,
++    expected: &str,
++) {
+     match item {
+         Value::Object(map) => {
++            let is_ours = map
++                .iter()
++                .any(|(key, val)| is_our_command(key, val, hook_command));
+             for (key, val) in map.iter_mut() {
+-                if COMMAND_KEYS.contains(&key.as_str()) && runs_hook_command(val, hook_command) {
++                if is_our_command(key, val, hook_command) {
+                     *val = Value::String(expected.to_owned());
+                 } else {
+-                    rewrite_our_commands(val, hook_command, expected);
++                    rewrite_our_handlers(val, manifest, hook_command, expected);
+                 }
+             }
++            if is_ours {
++                apply_owned_settings(map, manifest);
++            }
+         }
+         Value::Array(items) => {
+             for val in items {
+-                rewrite_our_commands(val, hook_command, expected);
++                rewrite_our_handlers(val, manifest, hook_command, expected);
+             }
+         }
+         _ => {}
+@@ -312,7 +341,7 @@ fn rewrite_event_entries(
+                 needs_split_entry = true;
+                 continue;
+             }
+-            rewrite_our_commands(item, hook_command, &expected);
++            rewrite_our_handlers(item, manifest, hook_command, &expected);
+             if let Some(matcher) = expected_matcher
+                 && let Some(obj) = item.as_object_mut()
+             {
+@@ -346,16 +375,14 @@ fn merge_new_hook_entries(
+         .ok_or_else(|| format!("`{root_key}` field must be a JSON object"))?;
+ 
+     let mut added = Vec::new();
+-    for event_key in &manifest.hook.events {
+-        if !hooks_obj.contains_key(event_key.as_str()) {
+-            hooks_obj.insert(event_key.clone(), Value::Array(Vec::new()));
+-        }
++    for (event_key, entry) in hook_registrations(manifest, hook_command) {
+         let arr = hooks_obj
+-            .get_mut(event_key.as_str())
+-            .and_then(Value::as_array_mut)
++            .entry(event_key.clone())
++            .or_insert_with(|| Value::Array(Vec::new()))
++            .as_array_mut()
+             .ok_or_else(|| format!("`{root_key}.{event_key}` must be a JSON array"))?;
+-        arr.push(build_entry_for_manifest(manifest, hook_command, event_key));
+-        added.push(event_key.clone());
++        arr.push(entry);
++        added.push(event_key);
+     }
+     Ok(added)
+ }
+@@ -385,100 +412,6 @@ pub(crate) fn remove_grdr_entries(
+     changed
+ }
+ 
+-/// Wraps one argument in POSIX single quotes so `/bin/sh` never splits or interprets it.
+-pub(crate) fn posix_shell_quote(arg: &str) -> String {
+-    let mut out = String::with_capacity(arg.len().saturating_add(2));
+-    out.push('\'');
+-    for ch in arg.chars() {
+-        if ch == '\'' {
+-            out.push_str("'\\''");
+-        } else {
+-            out.push(ch);
+-        }
+-    }
+-    out.push('\'');
+-    out
+-}
+-
+-fn is_windows_path(arg: &str) -> bool {
+-    let bytes = arg.as_bytes();
+-    let has_drive = matches!(bytes, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
+-    has_drive || arg.starts_with(r"\\")
+-}
+-
+-/// Quotes one argument for Windows `CommandLineToArgvW` command lines.
+-fn windows_double_quote(arg: &str) -> String {
+-    let mut out = String::with_capacity(arg.len().saturating_add(2));
+-    out.push('"');
+-    let mut backslashes = 0usize;
+-    for ch in arg.chars() {
+-        if ch == '\\' {
+-            backslashes = backslashes.saturating_add(1);
+-        } else if ch == '"' {
+-            for _ in 0..backslashes.saturating_mul(2).saturating_add(1) {
+-                out.push('\\');
+-            }
+-            out.push('"');
+-            backslashes = 0;
+-        } else {
+-            for _ in 0..backslashes {
+-                out.push('\\');
+-            }
+-            out.push(ch);
+-            backslashes = 0;
+-        }
+-    }
+-    for _ in 0..backslashes.saturating_mul(2) {
+-        out.push('\\');
+-    }
+-    out.push('"');
+-    out
+-}
+-
+-fn quote_if_needed(arg: &str) -> String {
+-    let safe = !arg.is_empty()
+-        && arg
+-            .chars()
+-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@'));
+-    if safe {
+-        arg.to_owned()
+-    } else if cfg!(windows) || is_windows_path(arg) {
+-        windows_double_quote(arg)
+-    } else {
+-        posix_shell_quote(arg)
+-    }
+-}
+-
+-/// The command one hook entry runs; `--event` binds the entry's phase so the shim never has to
+-/// infer pre-action or post-action from the payload alone. Elements with whitespace or shell
+-/// metacharacters are double-quoted on Windows (or for Windows paths) and POSIX-single-quoted otherwise.
+-pub(crate) fn format_hook_command(
+-    manifest: &AgentManifest,
+-    hook_command: &str,
+-    event_key: &str,
+-) -> String {
+-    hook_command_argv(manifest, hook_command, event_key)
+-        .into_iter()
+-        .map(|arg| quote_if_needed(&arg))
+-        .collect::<Vec<_>>()
+-        .join(" ")
+-}
+-
+-/// The same command as separate arguments, for an agent that starts it without a shell.
+-pub(crate) fn hook_command_argv(
+-    manifest: &AgentManifest,
+-    hook_command: &str,
+-    event_key: &str,
+-) -> Vec<String> {
+-    vec![
+-        hook_command.to_owned(),
+-        "--agent".to_owned(),
+-        manifest.id.clone(),
+-        "--event".to_owned(),
+-        event_key.to_owned(),
+-    ]
+-}
+-
+ pub(crate) fn build_entry_for_manifest(
+     manifest: &AgentManifest,
+     hook_command: &str,
+@@ -486,17 +419,21 @@ pub(crate) fn build_entry_for_manifest(
+ ) -> Value {
+     let command = format_hook_command(manifest, hook_command, event_key);
+     match manifest.hook.entry_style {
+-        HookEntryStyle::CommandItem => json!({ "command": command }),
++        HookEntryStyle::CommandItem => {
++            let mut handler = Map::new();
++            handler.insert("command".into(), json!(command));
++            apply_owned_settings(&mut handler, manifest);
++            Value::Object(handler)
++        }
+         HookEntryStyle::MatcherHooks | HookEntryStyle::TomlHook | HookEntryStyle::None => {
+             let matcher = manifest.hook.matcher.as_deref().unwrap_or(".*");
+-            let timeout = written_timeout(manifest);
+             let mut inner = Map::new();
+             if let Some(name) = &manifest.hook.entry_name {
+                 inner.insert("name".into(), json!(name));
+             }
+             inner.insert("type".into(), json!("command"));
+             inner.insert("command".into(), json!(command));
+-            inner.insert("timeout".into(), json!(timeout));
++            apply_owned_settings(&mut inner, manifest);
+             json!({
+                 "matcher": matcher,
+                 "hooks": [Value::Object(inner)],
+@@ -505,23 +442,29 @@ pub(crate) fn build_entry_for_manifest(
+     }
+ }
+ 
+-fn written_timeout(manifest: &AgentManifest) -> u32 {
+-    match manifest.hook.timeout_unit {
+-        TimeoutUnit::Seconds => manifest.hook.timeout_ms.div_ceil(1000).max(1),
+-        TimeoutUnit::Milliseconds => manifest.hook.timeout_ms,
+-    }
++/// One entry per event in `hook.events`: the single place that decides what is registered, shared by
++/// the installer and the managed-profile renderer.
++pub(crate) fn hook_registrations(
++    manifest: &AgentManifest,
++    hook_command: &str,
++) -> Vec<(String, Value)> {
++    manifest
++        .hook
++        .events
++        .iter()
++        .map(|event| {
++            (
++                event.clone(),
++                build_entry_for_manifest(manifest, hook_command, event),
++            )
++        })
++        .collect()
+ }
+ 
+ pub(crate) fn timeout_rounding(manifest: &AgentManifest) -> Option<HookTimeoutRounding> {
+-    if manifest.hook.entry_style == HookEntryStyle::CommandItem {
+-        return None;
+-    }
+-    let written_ms = match manifest.hook.timeout_unit {
+-        TimeoutUnit::Seconds => written_timeout(manifest).saturating_mul(1000),
+-        TimeoutUnit::Milliseconds => return None,
+-    };
+-    (written_ms != manifest.hook.timeout_ms).then_some(HookTimeoutRounding {
+-        declared_ms: manifest.hook.timeout_ms,
++    let written_ms = written_timeout_ms(manifest)?;
++    (written_ms != manifest.hook.registered_timeout_ms).then_some(HookTimeoutRounding {
++        declared_ms: manifest.hook.registered_timeout_ms,
+         written_ms,
+     })
+ }
+@@ -615,39 +558,4 @@ mod tests {
+             assert_eq!(again, MergeOutcome::AlreadyPresent, "{id}");
+         }
+     }
+-
+-    #[test]
+-    fn format_hook_command_quotes_spaces_and_shell_metacharacters() {
+-        let manifest = claude();
+-        assert_eq!(
+-            format_hook_command(&manifest, HOOK, "PreToolUse"),
+-            "/opt/grdr/grdr-hook --agent claude-code --event PreToolUse"
+-        );
+-        let tricky = "/opt/My Hooks/grdr's; $(id)/grdr-hook";
+-        let formatted = format_hook_command(&manifest, tricky, "PreToolUse");
+-        if cfg!(windows) {
+-            assert_eq!(
+-                formatted,
+-                "\"/opt/My Hooks/grdr's; $(id)/grdr-hook\" --agent claude-code --event PreToolUse"
+-            );
+-        } else {
+-            assert_eq!(
+-                formatted,
+-                "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook' --agent claude-code --event PreToolUse"
+-            );
+-        }
+-        assert_eq!(
+-            posix_shell_quote(tricky),
+-            "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook'"
+-        );
+-        let win_path = r"C:\Program Files\grdr\grdr-hook.exe";
+-        assert_eq!(
+-            format_hook_command(&manifest, win_path, "PreToolUse"),
+-            "\"C:\\Program Files\\grdr\\grdr-hook.exe\" --agent claude-code --event PreToolUse"
+-        );
+-        assert_eq!(
+-            windows_double_quote(r#"C:\a\"b\grdr-hook.exe"#),
+-            r#""C:\a\\\"b\grdr-hook.exe""#
+-        );
+-    }
+ }
+diff --git a/crates/grdr-agents/src/install_layout.rs b/crates/grdr-agents/src/install_layout.rs
+index 13f1342a583c1fb8807bcc143323d769b9303065..46d2fe9e27fd652ff934e733ce572a674083c467 100644
+--- a/crates/grdr-agents/src/install_layout.rs
++++ b/crates/grdr-agents/src/install_layout.rs
+@@ -11,10 +11,9 @@ use grdr_ports::{LocalFsPort, RegularEntryKind};
+ 
+ use crate::canary::HookHealthState;
+ use crate::catalogue::{AgentManifest, HookInstallLayout, embedded_hook_script};
++use crate::hook_command::{hook_command_argv, posix_shell_quote};
+ use crate::install::{HookDryRunDiff, HookInstallReport, HookTargetKind, InstallOutcome};
+-use crate::install_entries::{
+-    MAX_CONFIG_BYTES, hook_command_argv, posix_shell_quote, safe_join_home, validate_hook_command,
+-};
++use crate::install_entries::{MAX_CONFIG_BYTES, safe_join_home, validate_hook_command};
+ use crate::install_journal::{
+     HookBackupJournal, LayoutFileRecord, PriorFile, content_sha256_hex, read_layout_journal,
+     write_layout_journal,
+@@ -26,8 +25,6 @@ const EVENT_JSON_PLACEHOLDER: &str = "{event_json}";
+ const TIMEOUT_MS_PLACEHOLDER: &str = "{timeout_ms}";
+ const MANAGED_MARKER_SH: &str = "# grdr-managed-hook";
+ const MANAGED_MARKER_JS: &str = "// grdr-managed-hook";
+-/// Defensive ceiling above `grdr-hook`'s 2 s `shim_hang_max` (`docs/design/07` section 4).
+-const DEFENSIVE_PLUGIN_TIMEOUT_MS: u32 = 5_000;
+ 
+ /// How a file on disk compares with what the installer would write now.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -288,7 +285,7 @@ fn plan_files(
+                 .map_err(|e| format!("failed encoding hook command: {e}"))?;
+             let event_json = serde_json::to_string(event)
+                 .map_err(|e| format!("failed encoding hook event: {e}"))?;
+-            let timeout_ms = manifest.hook.timeout_ms.max(DEFENSIVE_PLUGIN_TIMEOUT_MS);
++            let timeout_ms = manifest.hook.registered_timeout_ms;
+             let content = script
+                 .replace(ARGV_JSON_PLACEHOLDER, &argv_json)
+                 .replace(EVENT_JSON_PLACEHOLDER, &event_json)
+diff --git a/crates/grdr-agents/src/lib.rs b/crates/grdr-agents/src/lib.rs
+index d76153ecac6c67387f2d218f346250fb0281586a..7f54511bc9f7c4f668a29edede26abd5693a5fcb 100644
+--- a/crates/grdr-agents/src/lib.rs
++++ b/crates/grdr-agents/src/lib.rs
+@@ -32,7 +32,9 @@ mod endpoints_pack;
+ mod fs_safe;
+ pub mod hook_codec;
+ mod hook_codec_fields;
++mod hook_command;
+ pub mod hook_dialects;
++mod hook_handler;
+ mod hook_search;
+ pub mod importers;
+ mod inspection_engine;
+@@ -84,11 +86,12 @@ pub use canary::{
+     verify_hook_canary_exec, verify_hook_canary_with_passive,
+ };
+ pub use catalogue::{
+-    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentIcon,
+-    AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
+-    BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat,
+-    HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, MdmIds, NativeSandbox,
+-    ObserveResponse, SandboxDelegation, SharedHostSurfaceSpec, TimeoutUnit,
++    AchievableFailMode, AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec,
++    AgentCatalogue, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute,
++    ArtifactRouteMode, BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
++    HookEntryStyle, HookFormat, HookInstallLayout, HookSettingValue, HookSpec, HostPlatform,
++    MacosSandbox, MdmIds, NativeSandbox, ObserveResponse, SandboxDelegation, SharedHostSurfaceSpec,
++    StrictSetting, TimeoutUnit,
+ };
+ pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
+ pub use discover::{
+@@ -111,6 +114,7 @@ pub use hook_dialects::{
+     HookDialectSpec, HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat,
+     SESSION_SLOT,
+ };
++pub use hook_handler::written_timeout_ms;
+ pub use importers::{
+     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,
+     import_uber_adr_signatures, lint_catalogue_pack_yaml, lint_cedar_block_on_advisory,
+diff --git a/crates/grdr-agents/src/mdm_render.rs b/crates/grdr-agents/src/mdm_render.rs
+index 3a3d1f21f78dc85849da346d5f57af0949ff0171..1f1edaa0a8a703e1480fd6c67568d529de2387e2 100644
+--- a/crates/grdr-agents/src/mdm_render.rs
++++ b/crates/grdr-agents/src/mdm_render.rs
+@@ -5,10 +5,12 @@
+ 
+ use grdr_model::CodedError;
+ use serde::{Deserialize, Serialize};
+-use serde_json::json;
++use serde_json::{Map, Value, json};
+ 
+-use crate::catalogue::{AgentManifest, HookInstallLayout};
+-use crate::install_entries::{build_entry_for_manifest, format_hook_command};
++use crate::catalogue::{AgentManifest, HookInstallLayout, HookSettingValue};
++use crate::hook_command::format_hook_command;
++use crate::hook_handler::written_timeout;
++use crate::install_entries::hook_registrations;
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+@@ -20,6 +22,12 @@ pub enum MdmTemplateFormat {
+     Jamf,
+ }
+ 
++/// One registered event as a policy template carries it: scalar fields in a fixed order.
++struct MdmHook {
++    event: String,
++    fields: Vec<(&'static str, String)>,
++}
++
+ pub fn render_mdm_snippet(
+     manifest: &AgentManifest,
+     hook_command: &str,
+@@ -46,15 +54,8 @@ pub fn render_mdm_snippet(
+         manifest.hook.root_key.as_str()
+     };
+     validate_mdm_scalar("hook.root_key", root_key)?;
+-    let primary_event = manifest
+-        .hook
+-        .events
+-        .first()
+-        .map(String::as_str)
+-        .unwrap_or("PreToolUse");
+-    validate_mdm_scalar("hook.event", primary_event)?;
++    let hooks = mdm_hooks(manifest, hook_command)?;
+ 
+-    let cmd = format_hook_command(manifest, hook_command, primary_event);
+     let default_domain = format!("{}.agent", brand.os_identity.macos_agent_label);
+     let default_subkey = format!(
+         r"Software\Policies\{}\Agent",
+@@ -63,74 +64,118 @@ pub fn render_mdm_snippet(
+ 
+     match format {
+         MdmTemplateFormat::Json => {
+-            let entry = build_entry_for_manifest(manifest, hook_command, primary_event);
+-            let payload = match manifest.hook.version_field {
+-                Some(ver) => json!({
+-                    "version": ver,
+-                    root_key: {
+-                        primary_event: [entry]
+-                    }
+-                }),
+-                None => json!({
+-                    root_key: {
+-                        primary_event: [entry]
+-                    }
+-                }),
+-            };
++            let mut events = Map::new();
++            for (event, entry) in hook_registrations(manifest, hook_command) {
++                events.insert(event, Value::Array(vec![entry]));
++            }
++            let mut payload = Map::new();
++            if let Some(ver) = manifest.hook.version_field {
++                payload.insert("version".into(), json!(ver));
++            }
++            payload.insert(root_key.to_owned(), Value::Object(events));
+             serde_json::to_string_pretty(&payload).map_err(|e| mdm_err(e.to_string()))
+         }
+         MdmTemplateFormat::Plist => {
+-            let domain = manifest
+-                .hook
+-                .mdm_ids
+-                .plist_domain
+-                .as_deref()
+-                .unwrap_or(&default_domain);
+-            validate_plist_domain(domain)?;
+-            Ok(render_macos_plist(domain, primary_event, &cmd))
++            let domain = plist_domain(manifest, &default_domain)?;
++            Ok(render_macos_plist(domain, &hooks))
+         }
+         MdmTemplateFormat::Jamf => {
+-            let domain = manifest
+-                .hook
+-                .mdm_ids
+-                .plist_domain
+-                .as_deref()
+-                .unwrap_or(&default_domain);
+-            validate_plist_domain(domain)?;
+-            Ok(render_jamf_mobileconfig(domain, primary_event, &cmd))
++            let domain = plist_domain(manifest, &default_domain)?;
++            Ok(render_jamf_mobileconfig(domain, &hooks))
+         }
+         MdmTemplateFormat::Reg => {
+-            let subkey = manifest
+-                .hook
+-                .mdm_ids
+-                .registry_subkey
+-                .as_deref()
+-                .unwrap_or(&default_subkey);
+-            validate_reg_subkey(subkey)?;
+-            Ok(render_windows_reg(subkey, primary_event, &cmd))
++            let subkey = registry_subkey(manifest, &default_subkey)?;
++            Ok(render_windows_reg(subkey, &hooks))
+         }
+         MdmTemplateFormat::Intune => {
+-            let subkey = manifest
+-                .hook
+-                .mdm_ids
+-                .registry_subkey
+-                .as_deref()
+-                .unwrap_or(&default_subkey);
+-            validate_reg_subkey(subkey)?;
++            let subkey = registry_subkey(manifest, &default_subkey)?;
+             let segment = manifest.id.replace('-', "_");
+             validate_oma_uri_segment(&segment)?;
+             let oma_uri = format!("./Device/Vendor/MSFT/Policy/Config/{segment}/HookCommand");
++            let entries: Vec<Value> = hooks
++                .iter()
++                .map(|hook| {
++                    let entry: Map<String, Value> = hook_fields(hook)
++                        .map(|(name, value)| (name.to_owned(), json!(value)))
++                        .collect();
++                    Value::Object(entry)
++                })
++                .collect();
+             let payload = json!({
+                 "omaUri": oma_uri,
+                 "registryPath": format!("HKLM\\{subkey}"),
+-                "event": primary_event,
+-                "command": cmd
++                "hooks": entries
+             });
+             serde_json::to_string_pretty(&payload).map_err(|e| mdm_err(e.to_string()))
+         }
+     }
+ }
+ 
++/// Every event in `hook.events` with its command, wait and strict setting, checked for characters
++/// a template cannot carry.
++fn mdm_hooks(manifest: &AgentManifest, hook_command: &str) -> Result<Vec<MdmHook>, CodedError> {
++    let mut hooks = Vec::with_capacity(manifest.hook.events.len());
++    for event in &manifest.hook.events {
++        validate_mdm_scalar("hook.event", event)?;
++        let mut fields = vec![
++            ("HookEvent", event.clone()),
++            (
++                "HookCommand",
++                format_hook_command(manifest, hook_command, event),
++            ),
++        ];
++        if let Some(timeout) = written_timeout(manifest) {
++            fields.push(("HookTimeout", timeout.to_string()));
++        }
++        if let Some(strict) = &manifest.hook.strict_setting {
++            fields.push(("HookStrictKey", strict.key.clone()));
++            fields.push((
++                "HookStrictValue",
++                match &strict.value {
++                    HookSettingValue::Flag(flag) => flag.to_string(),
++                    HookSettingValue::Text(text) => text.clone(),
++                },
++            ));
++        }
++        for (_, value) in &fields {
++            validate_mdm_scalar("hook field", value)?;
++        }
++        hooks.push(MdmHook {
++            event: event.clone(),
++            fields,
++        });
++    }
++    Ok(hooks)
++}
++
++fn plist_domain<'a>(
++    manifest: &'a AgentManifest,
++    default_domain: &'a str,
++) -> Result<&'a str, CodedError> {
++    let domain = manifest
++        .hook
++        .mdm_ids
++        .plist_domain
++        .as_deref()
++        .unwrap_or(default_domain);
++    validate_plist_domain(domain)?;
++    Ok(domain)
++}
++
++fn registry_subkey<'a>(
++    manifest: &'a AgentManifest,
++    default_subkey: &'a str,
++) -> Result<&'a str, CodedError> {
++    let subkey = manifest
++        .hook
++        .mdm_ids
++        .registry_subkey
++        .as_deref()
++        .unwrap_or(default_subkey);
++    validate_reg_subkey(subkey)?;
++    Ok(subkey)
++}
++
+ fn mdm_err(msg: impl Into<String>) -> CodedError {
+     CodedError::new(
+         "GRDR-AGENTS-0006",
+@@ -200,30 +245,65 @@ fn validate_oma_uri_segment(seg: &str) -> Result<(), CodedError> {
+     Ok(())
+ }
+ 
+-fn render_macos_plist(domain: &str, event: &str, command: &str) -> String {
++fn plist_dict<'a>(fields: impl Iterator<Item = (&'a str, &'a str)>, indent: &str) -> String {
++    let mut out = format!("{indent}<dict>\n");
++    for (name, value) in fields {
++        out.push_str(&format!(
++            "{indent}  <key>{name}</key>\n{indent}  <string>{}</string>\n",
++            escape_xml(value)
++        ));
++    }
++    out.push_str(&format!("{indent}</dict>\n"));
++    out
++}
++
++fn hook_fields(hook: &MdmHook) -> impl Iterator<Item = (&str, &str)> {
++    hook.fields
++        .iter()
++        .map(|(name, value)| (*name, value.as_str()))
++}
++
++fn render_macos_plist(domain: &str, hooks: &[MdmHook]) -> String {
+     let dom = escape_xml(domain);
+-    let ev = escape_xml(event);
+-    let cmd = escape_xml(command);
++    let entries: String = hooks
++        .iter()
++        .map(|hook| plist_dict(hook_fields(hook), "    "))
++        .collect();
+     format!(
+-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>PayloadDomain</key>\n  <string>{dom}</string>\n  <key>HookEvent</key>\n  <string>{ev}</string>\n  <key>HookCommand</key>\n  <string>{cmd}</string>\n</dict>\n</plist>\n"
++        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>PayloadDomain</key>\n  <string>{dom}</string>\n  <key>Hooks</key>\n  <array>\n{entries}  </array>\n</dict>\n</plist>\n"
+     )
+ }
+ 
+-fn render_jamf_mobileconfig(domain: &str, event: &str, command: &str) -> String {
++fn render_jamf_mobileconfig(domain: &str, hooks: &[MdmHook]) -> String {
+     let dom = escape_xml(domain);
+-    let ev = escape_xml(event);
+-    let cmd = escape_xml(command);
++    let entries: String = hooks
++        .iter()
++        .map(|hook| {
++            let payload_type = std::iter::once(("PayloadType", domain));
++            plist_dict(payload_type.chain(hook_fields(hook)), "      ")
++        })
++        .collect();
+     format!(
+-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>PayloadType</key>\n  <string>Configuration</string>\n  <key>PayloadIdentifier</key>\n  <string>{dom}.hook</string>\n  <key>PayloadContent</key>\n  <array>\n    <dict>\n      <key>PayloadType</key>\n      <string>{dom}</string>\n      <key>HookEvent</key>\n      <string>{ev}</string>\n      <key>HookCommand</key>\n      <string>{cmd}</string>\n    </dict>\n  </array>\n</dict>\n</plist>\n"
++        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>PayloadType</key>\n  <string>Configuration</string>\n  <key>PayloadIdentifier</key>\n  <string>{dom}.hook</string>\n  <key>PayloadContent</key>\n  <array>\n{entries}  </array>\n</dict>\n</plist>\n"
+     )
+ }
+ 
+-fn render_windows_reg(subkey: &str, event: &str, command: &str) -> String {
+-    let esc_cmd = command.replace('\\', "\\\\").replace('"', "\\\"");
+-    let esc_evt = event.replace('\\', "\\\\").replace('"', "\\\"");
+-    format!(
+-        "Windows Registry Editor Version 5.00\n\n[HKEY_LOCAL_MACHINE\\{subkey}]\n\"HookEvent\"=\"{esc_evt}\"\n\"HookCommand\"=\"{esc_cmd}\"\n"
+-    )
++fn render_windows_reg(subkey: &str, hooks: &[MdmHook]) -> String {
++    let mut out = String::from("Windows Registry Editor Version 5.00\n");
++    for hook in hooks {
++        out.push_str(&format!(
++            "\n[HKEY_LOCAL_MACHINE\\{subkey}\\{}]\n",
++            hook.event
++        ));
++        for (name, value) in hook_fields(hook) {
++            out.push_str(&format!("\"{name}\"=\"{}\"\n", reg_escape(value)));
++        }
++    }
++    out
++}
++
++fn reg_escape(raw: &str) -> String {
++    raw.replace('\\', "\\\\").replace('"', "\\\"")
+ }
+ 
+ fn escape_xml(raw: &str) -> String {
+diff --git a/crates/grdr-agents/tests/fixtures/zephyr-agent.yaml b/crates/grdr-agents/tests/fixtures/zephyr-agent.yaml
+index ac878ba3b45804c6c1399968bf7a14fa281e11a0..e586eb1ef440d595755975a3ca51fea8f096f5a5 100644
+--- a/crates/grdr-agents/tests/fixtures/zephyr-agent.yaml
++++ b/crates/grdr-agents/tests/fixtures/zephyr-agent.yaml
+@@ -44,6 +44,6 @@ hook:
+   entry_style: none
+   events: []
+   all_events: []
+-  timeout_ms: 250
+-  fail_mode: open
++  registered_timeout_ms: 5000
++  achievable_fail_mode: open
+   mdm_ids: {}
+diff --git a/crates/grdr-agents/tests/hook_fail_closed_tests.rs b/crates/grdr-agents/tests/hook_fail_closed_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..369db39439e410d8ffd948f593c3fcbc7d1b0f19
+--- /dev/null
++++ b/crates/grdr-agents/tests/hook_fail_closed_tests.rs
+@@ -0,0 +1,276 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Every agent waits for its hook long enough and stops the action when no answer comes, where the
++//! vendor has a setting for that. Both facts are catalogue data written by one entry builder.
++
++use std::fs;
++use std::path::PathBuf;
++
++use grdr_agents::{
++    AchievableFailMode, AgentCatalogue, AgentManifest, ContainmentTier, HookHealthState,
++    HookInstallLayout, HookInstallState, HookSettingValue, HookTargetKind, MdmTemplateFormat,
++    TimeoutUnit, evaluate_hook_assurance, hook_status, install_hook_in_state_dir,
++    render_mdm_snippet, written_timeout_ms,
++};
++use grdr_model::{AssuranceLevel, InstallProfile, OnFailure};
++use grdr_peer_os::OsLocalFs;
++use serde_json::Value;
++
++const HOOK: &str = "grdr-hook";
++
++struct Home {
++    root: PathBuf,
++    state_dir: PathBuf,
++}
++
++impl Home {
++    fn new(tag: &str) -> Self {
++        let root =
++            std::env::temp_dir().join(format!("grdr-failclosed-{tag}-{}", uuid::Uuid::now_v7()));
++        let state_dir = root.join(".local/state/grdr");
++        Self { root, state_dir }
++    }
++
++    fn install(
++        &self,
++        agent: &str,
++        dry_run: bool,
++    ) -> Result<grdr_agents::HookInstallReport, String> {
++        let target = HookTargetKind::from_name(agent)?;
++        install_hook_in_state_dir(
++            target,
++            &self.root,
++            &self.state_dir,
++            HOOK,
++            dry_run,
++            &OsLocalFs,
++        )
++    }
++}
++
++impl Drop for Home {
++    fn drop(&mut self) {
++        let _ = fs::remove_dir_all(&self.root);
++    }
++}
++
++fn hooked_agents(catalogue: &AgentCatalogue) -> Vec<&AgentManifest> {
++    catalogue
++        .agents()
++        .iter()
++        .filter(|m| m.hook.supported && m.hook.install_layout == HookInstallLayout::JsonFile)
++        .collect()
++}
++
++fn ceiling_ms() -> Result<u32, String> {
++    let limits = grdr_schema::limits::embedded_limits().map_err(|e| e.to_string())?;
++    Ok(limits.endpoint.latency_ms.shim_hang_max)
++}
++
++fn objects_holding<'a>(node: &'a Value, key: &str, found: &mut Vec<&'a Value>) {
++    match node {
++        Value::Object(map) => {
++            if let Some(value) = map.get(key) {
++                found.push(value);
++            }
++            map.values().for_each(|v| objects_holding(v, key, found));
++        }
++        Value::Array(items) => items.iter().for_each(|v| objects_holding(v, key, found)),
++        _ => {}
++    }
++}
++
++#[test]
++fn installer_output_carries_each_declared_strict_setting() {
++    let catalogue = AgentCatalogue::embedded().unwrap();
++    let mut with_setting = 0;
++    for manifest in hooked_agents(&catalogue) {
++        let Some(strict) = &manifest.hook.strict_setting else {
++            continue;
++        };
++        with_setting += 1;
++        let home = Home::new(&manifest.id);
++        let report = home.install(&manifest.id, true).unwrap();
++        let preview: Value = serde_json::from_str(&report.preview_json).unwrap();
++        let mut values = Vec::new();
++        objects_holding(&preview, &strict.key, &mut values);
++        let expected = match &strict.value {
++            HookSettingValue::Flag(flag) => Value::Bool(*flag),
++            HookSettingValue::Text(text) => Value::String(text.clone()),
++        };
++        assert_eq!(
++            values.len(),
++            manifest.hook.events.len(),
++            "{}: one strict setting per registered event",
++            manifest.id
++        );
++        assert!(values.iter().all(|v| **v == expected), "{}", manifest.id);
++    }
++    assert!(with_setting >= 2, "claude-code and cursor declare one");
++}
++
++#[test]
++fn every_written_timeout_outlasts_the_hook_ceiling() {
++    let catalogue = AgentCatalogue::embedded().unwrap();
++    let ceiling = ceiling_ms().unwrap();
++    for manifest in catalogue.agents().iter().filter(|m| m.hook.supported) {
++        match written_timeout_ms(manifest) {
++            Some(ms) => assert!(ms > ceiling, "{}: {ms} ms", manifest.id),
++            None => assert_eq!(manifest.hook.timeout_unit, TimeoutUnit::NotWritten),
++        }
++    }
++    for manifest in hooked_agents(&catalogue) {
++        let Some(ms) = written_timeout_ms(manifest) else {
++            continue;
++        };
++        let home = Home::new(&manifest.id);
++        let preview: Value =
++            serde_json::from_str(&home.install(&manifest.id, true).unwrap().preview_json).unwrap();
++        let mut timeouts = Vec::new();
++        objects_holding(&preview, "timeout", &mut timeouts);
++        let unit = if manifest.hook.timeout_unit == TimeoutUnit::Seconds {
++            1000
++        } else {
++            1
++        };
++        assert!(!timeouts.is_empty(), "{}", manifest.id);
++        assert!(
++            timeouts
++                .iter()
++                .all(|t| t.as_u64().and_then(|n| n.checked_mul(unit)) == Some(u64::from(ms))),
++            "{}: {timeouts:?}",
++            manifest.id
++        );
++    }
++}
++
++#[test]
++fn a_registered_timeout_below_the_ceiling_fails_to_load() {
++    let ceiling = ceiling_ms().unwrap();
++    let yaml = |ms: u32| {
++        format!(
++            "schema: grdr.catalogue/v1alpha1\nid: quick-agent\nname: Quick\nroutes:\n  state_dirs: [.quick]\nhook:\n  supported: true\n  config_rel: .quick/hooks.json\n  events: [PreToolUse]\n  registered_timeout_ms: {ms}\n"
++        )
++    };
++    for ms in [1, ceiling - 1, ceiling] {
++        let err = AgentCatalogue::from_agent_yamls([yaml(ms).as_str()])
++            .expect_err("a wait that does not outlast the hook is refused");
++        assert_eq!(err.code, "GRDR-AGENTS-0004", "{ms}: {}", err.message);
++    }
++    AgentCatalogue::from_agent_yamls([yaml(ceiling + 5000).as_str()]).unwrap();
++}
++
++#[test]
++fn a_fail_mode_claim_needs_the_setting_that_backs_it() {
++    let base = "schema: grdr.catalogue/v1alpha1\nid: claim-agent\nname: Claim\nroutes:\n  state_dirs: [.claim]\nhook:\n  supported: true\n  config_rel: .claim/hooks.json\n  events: [PreToolUse]\n";
++    let closed_without_setting = format!("{base}  achievable_fail_mode: closed\n");
++    let setting_without_closed =
++        format!("{base}  strict_setting: {{key: failClosed, value: true}}\n");
++    let closed_with_setting = format!(
++        "{base}  achievable_fail_mode: closed\n  strict_setting: {{key: failClosed, value: true}}\n"
++    );
++    for bad in [&closed_without_setting, &setting_without_closed] {
++        let err = AgentCatalogue::from_agent_yamls([bad.as_str()]).unwrap_err();
++        assert_eq!(err.code, "GRDR-AGENTS-0004", "{}", err.message);
++    }
++    AgentCatalogue::from_agent_yamls([closed_with_setting.as_str()]).unwrap();
++}
++
++#[test]
++fn managed_profiles_register_every_event_through_the_installers_builder() {
++    let catalogue = AgentCatalogue::embedded().unwrap();
++    for (agent, event) in [("cursor", "preToolUse"), ("windsurf", "pre_mcp_tool_use")] {
++        let manifest = catalogue.resolve(agent).unwrap();
++        for format in [
++            MdmTemplateFormat::Json,
++            MdmTemplateFormat::Plist,
++            MdmTemplateFormat::Reg,
++            MdmTemplateFormat::Intune,
++            MdmTemplateFormat::Jamf,
++        ] {
++            let out = render_mdm_snippet(manifest, HOOK, format).unwrap();
++            for each in &manifest.hook.events {
++                assert!(out.contains(each.as_str()), "{agent} {format:?} {each}");
++            }
++            assert!(out.contains(event), "{agent} {format:?}");
++        }
++    }
++    for manifest in hooked_agents(&catalogue) {
++        let managed: Value = serde_json::from_str(
++            &render_mdm_snippet(manifest, HOOK, MdmTemplateFormat::Json).unwrap(),
++        )
++        .unwrap();
++        let home = Home::new(&manifest.id);
++        let installed: Value =
++            serde_json::from_str(&home.install(&manifest.id, true).unwrap().preview_json).unwrap();
++        assert_eq!(managed, installed, "{}", manifest.id);
++    }
++}
++
++#[test]
++fn an_agent_that_runs_the_action_on_failure_is_not_reported_as_enforced() {
++    let catalogue = AgentCatalogue::embedded().unwrap();
++    for manifest in catalogue.agents().iter().filter(|m| m.hook.supported) {
++        let record = evaluate_hook_assurance(
++            InstallProfile::Protected,
++            true,
++            HookHealthState::Effective,
++            manifest.hook.achievable_fail_mode,
++            ContainmentTier::HookOnly,
++        );
++        match manifest.hook.achievable_fail_mode {
++            AchievableFailMode::Open => {
++                assert_eq!(record.on_failure, OnFailure::Open, "{}", manifest.id);
++                assert_ne!(
++                    record.level(),
++                    AssuranceLevel::Al4Enforced,
++                    "{}",
++                    manifest.id
++                );
++            }
++            AchievableFailMode::Closed => {
++                assert_eq!(record.on_failure, OnFailure::Closed, "{}", manifest.id);
++            }
++        }
++    }
++    let codex = catalogue.resolve("codex").unwrap();
++    assert_eq!(codex.hook.achievable_fail_mode, AchievableFailMode::Open);
++    for closed in ["claude-code", "cursor"] {
++        let manifest = catalogue.resolve(closed).unwrap();
++        assert_eq!(
++            manifest.hook.achievable_fail_mode,
++            AchievableFailMode::Closed
++        );
++        assert!(manifest.hook.strict_setting.is_some(), "{closed}");
++    }
++}
++
++#[test]
++fn a_hook_installed_before_the_settings_existed_is_outdated_and_repaired() {
++    let home = Home::new("upgrade");
++    let config = home.root.join(".claude/settings.json");
++    fs::create_dir_all(config.parent().unwrap()).unwrap();
++    fs::write(
++        &config,
++        r#"{"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"grdr-hook --agent claude-code --event PreToolUse","timeout":1}]}]}}"#,
++    )
++    .unwrap();
++    let before = hook_status(HookTargetKind::ClaudeCode, &home.root, HOOK, &OsLocalFs).unwrap();
++    assert_eq!(before.state, HookInstallState::Outdated);
++    assert!(before.outdated_events.contains(&"PreToolUse".to_owned()));
++
++    home.install("claude-code", false).unwrap();
++    let after = hook_status(HookTargetKind::ClaudeCode, &home.root, HOOK, &OsLocalFs).unwrap();
++    assert_eq!(after.state, HookInstallState::Effective, "{after:?}");
++    let written: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
++    for handler in written["hooks"]["PreToolUse"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .filter_map(|entry| entry["hooks"][0].as_object())
++    {
++        assert_eq!(handler["timeout"], 5);
++        assert_eq!(handler["onFailure"], "block");
++    }
++}
+diff --git a/crates/grdr-agents/tests/p14_catalogue_tests.rs b/crates/grdr-agents/tests/p14_catalogue_tests.rs
+index 7b30807c2681f1de8beb49c1eb3ca2bf37fc0c76..33df4a066ab0be37b83030f225ae21ce52e3be70 100644
+--- a/crates/grdr-agents/tests/p14_catalogue_tests.rs
++++ b/crates/grdr-agents/tests/p14_catalogue_tests.rs
+@@ -224,8 +224,8 @@ hook:
+   entry_style: matcher-hooks
+   events: [PreToolUse]
+   all_events: [PreToolUse]
+-  timeout_ms: 200
+-  fail_mode: closed
++  registered_timeout_ms: 5000
++  achievable_fail_mode: open
+   mdm_ids:
+     plist_domain: dev.novaworks.novabot
+     registry_subkey: 'Software\Policies\NovaWorks\NovaBot'
+@@ -465,19 +465,27 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
+     .unwrap();
+     assert!(dry.timeout_rounding.is_none());
+     assert!(dry.preview_json.contains("\"timeout\": 5"));
+-    let auggie = install_hook_in_state_dir(
+-        HookTargetKind::from_name("auggie").unwrap(),
++    let whole_seconds = AgentCatalogue::from_agent_yamls([
++        "schema: grdr.catalogue/v1alpha1\nid: tenth-agent\nname: Tenth\nroutes:\n  state_dirs: [.tenth]\nhook:\n  supported: true\n  config_rel: .tenth/hooks.json\n  events: [PreToolUse]\n  response_format: hook-specific-output\n  observe_response:\n    stdout: \"\"\n    exit_code: 0\n  default_event: PreToolUse\n  registered_timeout_ms: 2500\n  timeout_unit: seconds\n",
++    ])
++    .unwrap();
++    let target = HookTargetKind::from_name_with_catalogue("tenth-agent", &whole_seconds).unwrap();
++    let rounded = install_hook_with_catalogue(
++        &target,
+         &root,
+         &state_dir,
+         "grdr-hook",
+         true,
++        &whole_seconds,
+         &TestFs,
+     )
+     .unwrap();
+-    let rounding = auggie.timeout_rounding.expect("auggie takes whole seconds");
+-    assert_eq!(rounding.declared_ms, 250);
+-    assert_eq!(rounding.written_ms, 1000);
+-    assert!(auggie.preview_json.contains("\"timeout\": 1"));
++    let rounding = rounded
++        .timeout_rounding
++        .expect("a unit of whole seconds rounds up");
++    assert_eq!(rounding.declared_ms, 2500);
++    assert_eq!(rounding.written_ms, 3000);
++    assert!(rounded.preview_json.contains("\"timeout\": 3"));
+     let cursor = install_hook_in_state_dir(
+         HookTargetKind::Cursor,
+         &root,
+@@ -1044,7 +1052,7 @@ hook:
+     assert_eq!(dyn_attempt.agent_name, "key-driven-agent");
+     assert_eq!(dyn_attempt.session_id, "tok-99");
+ 
+-    // MDM snippet respects timeout_unit_secs/entry_name and rejects bad plist_domain.
++    // MDM snippet respects timeout_unit/entry_name and rejects bad plist_domain.
+     let mdm_cat = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
+ id: mdm-flags-agent
+ name: MdmFlagsAgent
+@@ -1062,8 +1070,8 @@ hook:
+   entry_style: matcher-hooks
+   entry_name: guardrails-check
+   events: [PreTool]
+-  timeout_ms: 1500
+-  timeout_unit_secs: true
++  registered_timeout_ms: 2500
++  timeout_unit: seconds
+   mdm_ids:
+     plist_domain: com.example.mdmflags
+ "#])
+@@ -1089,7 +1097,7 @@ hook:
+         mdm_json.contains("/opt/grdr --agent mdm-flags-agent --event "),
+         "{mdm_json}"
+     );
+-    assert!(mdm_json.contains("\"timeout\": 2"));
++    assert!(mdm_json.contains("\"timeout\": 3"));
+     assert!(mdm_json.contains("\"name\": \"guardrails-check\""));
+     mdm_manifest.hook.mdm_ids.plist_domain = Some("..evil.domain".into());
+     assert_eq!(
+@@ -1136,9 +1144,10 @@ hook:
+ #[test]
+ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+     use grdr_agents::{
+-        ConfigLayerScope, ContainmentTier, HookLayerDisposition, HookLayerObservation,
+-        PassiveCanaryEvent, PassiveCanaryPhase, PassiveCanaryState, check_adapter_version_support,
+-        evaluate_hook_assurance, hook_status_with_canary, probe_hook_layer_precedence,
++        AchievableFailMode, ConfigLayerScope, ContainmentTier, HookLayerDisposition,
++        HookLayerObservation, PassiveCanaryEvent, PassiveCanaryPhase, PassiveCanaryState,
++        check_adapter_version_support, evaluate_hook_assurance, hook_status_with_canary,
++        probe_hook_layer_precedence,
+     };
+ 
+     // Pending passive canary holds Protected hooks at AL1 Observed, then verified -> AL2 Guided, never AL3.
+@@ -1146,7 +1155,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+         InstallProfile::Protected,
+         true,
+         HookHealthState::Configured,
+-        true,
++        AchievableFailMode::Closed,
+         ContainmentTier::HookOnly,
+     );
+     assert_eq!(pending.control, ControlStrength::None);
+@@ -1156,7 +1165,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+         InstallProfile::Protected,
+         true,
+         HookHealthState::Effective,
+-        true,
++        AchievableFailMode::Closed,
+         ContainmentTier::HookOnly,
+     );
+     assert_eq!(verified_hook.control, ControlStrength::Request);
+@@ -1166,7 +1175,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+         InstallProfile::Protected,
+         true,
+         HookHealthState::Effective,
+-        true,
++        AchievableFailMode::Closed,
+         ContainmentTier::ScopedSandbox,
+     );
+     assert_eq!(scoped.level(), AssuranceLevel::Al3Contained);
+@@ -1175,7 +1184,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+         InstallProfile::Protected,
+         true,
+         HookHealthState::Effective,
+-        true,
++        AchievableFailMode::Closed,
+         ContainmentTier::MandatoryKernelFailClosed,
+     );
+     assert_eq!(enforced.level(), AssuranceLevel::Al4Enforced);
+diff --git a/packs/catalogue/README.md b/packs/catalogue/README.md
+index 9613cf14fc7239ade79465a4eef6d96c9ada7e8f..1a75bb7fce66dcbea2863d0760480be0f666dc5e 100644
+--- a/packs/catalogue/README.md
++++ b/packs/catalogue/README.md
+@@ -4,8 +4,8 @@ The list of AI agents Guardrails knows about, written as data. Each agent is des
+ 
+ ## What it contains
+ 
+-- `agents/<id>.yaml`: one file per agent. Each gives the id and aliases, name, vendor, support tier (`tier1` or `tier2`), icon, macOS sandbox choice, the surfaces it runs on (CLI, IDE extension and so on), the action classes it can declare, how Guardrails controls it (`hook-shim`, `mcp-broker` or `provider-proxy`), where to find it (program names, npm and PyPI packages, VS Code extensions, settings folders), per-host attribution scope (`per-action` or `instance-level` by operating system for shared hosts), and its hook: where it is installed and, through `response_format`, `modify_field`, `default_event` and the hints, how its hook call is read and answered. An agent with a native hook but no `response_format` is refused by `grdr hook install` rather than answered in another agent's format. `install_layout` says where the agent loads its hook from: `json-file` (the default, entries merged into one JSON hooks file), `per-event-executable` (one executable per event in a folder, as Cline loads them) or `plugin-module` (one plugin script, as opencode loads it); the last two name the script they write in `script`. `block_signal` says how the agent learns an action is blocked: `exit-code` (the default, exit status 2) or `reply` (the reply alone, as Claude Code and Cline read it; rejected on `plugin-module` layouts because plugins throw on non-zero exit). An agent whose hook is not yet proved against its own harness is declared `supported: false`, which is the case for Kiro, Roo Code, Amazon Q and Pi. 19 agents are described: Aider, Amazon Q, Antigravity, Auggie, Claude Code, Cline, Codex, Continue, Cursor, Factory Droid, Gemini CLI, GitHub Copilot, Junie, Kiro, OpenCode, Pi, Roo Code, Windsurf and Zed AI.
+-- `hook-scripts/`: the scripts the `per-event-executable` and `plugin-module` layouts write. Each script carries the `grdr-managed-hook` ownership marker. `{argv_shell}` stands for the POSIX-shell-quoted hook argv, `{argv_json}` for the same command as a JSON array of arguments so a plugin can start it without a shell, `{event_json}` for the JSON-encoded declared event name, and `{timeout_ms}` for the defensive `spawnSync` timeout in milliseconds.
++- `agents/<id>.yaml`: one file per agent. Each gives the id and aliases, name, vendor, support tier (`tier1` or `tier2`), icon, macOS sandbox choice, the surfaces it runs on (CLI, IDE extension and so on), the action classes it can declare, how Guardrails controls it (`hook-shim`, `mcp-broker` or `provider-proxy`), where to find it (program names, npm and PyPI packages, VS Code extensions, settings folders), per-host attribution scope (`per-action` or `instance-level` by operating system for shared hosts), and its hook: where it is installed and, through `response_format`, `modify_field`, `default_event` and the hints, how its hook call is read and answered. An agent with a native hook but no `response_format` is refused by `grdr hook install` rather than answered in another agent's format. `install_layout` says where the agent loads its hook from: `json-file` (the default, entries merged into one JSON hooks file), `per-event-executable` (one executable per event in a folder, as Cline loads them) or `plugin-module` (one plugin script, as opencode loads it); the last two name the script they write in `script`. `block_signal` says how the agent learns an action is blocked: `exit-code` (the default, exit status 2) or `reply` (the reply alone, as Claude Code and Cline read it; rejected on `plugin-module` layouts because plugins throw on non-zero exit). `registered_timeout_ms` is the wait the agent is told to give the hook. It must exceed the hook's own ceiling by the margin in `contracts/limits.toml` (`shim_hang_max` plus `watchdog_margin`) or the entry fails to load, and `timeout_unit` (`milliseconds`, the default, `seconds` or `none` for an entry with no timeout field) says how it is written. `achievable_fail_mode` says whether the agent stops the action when the hook gives no answer (`closed`) or runs it (`open`, the default); `closed` needs `strict_setting` (`key` as a dotted path and `value`, written into every handler the installer registers, as Claude Code's `onFailure: block` or Cursor's `failClosed: true`) or a script Guardrails writes. An agent declared `open` is not shown as Block-enforced unless a sensor or sandbox also covers it. An agent whose hook is not yet proved against its own harness is declared `supported: false`, which is the case for Kiro, Roo Code, Amazon Q and Pi. 19 agents are described: Aider, Amazon Q, Antigravity, Auggie, Claude Code, Cline, Codex, Continue, Cursor, Factory Droid, Gemini CLI, GitHub Copilot, Junie, Kiro, OpenCode, Pi, Roo Code, Windsurf and Zed AI.
++- `hook-scripts/`: the scripts the `per-event-executable` and `plugin-module` layouts write. Each script carries the `grdr-managed-hook` ownership marker. `{argv_shell}` stands for the POSIX-shell-quoted hook argv, `{argv_json}` for the same command as a JSON array of arguments so a plugin can start it without a shell, `{event_json}` for the JSON-encoded declared event name, and `{timeout_ms}` for the `spawnSync` timeout, which is the agent's `registered_timeout_ms`.
+ - Artifact routes: `routes.artifacts` lists where an agent keeps `skills`, `plugins`, `rules`, `commands` and `subagents`. A route is a bare path (read as the usual layout for its section) or `{path, mode}`. The modes are `skill-dirs` (each folder holding a `SKILL.md`), `plugin-dirs` (each folder), `files` with an `extension` (each file with that extension) and `file` (the path is the artifact). A `rules` route always names its mode, because a rules path can be one file or a folder.
+ - `hook-classification.yaml`: the agent-agnostic rules that sort a hook call's tool and event names into action classes, and `fields`, the payload keys that name each fact (a key may name only one, and no agent's session key may name another fact).
+ - `model-endpoints.yaml`: the environment variables that set an agent's model base URL, and the prefix of decoy credentials.
+diff --git a/packs/catalogue/agents/aider.yaml b/packs/catalogue/agents/aider.yaml
+index 8eb11c6531a276c5bac9e9703ab9575bb77281b8..5a9744543e5db76d9ae4bcae00aa4017e48ff608 100644
+--- a/packs/catalogue/agents/aider.yaml
++++ b/packs/catalogue/agents/aider.yaml
+@@ -46,8 +46,6 @@ hook:
+   entry_style: none
+   events: []
+   all_events: []
+-  timeout_ms: 250
+-  fail_mode: open
+   mdm_ids: {}
+ attribution:
+   default_scope: per-action
+diff --git a/packs/catalogue/agents/amazon-q.yaml b/packs/catalogue/agents/amazon-q.yaml
+index 811ff5a96d99f8eaa3367fb6bfddae686870a1d7..a3e57dc2a6ce757b94225ffe76e23337765f19f9 100644
+--- a/packs/catalogue/agents/amazon-q.yaml
++++ b/packs/catalogue/agents/amazon-q.yaml
+@@ -46,8 +46,6 @@ hook:
+   entry_style: none
+   events: []
+   all_events: []
+-  timeout_ms: 250
+-  fail_mode: open
+   mdm_ids: {}
+ attribution:
+   default_scope: per-action
+diff --git a/packs/catalogue/agents/antigravity.yaml b/packs/catalogue/agents/antigravity.yaml
+index 5a60921a05d96532cd76168ac084d4d636aaab5f..7751e4436ea0406ead06dc8795b5993df1316406 100644
+--- a/packs/catalogue/agents/antigravity.yaml
++++ b/packs/catalogue/agents/antigravity.yaml
+@@ -59,8 +59,8 @@ hook:
+   modify_field: overwrite
+   default_event: PreToolUse
+   tool_hints: [write_to_file, run_command, view_file, replace_file_content]
+-  timeout_ms: 250
+-  fail_mode: closed
++  registered_timeout_ms: 5000
++  achievable_fail_mode: open
+   mdm_ids:
+     plist_domain: com.google.antigravity
+     registry_subkey: 'Software\Policies\Google\Antigravity'
+diff --git a/packs/catalogue/agents/auggie.yaml b/packs/catalogue/agents/auggie.yaml
+index dba40833948d30af6c5a7db845a2ed92bd9910f1..97ced781b59a23de6388237f270a418b4d58c62e 100644
+--- a/packs/catalogue/agents/auggie.yaml
++++ b/packs/catalogue/agents/auggie.yaml
+@@ -55,9 +55,9 @@ hook:
+   modify_field: updatedInput
+   default_event: PreToolUse
+   event_hints: [PromptSubmit]
+-  timeout_ms: 250
+-  timeout_unit_secs: true
+-  fail_mode: closed
++  registered_timeout_ms: 5000
++  timeout_unit: seconds
++  achievable_fail_mode: open
+   mdm_ids:
+     plist_domain: com.augmentcode.auggie
+     registry_subkey: 'Software\Policies\AugmentCode\Auggie'
+diff --git a/packs/catalogue/agents/claude-code.yaml b/packs/catalogue/agents/claude-code.yaml
+index 8edb9d45b6caa9ad40955ec7a2f5c145b26c7d14..a2e62e34c746db021954aa2c7468de5d8add67f9 100644
+--- a/packs/catalogue/agents/claude-code.yaml
++++ b/packs/catalogue/agents/claude-code.yaml
+@@ -64,9 +64,10 @@ hook:
+   modify_field: updatedInput
+   default_event: PreToolUse
+   event_hints: [UserPromptSubmit, PermissionRequest, ConfigChange]
+-  timeout_ms: 5000
+-  timeout_unit_secs: true
+-  fail_mode: closed
++  registered_timeout_ms: 5000
++  timeout_unit: seconds
++  achievable_fail_mode: closed
++  strict_setting: {key: onFailure, value: block}
+   mdm_ids:
+     plist_domain: com.anthropic.claude-code
+     registry_subkey: 'Software\Policies\Anthropic\ClaudeCode'
+diff --git a/packs/catalogue/agents/cline.yaml b/packs/catalogue/agents/cline.yaml
+index dd3806a4edf7becb0c0b8cec7bfd3b37b4d8f07e..87622e1c665d2b317fc28c43ffb79ddbe8e77332 100644
+--- a/packs/catalogue/agents/cline.yaml
++++ b/packs/catalogue/agents/cline.yaml
+@@ -55,8 +55,8 @@ hook:
+     stdout: ""
+     exit_code: 0
+   default_event: PreToolUse
+-  timeout_ms: 250
+-  fail_mode: closed
++  timeout_unit: none
++  achievable_fail_mode: open
+   mdm_ids:
+     plist_domain: bot.cline.agent
+     registry_subkey: 'Software\Policies\Cline'
+diff --git a/packs/catalogue/agents/codex.yaml b/packs/catalogue/agents/codex.yaml
+index 86480f10607b6cb08da73d2792c28105bac3ebb6..461a5081fb9f6ba178d217f0753d0ce8ec140ffb 100644
+--- a/packs/catalogue/agents/codex.yaml
++++ b/packs/catalogue/agents/codex.yaml
+@@ -60,8 +60,9 @@ hook:
+   modify_field: updatedInput
+   default_event: PreToolUse
+   event_hints: [PreModelRequest]
+-  timeout_ms: 250
+-  fail_mode: closed
++  registered_timeout_ms: 5000
++  timeout_unit: seconds
++  achievable_fail_mode: open
+   mdm_ids:
+     plist_domain: com.openai.codex
+     registry_subkey: 'Software\Policies\OpenAI\Codex'
+diff --git a/packs/catalogue/agents/continue.yaml b/packs/catalogue/agents/continue.yaml
+index dc0375b77496251194863275a34c980ed5bd05a3..1cd731d02641fea5eec25832c65c3140d6df7b4d 100644
+--- a/packs/catalogue/agents/continue.yaml
++++ b/packs/catalogue/agents/continue.yaml
+@@ -47,8 +47,6 @@ hook:
+   entry_style: none
+   events: []
+   all_events: []
+-  timeout_ms: 250
+-  fail_mode: open
+   mdm_ids: {}
+ attribution:
+   default_scope: per-action
+diff --git a/packs/catalogue/agents/cursor.yaml b/packs/catalogue/agents/cursor.yaml
+index dd546c0db532aaa84568c350cc845a28f21edf23..c272f5e3d9ebd9245948b45913c94d496cb6ed0f 100644
+--- a/packs/catalogue/agents/cursor.yaml
++++ b/packs/catalogue/agents/cursor.yaml
+@@ -63,8 +63,10 @@ hook:
+   modify_field: updated_input
+   default_event: preToolUse
+   event_hints: [beforeShellExecution, beforeReadFile, afterFileEdit, beforeMCPExecution, beforeSubmitPrompt, preToolUse]
+-  timeout_ms: 250
+-  fail_mode: closed
++  registered_timeout_ms: 5000
++  timeout_unit: seconds
++  achievable_fail_mode: closed
++  strict_setting: {key: failClosed, value: true}
+   mdm_ids:
+     plist_domain: com.todesktop.230313mzl4w4u92
+     registry_subkey: 'Software\Policies\Cursor'
+diff --git a/packs/catalogue/agents/factory-droid.yaml b/packs/catalogue/agents/factory-droid.yaml
+index 5f1614fa19d08e3358e7c28a1f32351a1c723509..fad4c9a4c321d6bab2281acd12e31ae11474aa23 100644
+--- a/packs/catalogue/agents/factory-droid.yaml
++++ b/packs/catalogue/agents/factory-droid.yaml
+@@ -53,9 +53,9 @@ hook:
+     exit_code: 0
+   modify_field: updatedInput
+   default_event: PreToolUse
+-  timeout_ms: 250
+-  timeout_unit_secs: true
+-  fail_mode: closed
++  registered_timeout_ms: 5000
++  timeout_unit: seconds
++  achievable_fail_mode: open
+   mdm_ids:
+     plist_domain: ai.factory.droid
+     registry_subkey: 'Software\Policies\Factory\Droid'
+diff --git a/packs/catalogue/agents/gemini-cli.yaml b/packs/catalogue/agents/gemini-cli.yaml
+index 7c096960fcb3e22a3fa12f1f3c37a0c28faaf53b..85c0db993cfa8798839430891f26c1934119e397 100644
+--- a/packs/catalogue/agents/gemini-cli.yaml
++++ b/packs/catalogue/agents/gemini-cli.yaml
+@@ -59,8 +59,8 @@ hook:
+   modify_field: overwrite
+   default_event: BeforeTool
+   event_hints: [BeforeTool, BeforeAgent, BeforeModel, AfterTool]
+-  timeout_ms: 250
+-  fail_mode: closed
++  registered_timeout_ms: 5000
++  achievable_fail_mode: open
+   mdm_ids:
+     plist_domain: com.google.gemini-cli
+     registry_subkey: 'Software\Policies\Google\GeminiCli'
+diff --git a/packs/catalogue/agents/github-copilot.yaml b/packs/catalogue/agents/github-copilot.yaml
+index c53835a3a5bb5a07cf58685b84f7f3f7573ebf8e..870768ddf067deeab27d4966b2a8e8bfe1c69881 100644
+--- a/packs/catalogue/agents/github-copilot.yaml
++++ b/packs/catalogue/agents/github-copilot.yaml
+@@ -58,8 +58,9 @@ hook:
+   modify_field: modifiedArgs
+   default_event: preToolUse
+   event_hints: [preToolUse, permissionRequest, userPromptSubmitted]
+-  timeout_ms: 250
+-  fail_mode: closed
++  registered_timeout_ms: 5000
++  timeout_unit: seconds
++  achievable_fail_mode: open
+   mdm_ids:
+     plist_domain: com.github.copilot
+     registry_subkey: 'Software\Policies\GitHub\Copilot'
+diff --git a/packs/catalogue/agents/junie.yaml b/packs/catalogue/agents/junie.yaml
+index 8955eea68f97b0b112eb754c22c04b4bf9f051f6..af4ae197dd2024a810bbcb150ec28f941417bec8 100644
+--- a/packs/catalogue/agents/junie.yaml
++++ b/packs/catalogue/agents/junie.yaml
+@@ -47,8 +47,6 @@ hook:
+   entry_style: none
+   events: []
+   all_events: []
+-  timeout_ms: 250
+-  fail_mode: open
+   mdm_ids: {}
+ attribution:
+   default_scope: instance-level
+diff --git a/packs/catalogue/agents/kiro.yaml b/packs/catalogue/agents/kiro.yaml
+index 8de4547d9a2d1c174c27873aaef05dd3c6968421..c88b3a858680cbf41ce390e208b8f474622b21b0 100644
+--- a/packs/catalogue/agents/kiro.yaml
++++ b/packs/catalogue/agents/kiro.yaml
+@@ -46,8 +46,6 @@ hook:
+   entry_style: none
+   events: []
+   all_events: []
+-  timeout_ms: 250
+-  fail_mode: open
+   mdm_ids: {}
+ attribution:
+   default_scope: per-action
+diff --git a/packs/catalogue/agents/opencode.yaml b/packs/catalogue/agents/opencode.yaml
+index 5086ee8ca0d45091ec383406b29b16b3fe8eee0e..89c11242f84e4abd7ead46fc72b254cdd22b982d 100644
+--- a/packs/catalogue/agents/opencode.yaml
++++ b/packs/catalogue/agents/opencode.yaml
+@@ -55,8 +55,8 @@ hook:
+     exit_code: 0
+   default_event: tool.execute.before
+   event_hints: [tool.execute.before]
+-  timeout_ms: 250
+-  fail_mode: closed
++  registered_timeout_ms: 5000
++  achievable_fail_mode: closed
+   mdm_ids:
+     plist_domain: dev.opencode.cli
+     registry_subkey: 'Software\Policies\OpenCode'
+diff --git a/packs/catalogue/agents/pi.yaml b/packs/catalogue/agents/pi.yaml
+index 158b333104eceb93b9457e60d050c26b82cc6520..45e18fc59318a2dbeb718e33bf8f50c8de86a38c 100644
+--- a/packs/catalogue/agents/pi.yaml
++++ b/packs/catalogue/agents/pi.yaml
+@@ -46,8 +46,6 @@ hook:
+   entry_style: none
+   events: []
+   all_events: []
+-  timeout_ms: 250
+-  fail_mode: open
+   mdm_ids: {}
+ attribution:
+   default_scope: per-action
+diff --git a/packs/catalogue/agents/roo-code.yaml b/packs/catalogue/agents/roo-code.yaml
+index fce8260403adb3fc4bf25d4197ba1652123b7605..a752cb3b4c454039880352f3b9676d96dc7e530b 100644
+--- a/packs/catalogue/agents/roo-code.yaml
++++ b/packs/catalogue/agents/roo-code.yaml
+@@ -48,8 +48,6 @@ hook:
+   entry_style: none
+   events: []
+   all_events: []
+-  timeout_ms: 250
+-  fail_mode: open
+   mdm_ids: {}
+ attribution:
+   default_scope: instance-level
+diff --git a/packs/catalogue/agents/windsurf.yaml b/packs/catalogue/agents/windsurf.yaml
+index 243706b86ff4d1c282dd8a4afb738e2fbeb6e7dd..619b493e1f5df7f9a1b504407a5e9238d74173f1 100644
+--- a/packs/catalogue/agents/windsurf.yaml
++++ b/packs/catalogue/agents/windsurf.yaml
+@@ -59,8 +59,8 @@ hook:
+     exit_code: 0
+   default_event: pre_run_command
+   event_hints: [pre_read_code, pre_write_code, pre_run_command, pre_mcp_tool_use, post_read_code, post_write_code, post_run_command, post_mcp_tool_use]
+-  timeout_ms: 250
+-  fail_mode: closed
++  timeout_unit: none
++  achievable_fail_mode: open
+   mdm_ids:
+     plist_domain: com.codeium.windsurf
+     registry_subkey: 'Software\Policies\Codeium\Windsurf'
+diff --git a/packs/catalogue/agents/zed-ai.yaml b/packs/catalogue/agents/zed-ai.yaml
+index 73db684c0d2734f62d25e09ac83d746f7f078183..9975103e727183533acea9038d097f4adfce5aa6 100644
+--- a/packs/catalogue/agents/zed-ai.yaml
++++ b/packs/catalogue/agents/zed-ai.yaml
+@@ -47,8 +47,6 @@ hook:
+   entry_style: none
+   events: []
+   all_events: []
+-  timeout_ms: 250
+-  fail_mode: open
+   mdm_ids: {}
+ attribution:
+   default_scope: instance-level
+diff --git a/programs/grdr/src/hook.rs b/programs/grdr/src/hook.rs
+index 30101423e9f6a037ffc74a95fc7ef744173eccfc..bde18601073cc6fba93f3642711564da70f8c49c 100644
+--- a/programs/grdr/src/hook.rs
++++ b/programs/grdr/src/hook.rs
+@@ -6,8 +6,8 @@ use std::process::ExitCode;
+ use serde::Serialize;
+ 
+ use grdr_agents::{
+-    HookInstallState, HookTargetKind, InstallOutcome, detect_home_dir, detect_state_dir,
+-    hook_status, install_hook, recorded_hook_command, uninstall_hook,
++    AchievableFailMode, HookInstallState, HookTargetKind, InstallOutcome, detect_home_dir,
++    detect_state_dir, hook_status, install_hook, recorded_hook_command, uninstall_hook,
+ };
+ 
+ const CLI_API_VERSION: &str = "grdr.cli.v1alpha1";
+@@ -27,6 +27,7 @@ struct HookStatusEnvelope {
+ struct HookStatusPayload {
+     agent: String,
+     state: HookInstallState,
++    achievable_fail_mode: AchievableFailMode,
+     installed: bool,
+     stale_matcher: bool,
+     outdated_events: Vec<String>,
+@@ -67,6 +68,7 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
+             data: HookStatusPayload {
+                 agent: report.agent.clone(),
+                 state: report.state,
++                achievable_fail_mode: report.achievable_fail_mode,
+                 installed: report.installed,
+                 stale_matcher: report.stale_matcher,
+                 outdated_events: report.outdated_events.clone(),
+@@ -102,6 +104,12 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
+                 report.agent
+             );
+         }
++        if report.installed && report.achievable_fail_mode == AchievableFailMode::Open {
++            println!(
++                "`{}` runs the action when its hook fails or gives no answer, so Block is a request for this agent unless a sensor or sandbox also covers it.",
++                report.agent
++            );
++        }
+         if report.state == HookInstallState::NoHookFormat {
+             println!(
+                 "Guardrails has no hook format for `{}`, so it cannot answer this agent's hook calls. The agent is not protected by hooks.",
+@@ -251,6 +259,7 @@ mod tests {
+             data: HookStatusPayload {
+                 agent: before.agent,
+                 state: before.state,
++                achievable_fail_mode: before.achievable_fail_mode,
+                 installed: before.installed,
+                 stale_matcher: before.stale_matcher,
+                 outdated_events: before.outdated_events,
+@@ -281,6 +290,7 @@ mod tests {
+             data: HookStatusPayload {
+                 agent: after.agent,
+                 state: after.state,
++                achievable_fail_mode: after.achievable_fail_mode,
+                 installed: after.installed,
+                 stale_matcher: after.stale_matcher,
+                 outdated_events: after.outdated_events,
+@@ -318,6 +328,7 @@ mod tests {
+             data: HookStatusPayload {
+                 agent: report.agent,
+                 state: report.state,
++                achievable_fail_mode: report.achievable_fail_mode,
+                 installed: report.installed,
+                 stale_matcher: report.stale_matcher,
+                 outdated_events: report.outdated_events,

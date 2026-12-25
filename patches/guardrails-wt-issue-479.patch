@@ -1,0 +1,533 @@
+# worktree: E:/guardrails-wt/issue-479
+# branch: fix/479-terraform-secret-wiring
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-479.patch
+diff --git a/deploy/terraform/aws/.terraform.lock.hcl b/deploy/terraform/aws/.terraform.lock.hcl
+new file mode 100644
+index 0000000000000000000000000000000000000000..0710a9a914d47117b6c1123bb3336642242b45ca
+--- /dev/null
++++ b/deploy/terraform/aws/.terraform.lock.hcl
+@@ -0,0 +1,45 @@
++# This file is maintained automatically by "terraform init".
++# Manual edits may be lost in future updates.
++
++provider "registry.terraform.io/hashicorp/aws" {
++  version     = "5.100.0"
++  constraints = "~> 5.80"
++  hashes = [
++    "h1:H3mU/7URhP0uCRGK8jeQRKxx2XFzEqLiOq/L2Bbiaxs=",
++    "zh:054b8dd49f0549c9a7cc27d159e45327b7b65cf404da5e5a20da154b90b8a644",
++    "zh:0b97bf8d5e03d15d83cc40b0530a1f84b459354939ba6f135a0086c20ebbe6b2",
++    "zh:1589a2266af699cbd5d80737a0fe02e54ec9cf2ca54e7e00ac51c7359056f274",
++    "zh:6330766f1d85f01ae6ea90d1b214b8b74cc8c1badc4696b165b36ddd4cc15f7b",
++    "zh:7c8c2e30d8e55291b86fcb64bdf6c25489d538688545eb48fd74ad622e5d3862",
++    "zh:99b1003bd9bd32ee323544da897148f46a527f622dc3971af63ea3e251596342",
++    "zh:9b12af85486a96aedd8d7984b0ff811a4b42e3d88dad1a3fb4c0b580d04fa425",
++    "zh:9f8b909d3ec50ade83c8062290378b1ec553edef6a447c56dadc01a99f4eaa93",
++    "zh:aaef921ff9aabaf8b1869a86d692ebd24fbd4e12c21205034bb679b9caf883a2",
++    "zh:ac882313207aba00dd5a76dbd572a0ddc818bb9cbf5c9d61b28fe30efaec951e",
++    "zh:bb64e8aff37becab373a1a0cc1080990785304141af42ed6aa3dd4913b000421",
++    "zh:dfe495f6621df5540d9c92ad40b8067376350b005c637ea6efac5dc15028add4",
++    "zh:f0ddf0eaf052766cfe09dea8200a946519f653c384ab4336e2a4a64fdd6310e9",
++    "zh:f1b7e684f4c7ae1eed272b6de7d2049bb87a0275cb04dbb7cda6636f600699c9",
++    "zh:ff461571e3f233699bf690db319dfe46aec75e58726636a0d97dd9ac6e32fb70",
++  ]
++}
++
++provider "registry.terraform.io/hashicorp/helm" {
++  version     = "2.17.0"
++  constraints = "~> 2.16"
++  hashes = [
++    "h1:rsqAO9oKyDMLiysQqrWEzf9CNtU9NJtwEGk7bSItC9g=",
++    "zh:06fb4e9932f0afc1904d2279e6e99353c2ddac0d765305ce90519af410706bd4",
++    "zh:104eccfc781fc868da3c7fec4385ad14ed183eb985c96331a1a937ac79c2d1a7",
++    "zh:129345c82359837bb3f0070ce4891ec232697052f7d5ccf61d43d818912cf5f3",
++    "zh:3956187ec239f4045975b35e8c30741f701aa494c386aaa04ebabffe7749f81c",
++    "zh:66a9686d92a6b3ec43de3ca3fde60ef3d89fb76259ed3313ca4eb9bb8c13b7dd",
++    "zh:88644260090aa621e7e8083585c468c8dd5e09a3c01a432fb05da5c4623af940",
++    "zh:a248f650d174a883b32c5b94f9e725f4057e623b00f171936dcdcc840fad0b3e",
++    "zh:aa498c1f1ab93be5c8fbf6d48af51dc6ef0f10b2ea88d67bcb9f02d1d80d3930",
++    "zh:bf01e0f2ec2468c53596e027d376532a2d30feb72b0b5b810334d043109ae32f",
++    "zh:c46fa84cc8388e5ca87eb575a534ebcf68819c5a5724142998b487cb11246654",
++    "zh:d0c0f15ffc115c0965cbfe5c81f18c2e114113e7a1e6829f6bfd879ce5744fbb",
++    "zh:f569b65999264a9416862bca5cd2a6177d94ccb0424f3a4ef424428912b9cb3c",
++  ]
++}
+diff --git a/deploy/terraform/modules/server/database.tf b/deploy/terraform/modules/server/database.tf
+new file mode 100644
+index 0000000000000000000000000000000000000000..d72374384ee7b2f9ce094f4043d3249a5303f6e6
+--- /dev/null
++++ b/deploy/terraform/modules/server/database.tf
+@@ -0,0 +1,172 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++locals {
++  database_url_key           = "database-url"
++  database_migration_url_key = "migration-url"
++  database_authority         = "${var.database.host}:${var.database.port}/${var.database.name}"
++  database_dsn_query         = "?sslmode=verify-full"
++
++  database_urls = local.create_database_secret ? {
++    (local.database_url_key)           = "postgres://${urlencode(var.database_runtime_username)}:${urlencode(random_password.runtime[0].result)}@${local.database_authority}${local.database_dsn_query}"
++    (local.database_migration_url_key) = "postgres://${urlencode(var.database.owner_username)}:${urlencode(var.database_owner_password)}@${local.database_authority}${local.database_dsn_query}"
++  } : {}
++
++  database_roles_script = <<-SQL
++    SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', :'runtime_user')
++      WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'runtime_user') \gexec
++    SELECT format('ALTER ROLE %I PASSWORD %L', :'runtime_user', :'runtime_password') \gexec
++    SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'runtime_user') \gexec
++    SELECT format('GRANT USAGE ON SCHEMA public TO %I', :'runtime_user') \gexec
++    SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I', current_user, :'runtime_user') \gexec
++    SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %I', current_user, :'runtime_user') \gexec
++  SQL
++}
++
++resource "random_password" "runtime" {
++  count   = local.create_database_secret ? 1 : 0
++  length  = 48
++  special = false
++}
++
++resource "kubernetes_secret_v1" "database" {
++  count = local.create_database_secret ? 1 : 0
++
++  metadata {
++    name      = local.database_secret_name
++    namespace = kubernetes_namespace_v1.this.metadata[0].name
++  }
++
++  data = merge(local.database_urls, {
++    "owner-password"   = var.database_owner_password
++    "runtime-password" = random_password.runtime[0].result
++  })
++}
++
++resource "kubernetes_config_map_v1" "database_roles" {
++  count = local.create_database_secret ? 1 : 0
++
++  metadata {
++    name      = "${var.name_prefix}-database-roles"
++    namespace = kubernetes_namespace_v1.this.metadata[0].name
++  }
++
++  data = {
++    "roles.sql" = local.database_roles_script
++  }
++}
++
++resource "kubernetes_job_v1" "database_roles" {
++  count = local.create_database_secret ? 1 : 0
++
++  metadata {
++    name      = "${var.name_prefix}-database-roles"
++    namespace = kubernetes_namespace_v1.this.metadata[0].name
++  }
++
++  spec {
++    backoff_limit = 6
++
++    template {
++      metadata {
++        labels = { "app.kubernetes.io/name" = "${var.name_prefix}-database-roles" }
++      }
++
++      spec {
++        restart_policy = "OnFailure"
++
++        security_context {
++          run_as_non_root = true
++          run_as_user     = 70
++          seccomp_profile {
++            type = "RuntimeDefault"
++          }
++        }
++
++        container {
++          name  = "psql"
++          image = var.database_roles_image
++          args = [
++            "psql", "-X", "-v", "ON_ERROR_STOP=1",
++            "-v", "runtime_user=${var.database_runtime_username}",
++            "-v", "runtime_password=$(RUNTIME_PASSWORD)",
++            "-f", "/scripts/roles.sql",
++          ]
++
++          env {
++            name  = "PGHOST"
++            value = var.database.host
++          }
++          env {
++            name  = "PGPORT"
++            value = tostring(var.database.port)
++          }
++          env {
++            name  = "PGDATABASE"
++            value = var.database.name
++          }
++          env {
++            name  = "PGUSER"
++            value = var.database.owner_username
++          }
++          env {
++            name  = "PGSSLMODE"
++            value = "require"
++          }
++          env {
++            name = "PGPASSWORD"
++            value_from {
++              secret_key_ref {
++                name = local.database_secret_name
++                key  = "owner-password"
++              }
++            }
++          }
++          env {
++            name = "RUNTIME_PASSWORD"
++            value_from {
++              secret_key_ref {
++                name = local.database_secret_name
++                key  = "runtime-password"
++              }
++            }
++          }
++
++          security_context {
++            allow_privilege_escalation = false
++            read_only_root_filesystem  = true
++            capabilities {
++              drop = ["ALL"]
++            }
++          }
++
++          volume_mount {
++            name       = "scripts"
++            mount_path = "/scripts"
++            read_only  = true
++          }
++        }
++
++        volume {
++          name = "scripts"
++          config_map {
++            name = kubernetes_config_map_v1.database_roles[0].metadata[0].name
++          }
++        }
++      }
++    }
++  }
++
++  wait_for_completion = true
++
++  timeouts {
++    create = var.database_roles_timeout
++    update = var.database_roles_timeout
++  }
++
++  depends_on = [kubernetes_secret_v1.database]
++
++  lifecycle {
++    replace_triggered_by = [random_password.runtime]
++  }
++}
+diff --git a/deploy/terraform/modules/server/main.tf b/deploy/terraform/modules/server/main.tf
+new file mode 100644
+index 0000000000000000000000000000000000000000..52385c461f14db621817be7fcfc7cdaa2dd1965b
+--- /dev/null
++++ b/deploy/terraform/modules/server/main.tf
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++locals {
++  create_server_secret   = var.server_existing_secret == null
++  create_database_secret = var.database_existing_secret == null
++  create_console_tls     = var.ingress_tls_secret_name == null
++  create_operator_tls    = var.operator_tls_secret_name == null
++  create_backend_ca      = local.create_console_tls || local.create_operator_tls
++
++  server_secret_name   = local.create_server_secret ? "${var.name_prefix}-server" : var.server_existing_secret
++  database_secret_name = local.create_database_secret ? "${var.name_prefix}-database" : var.database_existing_secret
++  backend_ca_name      = "${var.name_prefix}-backend-ca"
++
++  console_tls_secret_name  = local.create_console_tls ? "${var.name_prefix}-console-tls" : var.ingress_tls_secret_name
++  operator_tls_secret_name = local.create_operator_tls ? "${var.name_prefix}-operator-tls" : var.operator_tls_secret_name
++  console_proxy_secret     = coalesce(var.ingress_proxy_tls_secret_name, local.backend_ca_name)
++  operator_proxy_secret    = coalesce(var.operator_proxy_tls_secret_name, local.backend_ca_name)
++
++  tokens = toset(["api", "enroll", "operator"])
++
++  normalized_ingress_host  = trimsuffix(lower(trimspace(var.ingress_host)), ".")
++  normalized_operator_host = trimsuffix(lower(trimspace(var.operator_host)), ".")
++  console_url              = "https://${local.normalized_ingress_host}"
++  operator_url             = "https://${local.normalized_operator_host}"
++
++}
++
++resource "kubernetes_namespace_v1" "this" {
++  metadata {
++    name = var.namespace
++    labels = {
++      "pod-security.kubernetes.io/enforce" = "restricted"
++      "pod-security.kubernetes.io/audit"   = "restricted"
++      "pod-security.kubernetes.io/warn"    = "restricted"
++    }
++  }
++}
++
++resource "random_bytes" "token" {
++  for_each = local.tokens
++  length   = 32
++}
++
++resource "random_bytes" "outbox" {
++  length = 32
++}
++
++resource "kubernetes_secret_v1" "server" {
++  count = local.create_server_secret ? 1 : 0
++
++  metadata {
++    name      = local.server_secret_name
++    namespace = kubernetes_namespace_v1.this.metadata[0].name
++  }
++
++  data = {
++    for name in local.tokens : "${name}-token" => random_bytes.token[name].hex
++  }
++  binary_data = {
++    key = random_bytes.outbox.base64
++  }
++}
+diff --git a/deploy/terraform/modules/server/variables.tf b/deploy/terraform/modules/server/variables.tf
+new file mode 100644
+index 0000000000000000000000000000000000000000..2117115385526a6d67f6fe10a63f9cf8e1432b41
+--- /dev/null
++++ b/deploy/terraform/modules/server/variables.tf
+@@ -0,0 +1,194 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++variable "name_prefix" {
++  type        = string
++  description = "Prefix for every Kubernetes object and the Helm release this module creates."
++}
++
++variable "namespace" {
++  type        = string
++  description = "Namespace the module creates for the server, its Secrets and the Helm release."
++}
++
++variable "service_account_name" {
++  type        = string
++  description = "ServiceAccount the cloud workload identity is bound to."
++}
++
++variable "service_account_annotations" {
++  type        = map(string)
++  description = "Annotations that tie the ServiceAccount to its cloud identity (empty when the cloud binds by name)."
++  default     = {}
++}
++
++variable "server_image_digest" {
++  type        = string
++  description = "Immutable sha256 digest of the grdr-server image from the release manifest."
++
++  validation {
++    condition     = can(regex("^sha256:[0-9a-f]{64}$", var.server_image_digest)) && !startswith(var.server_image_digest, "sha256:0000000000000000")
++    error_message = "server_image_digest must be a non-zero immutable sha256:<64-hex> digest."
++  }
++}
++
++variable "chart_repository" {
++  type        = string
++  description = "OCI registry that publishes the grdr-server chart (registries.helm_oci in deploy/release/dist.toml)."
++  default     = "oci://ghcr.io/416rehman/charts"
++}
++
++variable "chart_version" {
++  type        = string
++  description = "Published chart version. Null installs the newest published chart; pin it for repeatable applies."
++  default     = null
++}
++
++variable "chart_path" {
++  type        = string
++  description = "Local chart directory. Overrides chart_repository and chart_version when set."
++  default     = null
++}
++
++variable "ingress_host" {
++  type        = string
++  description = "Hostname of the Console and API."
++}
++
++variable "operator_host" {
++  type        = string
++  description = "Distinct hostname of the Operator plane (D-70)."
++
++  validation {
++    condition     = lower(trimsuffix(trimspace(var.operator_host), ".")) != lower(trimsuffix(trimspace(var.ingress_host), "."))
++    error_message = "D-70 requires operator_host to differ from ingress_host."
++  }
++}
++
++variable "operator_allow_cidrs" {
++  type        = list(string)
++  description = "Source CIDRs allowed to reach the Operator plane."
++}
++
++variable "api_ingress_namespaces" {
++  type        = list(string)
++  description = "Namespaces of the ingress controllers allowed to reach the Console and API."
++}
++
++variable "operator_ingress_namespaces" {
++  type        = list(string)
++  description = "Namespaces of the ingress controllers allowed to reach the Operator plane."
++}
++
++variable "database" {
++  type = object({
++    host           = string
++    port           = optional(number, 5432)
++    name           = string
++    owner_username = string
++  })
++  description = "Where the cloud database listens and the migration owner that cloud created."
++}
++
++variable "database_owner_password" {
++  type        = string
++  description = "Password of the migration owner the cloud database was created with."
++  sensitive   = true
++}
++
++variable "database_runtime_username" {
++  type        = string
++  description = "Name of the least-privilege role the server serves with; the module creates it."
++  default     = "grdr_runtime"
++}
++
++variable "database_roles_image" {
++  type        = string
++  description = "PostgreSQL client image that creates the runtime role. Mirror it for a cluster without registry access. Keep the digest in step with deploy/compose/ha.yml."
++  default     = "docker.io/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71"
++}
++
++variable "database_roles_timeout" {
++  type        = string
++  description = "How long apply waits for the runtime role to be created."
++  default     = "10m"
++}
++
++variable "object_store" {
++  type = object({
++    endpoint      = string
++    bucket        = string
++    backup_bucket = string
++    region        = optional(string, "")
++  })
++  description = "The lake and backup buckets the cloud module created."
++}
++
++variable "server_existing_secret" {
++  type        = string
++  description = "Secret you supply with api-token, enroll-token, operator-token and key (32 raw bytes). Null creates one."
++  default     = null
++}
++
++variable "database_existing_secret" {
++  type        = string
++  description = "Secret you supply with database-url and migration-url. Null creates one and the runtime role."
++  default     = null
++}
++
++variable "object_store_existing_secret" {
++  type        = string
++  description = "Optional Secret with static object store credentials, for clusters without workload identity."
++  default     = ""
++}
++
++variable "operator_client_ca_existing_secret" {
++  type        = string
++  description = "Optional Secret with the CA (ca.crt) that signs Operator client certificates."
++  default     = ""
++}
++
++variable "ingress_tls_secret_name" {
++  type        = string
++  description = "TLS Secret for the Console host. Null issues one from a private CA."
++  default     = null
++}
++
++variable "operator_tls_secret_name" {
++  type        = string
++  description = "TLS Secret for the Operator host. Null issues one from a private CA."
++  default     = null
++}
++
++variable "ingress_proxy_tls_secret_name" {
++  type        = string
++  description = "Secret with ca.crt for the Console backend. Required when ingress_tls_secret_name is supplied."
++  default     = null
++
++  validation {
++    condition     = var.ingress_tls_secret_name == null || var.ingress_proxy_tls_secret_name != null
++    error_message = "Supply ingress_proxy_tls_secret_name with ingress_tls_secret_name: the module cannot vouch for a certificate it did not issue."
++  }
++}
++
++variable "operator_proxy_tls_secret_name" {
++  type        = string
++  description = "Secret with ca.crt for the Operator backend. Required when operator_tls_secret_name is supplied."
++  default     = null
++
++  validation {
++    condition     = var.operator_tls_secret_name == null || var.operator_proxy_tls_secret_name != null
++    error_message = "Supply operator_proxy_tls_secret_name with operator_tls_secret_name: the module cannot vouch for a certificate it did not issue."
++  }
++}
++
++variable "tls_validity_hours" {
++  type        = number
++  description = "Lifetime of the certificates the module issues. The private CA lives twice as long, and a certificate is reissued by the first apply inside its last quarter."
++  default     = 8760
++
++  validation {
++    condition     = var.tls_validity_hours >= 24
++    error_message = "tls_validity_hours must be at least 24."
++  }
++}
+diff --git a/deploy/terraform/modules/server/versions.tf b/deploy/terraform/modules/server/versions.tf
+new file mode 100644
+index 0000000000000000000000000000000000000000..d279e8bcf3fb917f20c8d3b118c0555ff2f81107
+--- /dev/null
++++ b/deploy/terraform/modules/server/versions.tf
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++terraform {
++  required_version = ">= 1.10.0"
++
++  required_providers {
++    helm = {
++      source  = "hashicorp/helm"
++      version = "~> 2.16"
++    }
++    kubernetes = {
++      source  = "hashicorp/kubernetes"
++      version = "~> 2.36"
++    }
++    random = {
++      source  = "hashicorp/random"
++      version = "~> 3.6"
++    }
++    tls = {
++      source  = "hashicorp/tls"
++      version = "~> 4.0"
++    }
++  }
++}

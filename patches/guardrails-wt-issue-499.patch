@@ -1,0 +1,338 @@
+# worktree: E:/guardrails-wt/issue-499
+# branch: feat/499-refused-checkin-badge
+# base: 5a14c00627a305763441a56191b7b0f165c2198a
+# apply: git checkout 5a14c00627a305763441a56191b7b0f165c2198a && git apply --index guardrails-wt-issue-499.patch
+diff --git a/contracts/interface/strings/src/console.mf2.toml b/contracts/interface/strings/src/console.mf2.toml
+index 3a9ac8c3f70facac75292b4d8da4f23d9d9464cd..bf7bce3957c8f2aa91fe40a5d54db4c26c325344 100644
+--- a/contracts/interface/strings/src/console.mf2.toml
++++ b/contracts/interface/strings/src/console.mf2.toml
+@@ -353,6 +353,24 @@ max = 48
+ risk = "normal"
+ msg = "Endpoint asset topology"
+ 
++["kit.device.refusal_title"]
++desc = "Notice on a machine's page when it refused the last check-in answer from the server"
++max = 64
++risk = "safety"
++msg = "This machine refused the last answer from the server"
++
++["kit.device.refusal_detail"]
++desc = "Error code and time of the refused check-in answer, shown under the refusal notice"
++max = 96
++risk = "safety"
++msg = "Error code {$code}, refused {$time}"
++
++["kit.device.refusal_badge"]
++desc = "Short badge on a machine row when it refused the last check-in answer from the server"
++max = 32
++risk = "safety"
++msg = "Refused server answer"
++
+ ["kit.device.agent_protection"]
+ desc = "Agent protection table heading with count"
+ max = 48
+diff --git a/crates/grdr-strings/src/generated.rs b/crates/grdr-strings/src/generated.rs
+index c38ea527236fc5ce0818db854e517d9b60cfb28d..4fcc20cfb559b2d956f6893b3b934f25d9c332e1 100644
+--- a/crates/grdr-strings/src/generated.rs
++++ b/crates/grdr-strings/src/generated.rs
+@@ -3239,6 +3239,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
+         "kit.device.no_mcp" => Some("No MCP servers bound to this endpoint."),
+         "kit.device.profile_protected" => Some("Protected"),
+         "kit.device.profile_user" => Some("User mode"),
++        "kit.device.refusal_badge" => Some("Refused server answer"),
++        "kit.device.refusal_detail" => Some("Error code {$code}, refused {$time}"),
++        "kit.device.refusal_title" => Some("This machine refused the last answer from the server"),
+         "kit.device.tamper_admin" => Some("Admin locked"),
+         "kit.device.tamper_user" => Some("User editable"),
+         "kit.device.title" => Some("Device assurance matrix"),
+diff --git a/web/apps/console/src/pages/InventoryEndpointsSection.tsx b/web/apps/console/src/pages/InventoryEndpointsSection.tsx
+index 46f6f58c3b79f6d2be6e04008ee1163e1d9f9c7c..a9e4eda85723f395747924c0ab67af1eecee747b 100644
+--- a/web/apps/console/src/pages/InventoryEndpointsSection.tsx
++++ b/web/apps/console/src/pages/InventoryEndpointsSection.tsx
+@@ -3,7 +3,7 @@
+ import { useMemo, useState } from "react";
+ import { api, type Device, type DiscoveredAgent, type InventorySummary } from "@grdr/api";
+ import { pluralize, type ConsoleRouteId } from "@grdr/i18n";
+-import { EntityLink, OsLabel } from "@grdr/kit";
++import { CheckinRefusalNotice, EntityLink, OsLabel } from "@grdr/kit";
+ import {
+   Button,
+   Card,
+@@ -419,7 +419,12 @@ export function InventoryEndpointsSection({
+                       />
+                     </td>
+                     <td data-label="Agents / MCPs" className="tabular">{device.agents.length} / {device.mcp_servers.length}</td>
+-                    <td data-label="Status"><StatusInline tone={device.online ? "allow" : "neutral"} dot label={device.online ? "Online" : "Offline"} /></td>
++                    <td data-label="Status">
++                      <VStack gap={1}>
++                        <StatusInline tone={device.online ? "allow" : "neutral"} dot label={device.online ? "Online" : "Offline"} />
++                        {device.last_refusal && <CheckinRefusalNotice refusal={device.last_refusal} compact />}
++                      </VStack>
++                    </td>
+                     <td data-label="Assurance matrix">
+                       <Button
+                         size="sm"
+diff --git a/web/packages/api/src/normalize.ts b/web/packages/api/src/normalize.ts
+index ca59b361850b2a699df09c1c951407c8f1653b60..cac56872809be4292307a6e84d2a870683bab7e7 100644
+--- a/web/packages/api/src/normalize.ts
++++ b/web/packages/api/src/normalize.ts
+@@ -29,6 +29,7 @@ import type {
+   ArtifactRiskSignal,
+   ArtifactScope,
+   AssuranceLevel,
++  CheckinRefusal,
+   DecisionReceipt,
+   Device,
+   DiscoveredAgent,
+@@ -179,6 +180,12 @@ export function normArtifact(raw: RawRecord): ArtifactEntry {
+   };
+ }
+ 
++function normRefusal(raw: unknown): CheckinRefusal | undefined {
++  const refusal = rec(raw);
++  const code = optStr(refusal.code);
++  return code ? { code, refused_at: str(refusal.refusedAt ?? refusal.refused_at) } : undefined;
++}
++
+ export function normDevice(raw: RawRecord): Device {
+   return {
+     id: str(raw.id),
+@@ -198,6 +205,7 @@ export function normDevice(raw: RawRecord): Device {
+     artifacts: recArr(raw.artifacts).map(normArtifact),
+     user_id: optStr(raw.userId ?? raw.user_id),
+     user_display: optStr(raw.userDisplay ?? raw.user_display),
++    last_refusal: normRefusal(raw.lastRefusal ?? raw.last_refusal),
+     last_seen: str(raw.lastSeen ?? raw.last_seen),
+   };
+ }
+diff --git a/web/packages/api/src/types.ts b/web/packages/api/src/types.ts
+index d1358558a1f2a7105d0603add45fe8ae0c21233a..0f800b885ca9bad10839a96ff7680776e9b53d67 100644
+--- a/web/packages/api/src/types.ts
++++ b/web/packages/api/src/types.ts
+@@ -105,6 +105,11 @@ export interface ArtifactEntry {
+   detected_at: string;
+ }
+ 
++export interface CheckinRefusal {
++  code: string;
++  refused_at: string;
++}
++
+ export interface Device {
+   id: string;
+   hostname: string;
+@@ -119,6 +124,7 @@ export interface Device {
+   artifacts?: ArtifactEntry[];
+   user_id?: string | null;
+   user_display?: string | null;
++  last_refusal?: CheckinRefusal;
+   last_seen: string;
+ }
+ 
+diff --git a/web/packages/i18n/src/generated.ts b/web/packages/i18n/src/generated.ts
+index f8da498d3efb06fc91e605f7aae1d305d3c23764..020a87ace401abd9881256136c2ab1852496f4d9 100644
+--- a/web/packages/i18n/src/generated.ts
++++ b/web/packages/i18n/src/generated.ts
+@@ -579,6 +579,9 @@ export const MESSAGES = {
+   "kit.device.no_mcp": "No MCP servers bound to this endpoint.",
+   "kit.device.profile_protected": "Protected",
+   "kit.device.profile_user": "User mode",
++  "kit.device.refusal_badge": "Refused server answer",
++  "kit.device.refusal_detail": "Error code {$code}, refused {$time}",
++  "kit.device.refusal_title": "This machine refused the last answer from the server",
+   "kit.device.tamper_admin": "Admin locked",
+   "kit.device.tamper_user": "User editable",
+   "kit.device.title": "Device assurance matrix",
+diff --git a/web/packages/kit/README.md b/web/packages/kit/README.md
+index 4c6785ccb6b33a463f3e6afccac0d335bd59dbaa..ddb2b2fa94fedc01df08a1c82ad909777db73af4 100644
+--- a/web/packages/kit/README.md
++++ b/web/packages/kit/README.md
+@@ -13,10 +13,11 @@
+ | `EntityLink` | A link to a device, session, rule or other entity |
+ | `InsightTile` | One summary figure with its context |
+ | `DeviceAssuranceDrawer` | How well a device is observed and contained (its Assurance level) |
++| `CheckinRefusalNotice` | That a machine refused the last answer from the server, with the error code and time |
+ | `ViewStateFrame` | The loading, empty, partial, stale, unreachable and error states of a screen, with an optional retry action on error |
+ | `WhyCardDrawer` | Why a Verdict was given |
+ 
+-The parts are registered in [`contracts/interface/patterns.toml`](../../../contracts/interface/patterns.toml), which also names the states each part must handle. The registry also lists `scale-cohort-grid` and `causal-taint-edge`, which the kit does not provide yet, and `VerdictBadge` and `WhyCardDrawer` are not in the registry.
++The parts are registered in [`contracts/interface/patterns.toml`](../../../contracts/interface/patterns.toml), which also names the states each part must handle. The registry also lists `scale-cohort-grid` and `causal-taint-edge`, which the kit does not provide yet, and `VerdictBadge`, `WhyCardDrawer` and `CheckinRefusalNotice` are not in the registry.
+ 
+ ## Use it
+ 
+diff --git a/web/packages/kit/src/CheckinRefusalNotice.tsx b/web/packages/kit/src/CheckinRefusalNotice.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..d291e41532bf6a315193c591e6b1567a9fb8fe5f
+--- /dev/null
++++ b/web/packages/kit/src/CheckinRefusalNotice.tsx
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++import { formatTimestamp, t } from "@grdr/i18n";
++import { GrdrIcon, StatusInline, Text, VStack, useGrdrLocale } from "@grdr/ui";
++
++export interface CheckinRefusalView {
++  code: string;
++  refused_at: string;
++}
++
++export function CheckinRefusalNotice({
++  refusal,
++  compact = false,
++}: {
++  refusal: CheckinRefusalView;
++  compact?: boolean;
++}) {
++  const { locale } = useGrdrLocale();
++  const icon = <GrdrIcon name="alert-triangle" size={13} />;
++  if (compact) {
++    return (
++      <StatusInline tone="ask" icon={icon} label={t("kit.device.refusal_badge", undefined, locale)} />
++    );
++  }
++  const time = formatTimestamp(refusal.refused_at, locale);
++  return (
++    <VStack gap={1} role="status">
++      <StatusInline tone="ask" icon={icon} label={t("kit.device.refusal_title", undefined, locale)} />
++      <Text size="sm" color="secondary">
++        {t("kit.device.refusal_detail", { code: refusal.code, time }, locale)}
++      </Text>
++    </VStack>
++  );
++}
+diff --git a/web/packages/kit/src/DeviceAssuranceDrawer.tsx b/web/packages/kit/src/DeviceAssuranceDrawer.tsx
+index 4415b8ae5b05c75539de10ec6bcf2b722f4ebf23..5386e33e6c53cdc4b6e479b832fcf929f21edf3c 100644
+--- a/web/packages/kit/src/DeviceAssuranceDrawer.tsx
++++ b/web/packages/kit/src/DeviceAssuranceDrawer.tsx
+@@ -16,6 +16,7 @@ import {
+   VStack,
+   useGrdrLocale,
+ } from "@grdr/ui";
++import { CheckinRefusalNotice, type CheckinRefusalView } from "./CheckinRefusalNotice";
+ import { EntityLink, type EntityTarget } from "./EntityLink";
+ import { AssuranceBadge } from "./VerdictBadge";
+ import { Quoted } from "./Quoted";
+@@ -44,6 +45,7 @@ export interface MatrixDevice {
+   arch: string;
+   install_profile: string;
+   hook_effective: boolean;
++  last_refusal?: CheckinRefusalView;
+   agents: ReadonlyArray<{
+     id: string;
+     name: string;
+@@ -159,6 +161,8 @@ export function DeviceAssuranceDrawer({
+             />
+           </HStack>
+ 
++          {device.last_refusal && <CheckinRefusalNotice refusal={device.last_refusal} />}
++
+           <VStack gap={1}>
+             <HStack gap={1} align="center">
+               <GrdrIcon name="route" size={14} color="var(--accent-primary)" />
+diff --git a/web/packages/kit/src/index.ts b/web/packages/kit/src/index.ts
+index 667b2b4fd102d7326ce24cdd56a14ce7acac5b17..1d21aff8f1b1f7fc507e6c764447a303b0992682 100644
+--- a/web/packages/kit/src/index.ts
++++ b/web/packages/kit/src/index.ts
+@@ -8,6 +8,7 @@ export * from "./EntityLink";
+ export * from "./ModeControl";
+ export * from "./InsightTile";
+ export * from "./DeviceAssuranceDrawer";
++export * from "./CheckinRefusalNotice";
+ export * from "./ApprovalCard";
+ export * from "./ViewStateFrame";
+ export * from "./WhyCardDrawer";
+diff --git a/web/tests/checkin-refusal.test.tsx b/web/tests/checkin-refusal.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..692888cf71bfd629d5c07f88c0981495bb12c854
+--- /dev/null
++++ b/web/tests/checkin-refusal.test.tsx
+@@ -0,0 +1,88 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++import type { ReactNode } from "react";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { cleanup, render, screen, waitFor } from "@testing-library/react";
++import { api, type Device, type PagedResult } from "@grdr/api";
++import { normDevice } from "../packages/api/src/normalize";
++import { DeviceAssuranceDrawer } from "@grdr/kit";
++import { GrdrThemeProvider } from "@grdr/ui";
++import { QueryClient, QueryClientProvider } from "../apps/console/src/queries";
++import { InventoryEndpointsSection } from "../apps/console/src/pages/InventoryEndpointsSection";
++
++const REFUSED_AT = "2026-12-01T10:30:00Z";
++
++afterEach(() => {
++  cleanup();
++  vi.restoreAllMocks();
++});
++
++function wire(extra: Record<string, unknown> = {}) {
++  return {
++    id: "dev_1",
++    hostname: "lab-host",
++    os: "linux",
++    arch: "x86_64",
++    installProfile: "INSTALL_PROFILE_PROTECTED",
++    online: true,
++    hookEffective: true,
++    ...extra,
++  };
++}
++
++function renderWithProviders(ui: ReactNode) {
++  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  return render(
++    <GrdrThemeProvider>
++      <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
++    </GrdrThemeProvider>,
++  );
++}
++
++describe("refused check-in answer", () => {
++  it("reads the refusal from either wire spelling and drops an empty one", () => {
++    const camel = normDevice(wire({ lastRefusal: { code: "GRDR-FLEET-0007", refusedAt: REFUSED_AT } }));
++    expect(camel.last_refusal).toEqual({ code: "GRDR-FLEET-0007", refused_at: REFUSED_AT });
++    const snake = normDevice(wire({ last_refusal: { code: "GRDR-FLEET-0007", refused_at: REFUSED_AT } }));
++    expect(snake.last_refusal).toEqual(camel.last_refusal);
++    expect(normDevice(wire()).last_refusal).toBeUndefined();
++    expect(normDevice(wire({ lastRefusal: {} })).last_refusal).toBeUndefined();
++  });
++
++  it("explains the refusal in the machine drawer, with its code", () => {
++    const device = normDevice(wire({ lastRefusal: { code: "GRDR-FLEET-0007", refusedAt: REFUSED_AT } }));
++    renderWithProviders(<DeviceAssuranceDrawer device={device} onClose={() => {}} />);
++    expect(screen.getByText("This machine refused the last answer from the server")).toBeTruthy();
++    expect(screen.getByText(/GRDR-FLEET-0007/)).toBeTruthy();
++  });
++
++  it("shows no notice in the drawer once the machine accepts an answer", () => {
++    renderWithProviders(<DeviceAssuranceDrawer device={normDevice(wire())} onClose={() => {}} />);
++    expect(screen.queryByText("This machine refused the last answer from the server")).toBeNull();
++  });
++
++  it("marks the endpoint row only for a machine that refused", async () => {
++    const refused: Device = normDevice(
++      wire({ lastRefusal: { code: "GRDR-FLEET-0007", refusedAt: REFUSED_AT } }),
++    );
++    const accepted: Device = normDevice(wire({ id: "dev_2", hostname: "calm-host" }));
++    const page: PagedResult<Device> = {
++      items: [refused, accepted],
++      page_info: { next_page_token: "", prev_page_token: "", total_size_estimate: 2, has_more: false },
++    };
++    vi.spyOn(api, "listDevicesPage").mockResolvedValue(page);
++    vi.spyOn(api, "getInventorySummary").mockRejectedValue(new Error("no summary"));
++    renderWithProviders(
++      <InventoryEndpointsSection
++        devices={[refused, accepted]}
++        searchQuery=""
++        agentFilter="all"
++        selectedDeviceId={null}
++        onAgentFilterChange={() => {}}
++        onSelectDevice={() => {}}
++        onNavigatePage={() => {}}
++      />,
++    );
++    await waitFor(() => expect(screen.getAllByText("Refused server answer")).toHaveLength(1));
++  });
++});

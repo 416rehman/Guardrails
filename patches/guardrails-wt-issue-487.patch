@@ -1,0 +1,2092 @@
+# worktree: E:/guardrails-wt/issue-487
+# branch: refactor/487-dist-manifest-origins
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-487.patch
+diff --git a/crates/grdr-ports/Cargo.toml b/crates/grdr-ports/Cargo.toml
+index 7e751497cb100c24677f3677ebb1aaff7d964c01..19a8b6f3a8fca2ca9529dba34d989ed57a2f17a4 100644
+--- a/crates/grdr-ports/Cargo.toml
++++ b/crates/grdr-ports/Cargo.toml
+@@ -18,6 +18,7 @@ grdr-schema = { workspace = true }
+ jiff = { workspace = true }
+ serde = { workspace = true }
+ serde_json = { workspace = true }
++toml = { workspace = true }
+ zeroize = { workspace = true }
+ 
+ [lints]
+diff --git a/crates/grdr-ports/src/dist.rs b/crates/grdr-ports/src/dist.rs
+index 713a33409334276042fba6b938a79c098b41a3aa..084291f65a0700e70554a694e6aaf74f0d3b7442 100644
+--- a/crates/grdr-ports/src/dist.rs
++++ b/crates/grdr-ports/src/dist.rs
+@@ -1,66 +1,131 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-//! Distribution manifest (`dist.toml`) parser and server profile adapter closure resolver (`D-34`, `E2`, `GRDR-CFG-0007`).
++//! Distribution manifest (`dist.toml`): one typed description of every section, read by the shared
++//! TOML reader (`D-58`, `D-66`, `P14`, `P16`, `GRDR-CFG-0007`).
+ 
+-use std::collections::BTreeMap;
++use std::collections::BTreeSet;
+ 
+ use grdr_model::CodedError;
+ use serde::{Deserialize, Serialize};
+ 
+-use crate::dist_parse::parse_dist_manifest_toml;
+-use crate::dist_toml::parse_support_bus_map_strict;
++pub use crate::dist_closure::{
++    ProfileAdapterRule, ProfileClosureRequest, ResolvedProfileClosure, resolve_profile_closure,
++    resolve_profile_closure_with_support,
++};
++use crate::dist_trust::validate_trust;
+ pub use crate::dist_trust::{
+     is_valid_apple_team_id, is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex,
+ };
+-use crate::tenant::ProfileKind;
+ 
+ pub const CODE_CFG_PROFILE_CLOSURE: &str = "GRDR-CFG-0007";
+ pub const EMBEDDED_DIST_TOML: &str = include_str!("../../../deploy/release/dist.toml");
+ pub const EMBEDDED_SUPPORT_TOML: &str = include_str!("../../../contracts/support.toml");
+ const EXPECTED_DIST_SCHEMA: &str = "grdr.dist.v1alpha1";
+ 
+-/// Update source declaration from `[[updates.sources]]` in `dist.toml`.
+-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+-pub struct DistUpdateSource {
+-    pub id: String,
+-    pub role: String,
+-    pub uri: String,
+-    pub priority: u32,
+-    pub immutable_cache: bool,
+-}
+-
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
+ pub struct DistManifest {
+     pub schema: String,
+     pub brand_manifest: String,
+     pub channel_default: String,
+     pub phone_home: bool,
+-    pub release_manifest_schema: String,
+-    pub compatibility_matrix: String,
+-    pub tier1_adapters: Vec<String>,
+-    pub contrib_adapters: Vec<String>,
++    pub endpoints: DistEndpoints,
++    pub registries: DistRegistries,
+     pub trust: DistTrust,
++    pub updates: DistUpdates,
+     pub signing: DistSigning,
+-    #[serde(default)]
+-    pub update_sources: Vec<DistUpdateSource>,
++    pub links: DistLinks,
++    pub adapters: DistAdapters,
++}
++
++/// Non-update origins of `[endpoints]`; an empty value means the distribution runs no such service.
++/// Update origins live only in `[[updates.sources]]`.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct DistEndpoints {
++    pub docs_origin: String,
++    pub status_origin: String,
++    pub enrol_origin: String,
++    pub telemetry_origin: String,
+ }
+ 
+-/// Native platform binary signature trust configuration from `[trust]` in `dist.toml`.
++/// Publication targets of `[registries]`.
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct DistRegistries {
++    pub container: String,
++    pub helm_oci: String,
++    #[serde(rename = "crate")]
++    pub crate_index: String,
++    pub apt: String,
++    pub rpm: String,
++    pub winget: String,
++    pub homebrew_tap: String,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum DistTrustMode {
++    Tuf,
++}
++
++/// Trust roots and native platform signature pins from `[trust]`.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
+ pub struct DistTrust {
++    pub mode: DistTrustMode,
++    pub initial_root_path: String,
++    pub trusted_root_path: String,
++    pub require_slsa_provenance: bool,
+     pub require_platform_signature: bool,
+     pub windows_authenticode_thumbprints: Vec<String>,
+     pub windows_authenticode_subjects: Vec<String>,
+     pub macos_team_id: String,
+     pub macos_signing_id_prefix: String,
+     pub linux_pgp_keyring_path: String,
++    pub signature_algorithms: Vec<String>,
++    pub post_quantum_hybrid_ready: bool,
++}
++
++/// Update policy defaults and the ordered update origins of `[updates]`.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct DistUpdates {
++    pub default_authority: String,
++    pub authorities: Vec<String>,
++    pub default_policy: String,
++    pub mirror_lag_hours: u32,
++    pub timestamp_max_stale_s: u32,
++    pub sources: Vec<DistUpdateSource>,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum DistSourceRole {
++    Metadata,
++    Targets,
++    Mirror,
++}
++
++/// One `[[updates.sources]]` entry: the only place an update origin is written.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct DistUpdateSource {
++    pub id: String,
++    pub role: DistSourceRole,
++    pub uri: String,
++    pub priority: u32,
++    pub immutable_cache: bool,
+ }
+ 
+-/// Release signing identity, SLSA builder and DSSE payload types pinned in `[signing]` in `dist.toml`.
++/// Release signing identity, SLSA builder and DSSE payload types pinned in `[signing]`.
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
+ pub struct DistSigning {
++    #[serde(rename = "sigstore_oidc_issuer")]
+     pub oidc_issuer: String,
++    #[serde(rename = "workflow_repository")]
+     pub repository: String,
+     pub workflow_path: String,
+     pub source_ref: String,
+@@ -76,35 +141,21 @@ pub struct DistSigning {
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+-pub struct ProfileAdapterRule {
+-    pub relational: Vec<String>,
+-    pub bus: Vec<String>,
+-    pub events: Vec<String>,
+-    pub blobs: Vec<String>,
+-    pub keys: Vec<String>,
+-    pub max_orgs: Option<usize>,
+-}
+-
+-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+-pub struct ProfileClosureRequest {
+-    pub profile: ProfileKind,
+-    pub relational_adapter: String,
+-    pub bus_adapter: String,
+-    pub events_adapter: String,
+-    pub blob_adapter: String,
+-    pub keys_adapter: String,
+-    pub organisation_count: usize,
++#[serde(deny_unknown_fields)]
++pub struct DistLinks {
++    pub release_manifest_schema: String,
++    pub compatibility_matrix: String,
++    pub limits: String,
++    pub airgap_supported: bool,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+-pub struct ResolvedProfileClosure {
+-    pub profile: ProfileKind,
+-    pub relational_adapter: String,
+-    pub bus_adapter: String,
+-    pub events_adapter: String,
+-    pub blob_adapter: String,
+-    pub keys_adapter: String,
+-    pub admitted_adapters: Vec<String>,
++#[serde(deny_unknown_fields)]
++pub struct DistAdapters {
++    pub tier1: Vec<String>,
++    #[serde(default)]
++    pub contrib: Vec<String>,
++    pub contrib_policy: String,
+ }
+ 
+ impl DistTrust {
+@@ -139,503 +190,174 @@ impl DistSigning {
+     }
+ }
+ 
+-pub fn load_embedded_dist_manifest() -> Result<DistManifest, CodedError> {
+-    parse_dist_toml(EMBEDDED_DIST_TOML)
+-}
+-
+-pub fn parse_dist_toml(raw: &str) -> Result<DistManifest, CodedError> {
+-    let manifest = parse_dist_manifest_toml(raw)?;
+-    if manifest.schema != EXPECTED_DIST_SCHEMA {
+-        return Err(cfg_err(format!(
+-            "unsupported dist.toml schema `{}` (expected `{EXPECTED_DIST_SCHEMA}`)",
+-            manifest.schema
+-        )));
+-    }
+-    if manifest.phone_home {
+-        return Err(cfg_err(
+-            "dist.toml violates P16 invariant: phone_home must remain false",
+-        ));
+-    }
+-    if manifest.tier1_adapters.is_empty() {
+-        return Err(cfg_err("dist.toml [adapters].tier1 cannot be empty"));
+-    }
+-    Ok(manifest)
+-}
+-
+-pub fn resolve_profile_closure(
+-    manifest: &DistManifest,
+-    req_cfg: &ProfileClosureRequest,
+-) -> Result<ResolvedProfileClosure, CodedError> {
+-    resolve_profile_closure_with_support(manifest, req_cfg, EMBEDDED_SUPPORT_TOML)
+-}
+-
+-pub fn resolve_profile_closure_with_support(
+-    manifest: &DistManifest,
+-    req_cfg: &ProfileClosureRequest,
+-    support_toml: &str,
+-) -> Result<ResolvedProfileClosure, CodedError> {
+-    let support_bus = parse_support_bus_map_strict(support_toml)?;
+-    let profile_name = profile_label(req_cfg.profile);
+-    if req_cfg.organisation_count == 0 {
+-        return Err(cfg_err(format!(
+-            "profile `{profile_name}` requires organisation_count >= 1"
+-        )));
+-    }
+-    let rule = profile_rule(req_cfg.profile, manifest, &support_bus)?;
+-
+-    if let Some(max_orgs) = rule.max_orgs
+-        && req_cfg.organisation_count > max_orgs
+-    {
+-        return Err(cfg_err(format!(
+-            "profile `{profile_name}` supports at most {max_orgs} organisation(s), got {}",
+-            req_cfg.organisation_count
+-        )));
++impl DistManifest {
++    /// Update origins in the order a device tries them (`priority` ascending, file order on ties).
++    #[must_use]
++    pub fn update_sources_by_priority(&self) -> Vec<&DistUpdateSource> {
++        let mut sources: Vec<&DistUpdateSource> = self.updates.sources.iter().collect();
++        sources.sort_by_key(|source| source.priority);
++        sources
+     }
+ 
+-    let selected = [
+-        (
+-            "relational",
+-            req_cfg.relational_adapter.as_str(),
+-            &rule.relational,
+-        ),
+-        ("bus", req_cfg.bus_adapter.as_str(), &rule.bus),
+-        ("events", req_cfg.events_adapter.as_str(), &rule.events),
+-        ("blob", req_cfg.blob_adapter.as_str(), &rule.blobs),
+-        ("keys", req_cfg.keys_adapter.as_str(), &rule.keys),
+-    ];
+-
+-    let mut admitted = Vec::with_capacity(selected.len());
+-    for (slot_name, adapter_name, allowed_for_slot) in selected {
+-        let trimmed = adapter_name.trim();
+-        if trimmed.is_empty() || is_forbidden_test_adapter(trimmed) {
++    fn validate(&self) -> Result<(), CodedError> {
++        if self.schema != EXPECTED_DIST_SCHEMA {
+             return Err(cfg_err(format!(
+-                "{slot_name} adapter `{adapter_name}` is forbidden in production profile `{profile_name}`"
++                "unsupported dist.toml schema `{}` (expected `{EXPECTED_DIST_SCHEMA}`)",
++                self.schema
+             )));
+         }
+-        if !allowed_for_slot.iter().any(|a| a == trimmed) {
+-            return Err(cfg_err(format!(
+-                "{slot_name} adapter `{trimmed}` is not part of profile `{profile_name}`"
+-            )));
++        if self.phone_home {
++            return Err(cfg_err(
++                "dist.toml violates P16 invariant: phone_home must remain false",
++            ));
+         }
+-        if slot_requires_dist_admission(slot_name)
+-            && !manifest.tier1_adapters.iter().any(|a| a == trimmed)
+-            && !manifest.contrib_adapters.iter().any(|a| a == trimmed)
+-        {
+-            return Err(cfg_err(format!(
+-                "{slot_name} adapter `{trimmed}` is not admitted in dist.toml"
+-            )));
++        require_non_empty("channel_default", &self.channel_default)?;
++        validate_adapters(&self.adapters)?;
++        validate_trust(&self.trust)?;
++        validate_signing(&self.signing)?;
++        self.validate_origins()
++    }
++
++    fn validate_origins(&self) -> Result<(), CodedError> {
++        if self.updates.sources.is_empty() {
++            return Err(cfg_err("dist.toml needs at least one [[updates.sources]]"));
++        }
++        let mut ids = BTreeSet::new();
++        let mut origins = BTreeSet::new();
++        for source in &self.updates.sources {
++            require_non_empty("updates.sources.id", &source.id)?;
++            if !ids.insert(source.id.as_str()) {
++                return Err(cfg_err(format!(
++                    "dist.toml updates.sources id `{}` appears twice",
++                    source.id
++                )));
++            }
++            require_http_origin("updates.sources.uri", &source.uri)?;
++            if !origins.insert(origin_key(&source.uri)) {
++                return Err(cfg_err(format!(
++                    "dist.toml origin `{}` appears twice",
++                    source.uri
++                )));
++            }
+         }
+-        if !admitted.iter().any(|a| a == trimmed) {
+-            admitted.push(trimmed.to_owned());
++        let endpoints = &self.endpoints;
++        for (field, value) in [
++            ("endpoints.docs_origin", &endpoints.docs_origin),
++            ("endpoints.status_origin", &endpoints.status_origin),
++            ("endpoints.enrol_origin", &endpoints.enrol_origin),
++            ("endpoints.telemetry_origin", &endpoints.telemetry_origin),
++        ] {
++            if value.is_empty() {
++                continue;
++            }
++            require_http_origin(field, value)?;
++            if !origins.insert(origin_key(value)) {
++                return Err(cfg_err(format!(
++                    "dist.toml origin `{value}` appears twice; write each origin once"
++                )));
++            }
+         }
++        Ok(())
+     }
++}
+ 
+-    Ok(ResolvedProfileClosure {
+-        profile: req_cfg.profile,
+-        relational_adapter: req_cfg.relational_adapter.trim().to_owned(),
+-        bus_adapter: req_cfg.bus_adapter.trim().to_owned(),
+-        events_adapter: req_cfg.events_adapter.trim().to_owned(),
+-        blob_adapter: req_cfg.blob_adapter.trim().to_owned(),
+-        keys_adapter: req_cfg.keys_adapter.trim().to_owned(),
+-        admitted_adapters: admitted,
+-    })
++pub fn load_embedded_dist_manifest() -> Result<DistManifest, CodedError> {
++    parse_dist_toml(EMBEDDED_DIST_TOML)
+ }
+ 
+-fn slot_requires_dist_admission(slot_name: &str) -> bool {
+-    matches!(slot_name, "relational" | "bus" | "events" | "blob" | "keys")
++pub fn parse_dist_toml(raw: &str) -> Result<DistManifest, CodedError> {
++    let manifest: DistManifest = toml::from_str(raw).map_err(|err| toml_cfg_err("dist.toml", raw, &err))?;
++    manifest.validate()?;
++    Ok(manifest)
+ }
+ 
+-fn is_forbidden_test_adapter(name: &str) -> bool {
+-    let lower = name.to_ascii_lowercase();
+-    lower.starts_with("memory") || lower.contains("testkit") || lower.contains("kitkey")
++pub(crate) fn toml_cfg_err(file: &str, raw: &str, err: &toml::de::Error) -> CodedError {
++    let line = err.span().map_or(0, |span| {
++        raw.get(..span.start)
++            .map_or(0, |head| head.matches('\n').count().saturating_add(1))
++    });
++    if line == 0 {
++        cfg_err(format!("{file}: {}", err.message()))
++    } else {
++        cfg_err(format!("{file} line {line}: {}", err.message()))
++    }
+ }
+ 
+-fn profile_label(profile: ProfileKind) -> &'static str {
+-    match profile {
+-        ProfileKind::Embedded => "embedded",
+-        ProfileKind::Ha => "ha",
+-        ProfileKind::Distributed => "distributed",
++fn validate_adapters(adapters: &DistAdapters) -> Result<(), CodedError> {
++    if adapters.tier1.is_empty() {
++        return Err(cfg_err("dist.toml [adapters].tier1 cannot be empty"));
+     }
++    for name in adapters.tier1.iter().chain(&adapters.contrib) {
++        require_non_empty("adapters entry", name)?;
++    }
++    Ok(())
+ }
+ 
+-fn admit_exact(manifest: &DistManifest, allow: &[&str]) -> Vec<String> {
+-    let mut out = Vec::new();
+-    for src in manifest
+-        .tier1_adapters
+-        .iter()
+-        .chain(manifest.contrib_adapters.iter())
+-    {
+-        if allow.contains(&src.as_str()) && !out.iter().any(|x| x == src) {
+-            out.push(src.clone());
+-        }
++fn validate_signing(signing: &DistSigning) -> Result<(), CodedError> {
++    for (field, value) in [
++        ("signing.sigstore_oidc_issuer", &signing.oidc_issuer),
++        ("signing.workflow_repository", &signing.repository),
++        ("signing.workflow_path", &signing.workflow_path),
++        ("signing.source_ref", &signing.source_ref),
++        ("signing.slsa_builder_id", &signing.slsa_builder_id),
++        ("signing.slsa_build_type", &signing.slsa_build_type),
++        ("signing.dsse_payload_type", &signing.dsse_payload_type),
++        (
++            "signing.pack_manifest_payload_type",
++            &signing.pack_manifest_payload_type,
++        ),
++        (
++            "signing.binary_manifest_payload_type",
++            &signing.binary_manifest_payload_type,
++        ),
++        (
++            "signing.airgap_manifest_payload_type",
++            &signing.airgap_manifest_payload_type,
++        ),
++        (
++            "signing.tuf_target_payload_type",
++            &signing.tuf_target_payload_type,
++        ),
++    ] {
++        require_non_empty(field, value)?;
+     }
+-    out
++    Ok(())
+ }
+ 
+-fn bus_allowlist_for_profile(
+-    profile: ProfileKind,
+-    support_bus: &BTreeMap<String, String>,
+-) -> Result<&'static [&'static str], CodedError> {
+-    let label = profile_label(profile);
+-    let Some(bus_token) = support_bus.get(label).map(String::as_str) else {
++fn require_non_empty(field: &str, value: &str) -> Result<(), CodedError> {
++    if value.trim().is_empty() {
+         return Err(cfg_err(format!(
+-            "support.toml [platform.bus] missing `{label}` mapping"
++            "dist.toml field `{field}` must be non-empty"
++        )));
++    }
++    Ok(())
++}
++
++fn require_http_origin(field: &str, value: &str) -> Result<(), CodedError> {
++    let has_scheme = value.starts_with("https://") || value.starts_with("http://");
++    let host = value.split_once("://").map_or("", |(_, rest)| rest);
++    if !has_scheme
++        || host.is_empty()
++        || value.chars().any(|c| c.is_whitespace() || c.is_control())
++    {
++        return Err(cfg_err(format!(
++            "dist.toml field `{field}` must be an http(s) origin, got `{value}`"
+         )));
+-    };
+-    match profile {
+-        ProfileKind::Embedded if bus_token == "sqlite-log" => Ok(&["grdr-bus-log"]),
+-        ProfileKind::Ha if bus_token == "postgresql-log" => Ok(&["grdr-bus-log"]),
+-        ProfileKind::Distributed if bus_token.starts_with("nats-jetstream") => {
+-            Ok(&["grdr-bus-nats"])
+-        }
+-        _ => Err(cfg_err(format!(
+-            "support.toml [platform.bus].{label} = `{bus_token}` is unsupported"
+-        ))),
+     }
++    Ok(())
+ }
+ 
+-fn profile_rule(
+-    profile: ProfileKind,
+-    manifest: &DistManifest,
+-    support_bus: &BTreeMap<String, String>,
+-) -> Result<ProfileAdapterRule, CodedError> {
+-    let bus_allow = bus_allowlist_for_profile(profile, support_bus)?;
+-    let rule = match profile {
+-        ProfileKind::Embedded => ProfileAdapterRule {
+-            relational: admit_exact(manifest, &["grdr-rel-sqlite"]),
+-            bus: admit_exact(manifest, bus_allow),
+-            events: admit_exact(manifest, &["grdr-lake"]),
+-            blobs: admit_exact(manifest, &["grdr-store-local", "grdr-blob"]),
+-            keys: admit_exact(manifest, &["local", "kms"]),
+-            max_orgs: Some(1),
+-        },
+-        ProfileKind::Ha | ProfileKind::Distributed => ProfileAdapterRule {
+-            relational: admit_exact(manifest, &["grdr-rel-postgres"]),
+-            bus: admit_exact(manifest, bus_allow),
+-            events: admit_exact(manifest, &["grdr-lake"]),
+-            blobs: admit_exact(manifest, &["grdr-blob"]),
+-            keys: admit_exact(manifest, &["local", "kms"]),
+-            max_orgs: None,
+-        },
+-    };
+-    Ok(rule)
++fn origin_key(origin: &str) -> String {
++    origin.trim_end_matches('/').to_ascii_lowercase()
+ }
+ 
+ pub(crate) fn cfg_err(detail: impl Into<String>) -> CodedError {
+     CodedError::new(
+         CODE_CFG_PROFILE_CLOSURE,
+         detail.into(),
+-        "Select adapters belonging to the chosen server profile (`embedded`, `ha`, `distributed`) in dist.toml.",
++        "Fix dist.toml or select adapters belonging to the chosen server profile (`embedded`, `ha`, `distributed`).",
+     )
+ }
+ 
+ #[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    fn full_dist_toml() -> String {
+-        format!(
+-            "{EMBEDDED_DIST_TOML}\ncontrib = [\"grdr-blob\", \"kms\", \"evil-grdr-rel-sqlite\"]\n"
+-        )
+-    }
+-
+-    fn req_for(
+-        profile: ProfileKind,
+-        relational: &str,
+-        bus: &str,
+-        blob: &str,
+-        keys: &str,
+-        orgs: usize,
+-    ) -> ProfileClosureRequest {
+-        ProfileClosureRequest {
+-            profile,
+-            relational_adapter: relational.into(),
+-            bus_adapter: bus.into(),
+-            events_adapter: "grdr-lake".into(),
+-            blob_adapter: blob.into(),
+-            keys_adapter: keys.into(),
+-            organisation_count: orgs,
+-        }
+-    }
+-
+-    #[test]
+-    fn embedded_dist_manifest_resolves_all_three_profiles_and_rejects_mismatches() {
+-        let embedded_manifest = load_embedded_dist_manifest().expect("load embedded dist.toml");
+-        assert!(!embedded_manifest.phone_home);
+-        assert_eq!(
+-            embedded_manifest.signing.airgap_manifest_payload_type,
+-            "application/vnd.grdr.airgap-manifest+json"
+-        );
+-        assert!(
+-            embedded_manifest
+-                .signing
+-                .expected_dsse_payload_types(true)
+-                .contains(&"application/vnd.grdr.binary-manifest+json")
+-        );
+-        assert!(
+-            !embedded_manifest
+-                .signing
+-                .expected_dsse_payload_types(true)
+-                .contains(&"application/vnd.grdr.pack-manifest+json")
+-        );
+-        assert!(
+-            embedded_manifest
+-                .tier1_adapters
+-                .iter()
+-                .any(|a| a == "grdr-bus-nats")
+-        );
+-
+-        let mut manifest = parse_dist_toml(&full_dist_toml()).expect("parse full dist manifest");
+-        manifest.tier1_adapters.push("local".into());
+-
+-        let emb = resolve_profile_closure(
+-            &manifest,
+-            &req_for(
+-                ProfileKind::Embedded,
+-                "grdr-rel-sqlite",
+-                "grdr-bus-log",
+-                "grdr-store-local",
+-                "local",
+-                1,
+-            ),
+-        )
+-        .expect("embedded profile passes");
+-        assert_eq!(emb.bus_adapter, "grdr-bus-log");
+-
+-        // Contrib-admitted `grdr-blob` and `kms` work cleanly across Ha and Distributed.
+-        let ha = resolve_profile_closure(
+-            &manifest,
+-            &req_for(
+-                ProfileKind::Ha,
+-                "grdr-rel-postgres",
+-                "grdr-bus-log",
+-                "grdr-blob",
+-                "kms",
+-                4,
+-            ),
+-        )
+-        .expect("ha profile with contrib adapters passes");
+-        assert_eq!(ha.relational_adapter, "grdr-rel-postgres");
+-
+-        let dist = resolve_profile_closure(
+-            &manifest,
+-            &req_for(
+-                ProfileKind::Distributed,
+-                "grdr-rel-postgres",
+-                "grdr-bus-nats",
+-                "grdr-blob",
+-                "local",
+-                4,
+-            ),
+-        )
+-        .expect("distributed profile passes");
+-        assert_eq!(dist.bus_adapter, "grdr-bus-nats");
+-
+-        // Unadmitted blob/keys adapters on raw embedded dist.toml fail closed via slot_requires_dist_admission.
+-        assert_eq!(
+-            resolve_profile_closure(
+-                &embedded_manifest,
+-                &req_for(
+-                    ProfileKind::Ha,
+-                    "grdr-rel-postgres",
+-                    "grdr-bus-log",
+-                    "grdr-blob",
+-                    "local",
+-                    1,
+-                ),
+-            )
+-            .expect_err("unadmitted blob/keys rejected")
+-            .code,
+-            CODE_CFG_PROFILE_CLOSURE
+-        );
+-
+-        // Substring spoof in contrib (`evil-grdr-rel-sqlite`) is rejected by exact matching.
+-        assert_eq!(
+-            resolve_profile_closure(
+-                &manifest,
+-                &req_for(
+-                    ProfileKind::Embedded,
+-                    "evil-grdr-rel-sqlite",
+-                    "grdr-bus-log",
+-                    "grdr-store-local",
+-                    "local",
+-                    1,
+-                ),
+-            )
+-            .expect_err("substring spoof rejected")
+-            .code,
+-            CODE_CFG_PROFILE_CLOSURE
+-        );
+-
+-        // organisation_count == 0, multi-org Embedded, wrong bus, Memory*, and Distributed missing bus fail.
+-        for bad_req in [
+-            req_for(
+-                ProfileKind::Embedded,
+-                "grdr-rel-sqlite",
+-                "grdr-bus-log",
+-                "grdr-store-local",
+-                "local",
+-                0,
+-            ),
+-            req_for(
+-                ProfileKind::Embedded,
+-                "grdr-rel-sqlite",
+-                "grdr-bus-log",
+-                "grdr-store-local",
+-                "local",
+-                2,
+-            ),
+-            req_for(
+-                ProfileKind::Ha,
+-                "grdr-rel-postgres",
+-                "grdr-bus-nats",
+-                "grdr-blob",
+-                "local",
+-                2,
+-            ),
+-            req_for(
+-                ProfileKind::Distributed,
+-                "grdr-rel-postgres",
+-                "grdr-bus-log",
+-                "grdr-blob",
+-                "local",
+-                2,
+-            ),
+-            req_for(
+-                ProfileKind::Ha,
+-                "MemoryRelationalStore",
+-                "grdr-bus-log",
+-                "grdr-blob",
+-                "local",
+-                1,
+-            ),
+-        ] {
+-            assert_eq!(
+-                resolve_profile_closure(&manifest, &bad_req)
+-                    .expect_err("invalid closure request must fail")
+-                    .code,
+-                CODE_CFG_PROFILE_CLOSURE
+-            );
+-        }
+-
+-        // Strict parser rejects malformed lines, unknown section/keys, empty array items, and missing distributed bus.
+-        assert!(parse_dist_toml(&format!("{EMBEDDED_DIST_TOML}\nnot_a_kv_line\n")).is_err());
+-        assert!(parse_dist_toml(&format!("{EMBEDDED_DIST_TOML}\n[evil]\nx = \"1\"\n")).is_err());
+-        let empty_item = EMBEDDED_DIST_TOML.replace("\"grdr-store-local\",", "\"\",");
+-        assert!(parse_dist_toml(&empty_item).is_err());
+-
+-        let escaped = EMBEDDED_DIST_TOML.replace(
+-            "channel_default = \"stable\"",
+-            "channel_default = \"sta\\\"ble\"",
+-        );
+-        assert_eq!(
+-            parse_dist_toml(&escaped).unwrap().channel_default,
+-            "sta\"ble"
+-        );
+-
+-        assert!(
+-            resolve_profile_closure_with_support(
+-                &manifest,
+-                &req_for(
+-                    ProfileKind::Distributed,
+-                    "grdr-rel-postgres",
+-                    "grdr-bus-nats",
+-                    "grdr-blob",
+-                    "local",
+-                    2,
+-                ),
+-                "[platform.bus]\nembedded = \"sqlite-log\"\nha = \"postgresql-log\"\n",
+-            )
+-            .is_err()
+-        );
+-    }
+-
+-    #[test]
+-    fn dist_trust_pins_parse_strictly_and_reject_malformed_inputs() {
+-        let embedded = load_embedded_dist_manifest().expect("embedded dist");
+-        assert!(!embedded.trust.require_platform_signature);
+-        assert!(embedded.trust.windows_authenticode_thumbprints.is_empty());
+-        assert!(embedded.trust.windows_authenticode_subjects.is_empty());
+-        assert!(embedded.trust.macos_team_id.is_empty());
+-        assert!(is_valid_macos_signing_id_prefix(
+-            &embedded.trust.macos_signing_id_prefix
+-        ));
+-        assert!(embedded.trust.linux_pgp_keyring_path.is_empty());
+-        assert!(!embedded.trust.has_any_platform_pin());
+-
+-        let populated = EMBEDDED_DIST_TOML
+-            .replace(
+-                "require_platform_signature = false",
+-                "require_platform_signature = true",
+-            )
+-            .replace(
+-                "windows_authenticode_thumbprints = []",
+-                "windows_authenticode_thumbprints = [\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"]",
+-            )
+-            .replace(
+-                "windows_authenticode_subjects = []",
+-                "windows_authenticode_subjects = [\"Example Publisher Ltd\"]",
+-            )
+-            .replace("macos_team_id = \"\"", "macos_team_id = \"ABCDE12345\"")
+-            .replace(
+-                "linux_pgp_keyring_path = \"\"",
+-                "linux_pgp_keyring_path = \"/etc/grdr/release-signing.asc\"",
+-            );
+-        let parsed = parse_dist_toml(&populated).expect("populated trust pins parse");
+-        assert!(parsed.trust.require_platform_signature);
+-        assert_eq!(parsed.trust.windows_authenticode_thumbprints.len(), 1);
+-        assert_eq!(
+-            parsed.trust.windows_authenticode_subjects,
+-            vec!["Example Publisher Ltd"]
+-        );
+-        assert_eq!(parsed.trust.macos_team_id, "ABCDE12345");
+-        assert_eq!(
+-            parsed.trust.linux_pgp_keyring_path,
+-            "/etc/grdr/release-signing.asc"
+-        );
+-        assert!(parsed.trust.has_any_platform_pin());
+-
+-        let upper_thumbprint = EMBEDDED_DIST_TOML.replace(
+-            "windows_authenticode_thumbprints = []",
+-            "windows_authenticode_thumbprints = [\"0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef\"]",
+-        );
+-        assert!(parse_dist_toml(&upper_thumbprint).is_err());
+-
+-        let short_thumbprint = EMBEDDED_DIST_TOML.replace(
+-            "windows_authenticode_thumbprints = []",
+-            "windows_authenticode_thumbprints = [\"deadbeef\"]",
+-        );
+-        assert!(parse_dist_toml(&short_thumbprint).is_err());
+-
+-        let subject_without_thumbprint = EMBEDDED_DIST_TOML.replace(
+-            "windows_authenticode_subjects = []",
+-            "windows_authenticode_subjects = [\"Example Publisher\"]",
+-        );
+-        assert!(parse_dist_toml(&subject_without_thumbprint).is_err());
+-
+-        let bad_team_id =
+-            EMBEDDED_DIST_TOML.replace("macos_team_id = \"\"", "macos_team_id = \"bad\"");
+-        assert!(parse_dist_toml(&bad_team_id).is_err());
+-
+-        let bad_prefix = populated.replace(
+-            &format!(
+-                "macos_signing_id_prefix = \"{}\"",
+-                embedded.trust.macos_signing_id_prefix
+-            ),
+-            "macos_signing_id_prefix = \"bad prefix/with space\"",
+-        );
+-        assert!(parse_dist_toml(&bad_prefix).is_err());
+-
+-        let traversal_keyring = EMBEDDED_DIST_TOML.replace(
+-            "linux_pgp_keyring_path = \"\"",
+-            "linux_pgp_keyring_path = \"../escape.asc\"",
+-        );
+-        assert!(parse_dist_toml(&traversal_keyring).is_err());
+-
+-        let unknown_trust_key = EMBEDDED_DIST_TOML.replace(
+-            "require_platform_signature = false",
+-            "require_platform_signature = false\nunknown_trust_flag = true",
+-        );
+-        assert!(parse_dist_toml(&unknown_trust_key).is_err());
+-    }
+-}
++mod tests;
+diff --git a/crates/grdr-ports/src/dist_closure.rs b/crates/grdr-ports/src/dist_closure.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..303f318c58dfef1a57a4520d53c7c4c8431f7f18
+--- /dev/null
++++ b/crates/grdr-ports/src/dist_closure.rs
+@@ -0,0 +1,238 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Server profile adapter closure: which adapters `dist.toml` admits for `embedded`, `ha` and
++//! `distributed` (`D-34`, `GRDR-CFG-0007`).
++
++use std::collections::BTreeMap;
++
++use grdr_model::CodedError;
++use serde::{Deserialize, Serialize};
++
++use crate::dist::{DistManifest, EMBEDDED_SUPPORT_TOML, cfg_err, toml_cfg_err};
++use crate::tenant::ProfileKind;
++
++const REQUIRED_BUS_PROFILES: [&str; 3] = ["embedded", "ha", "distributed"];
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct ProfileAdapterRule {
++    pub relational: Vec<String>,
++    pub bus: Vec<String>,
++    pub events: Vec<String>,
++    pub blobs: Vec<String>,
++    pub keys: Vec<String>,
++    pub max_orgs: Option<usize>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct ProfileClosureRequest {
++    pub profile: ProfileKind,
++    pub relational_adapter: String,
++    pub bus_adapter: String,
++    pub events_adapter: String,
++    pub blob_adapter: String,
++    pub keys_adapter: String,
++    pub organisation_count: usize,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct ResolvedProfileClosure {
++    pub profile: ProfileKind,
++    pub relational_adapter: String,
++    pub bus_adapter: String,
++    pub events_adapter: String,
++    pub blob_adapter: String,
++    pub keys_adapter: String,
++    pub admitted_adapters: Vec<String>,
++}
++
++#[derive(Deserialize)]
++struct SupportBusDoc {
++    platform: SupportPlatformDoc,
++}
++
++#[derive(Deserialize)]
++struct SupportPlatformDoc {
++    bus: BTreeMap<String, String>,
++}
++
++pub fn resolve_profile_closure(
++    manifest: &DistManifest,
++    req_cfg: &ProfileClosureRequest,
++) -> Result<ResolvedProfileClosure, CodedError> {
++    resolve_profile_closure_with_support(manifest, req_cfg, EMBEDDED_SUPPORT_TOML)
++}
++
++pub fn resolve_profile_closure_with_support(
++    manifest: &DistManifest,
++    req_cfg: &ProfileClosureRequest,
++    support_toml: &str,
++) -> Result<ResolvedProfileClosure, CodedError> {
++    let support_bus = parse_support_bus_map(support_toml)?;
++    let profile_name = profile_label(req_cfg.profile);
++    if req_cfg.organisation_count == 0 {
++        return Err(cfg_err(format!(
++            "profile `{profile_name}` requires organisation_count >= 1"
++        )));
++    }
++    let rule = profile_rule(req_cfg.profile, manifest, &support_bus)?;
++
++    if let Some(max_orgs) = rule.max_orgs
++        && req_cfg.organisation_count > max_orgs
++    {
++        return Err(cfg_err(format!(
++            "profile `{profile_name}` supports at most {max_orgs} organisation(s), got {}",
++            req_cfg.organisation_count
++        )));
++    }
++
++    let selected = [
++        (
++            "relational",
++            req_cfg.relational_adapter.as_str(),
++            &rule.relational,
++        ),
++        ("bus", req_cfg.bus_adapter.as_str(), &rule.bus),
++        ("events", req_cfg.events_adapter.as_str(), &rule.events),
++        ("blob", req_cfg.blob_adapter.as_str(), &rule.blobs),
++        ("keys", req_cfg.keys_adapter.as_str(), &rule.keys),
++    ];
++
++    let mut admitted = Vec::with_capacity(selected.len());
++    for (slot_name, adapter_name, allowed_for_slot) in selected {
++        let trimmed = adapter_name.trim();
++        if trimmed.is_empty() || is_forbidden_test_adapter(trimmed) {
++            return Err(cfg_err(format!(
++                "{slot_name} adapter `{adapter_name}` is forbidden in production profile `{profile_name}`"
++            )));
++        }
++        if !allowed_for_slot.iter().any(|a| a == trimmed) {
++            return Err(cfg_err(format!(
++                "{slot_name} adapter `{trimmed}` is not part of profile `{profile_name}`"
++            )));
++        }
++        if !is_admitted(manifest, trimmed) {
++            return Err(cfg_err(format!(
++                "{slot_name} adapter `{trimmed}` is not admitted in dist.toml"
++            )));
++        }
++        if !admitted.iter().any(|a| a == trimmed) {
++            admitted.push(trimmed.to_owned());
++        }
++    }
++
++    Ok(ResolvedProfileClosure {
++        profile: req_cfg.profile,
++        relational_adapter: req_cfg.relational_adapter.trim().to_owned(),
++        bus_adapter: req_cfg.bus_adapter.trim().to_owned(),
++        events_adapter: req_cfg.events_adapter.trim().to_owned(),
++        blob_adapter: req_cfg.blob_adapter.trim().to_owned(),
++        keys_adapter: req_cfg.keys_adapter.trim().to_owned(),
++        admitted_adapters: admitted,
++    })
++}
++
++fn is_admitted(manifest: &DistManifest, adapter: &str) -> bool {
++    manifest
++        .adapters
++        .tier1
++        .iter()
++        .chain(&manifest.adapters.contrib)
++        .any(|a| a == adapter)
++}
++
++fn parse_support_bus_map(raw: &str) -> Result<BTreeMap<String, String>, CodedError> {
++    let doc: SupportBusDoc =
++        toml::from_str(raw).map_err(|err| toml_cfg_err("support.toml [platform.bus]", raw, &err))?;
++    let bus = doc.platform.bus;
++    for profile in REQUIRED_BUS_PROFILES {
++        if !bus.contains_key(profile) {
++            return Err(cfg_err(format!(
++                "support.toml [platform.bus] missing `{profile}` adapter mapping"
++            )));
++        }
++    }
++    if let Some((key, _)) = bus.iter().find(|(_, value)| value.trim().is_empty()) {
++        return Err(cfg_err(format!(
++            "support.toml [platform.bus] empty value for `{key}`"
++        )));
++    }
++    Ok(bus)
++}
++
++fn is_forbidden_test_adapter(name: &str) -> bool {
++    let lower = name.to_ascii_lowercase();
++    lower.starts_with("memory") || lower.contains("testkit") || lower.contains("kitkey")
++}
++
++fn profile_label(profile: ProfileKind) -> &'static str {
++    match profile {
++        ProfileKind::Embedded => "embedded",
++        ProfileKind::Ha => "ha",
++        ProfileKind::Distributed => "distributed",
++    }
++}
++
++fn admit_exact(manifest: &DistManifest, allow: &[&str]) -> Vec<String> {
++    let mut out = Vec::new();
++    for src in manifest
++        .adapters
++        .tier1
++        .iter()
++        .chain(&manifest.adapters.contrib)
++    {
++        if allow.contains(&src.as_str()) && !out.iter().any(|x| x == src) {
++            out.push(src.clone());
++        }
++    }
++    out
++}
++
++fn bus_allowlist_for_profile(
++    profile: ProfileKind,
++    support_bus: &BTreeMap<String, String>,
++) -> Result<&'static [&'static str], CodedError> {
++    let label = profile_label(profile);
++    let Some(bus_token) = support_bus.get(label).map(String::as_str) else {
++        return Err(cfg_err(format!(
++            "support.toml [platform.bus] missing `{label}` mapping"
++        )));
++    };
++    match profile {
++        ProfileKind::Embedded if bus_token == "sqlite-log" => Ok(&["grdr-bus-log"]),
++        ProfileKind::Ha if bus_token == "postgresql-log" => Ok(&["grdr-bus-log"]),
++        ProfileKind::Distributed if bus_token.starts_with("nats-jetstream") => {
++            Ok(&["grdr-bus-nats"])
++        }
++        _ => Err(cfg_err(format!(
++            "support.toml [platform.bus].{label} = `{bus_token}` is unsupported"
++        ))),
++    }
++}
++
++fn profile_rule(
++    profile: ProfileKind,
++    manifest: &DistManifest,
++    support_bus: &BTreeMap<String, String>,
++) -> Result<ProfileAdapterRule, CodedError> {
++    let bus_allow = bus_allowlist_for_profile(profile, support_bus)?;
++    let rule = match profile {
++        ProfileKind::Embedded => ProfileAdapterRule {
++            relational: admit_exact(manifest, &["grdr-rel-sqlite"]),
++            bus: admit_exact(manifest, bus_allow),
++            events: admit_exact(manifest, &["grdr-lake"]),
++            blobs: admit_exact(manifest, &["grdr-store-local", "grdr-blob"]),
++            keys: admit_exact(manifest, &["local", "kms"]),
++            max_orgs: Some(1),
++        },
++        ProfileKind::Ha | ProfileKind::Distributed => ProfileAdapterRule {
++            relational: admit_exact(manifest, &["grdr-rel-postgres"]),
++            bus: admit_exact(manifest, bus_allow),
++            events: admit_exact(manifest, &["grdr-lake"]),
++            blobs: admit_exact(manifest, &["grdr-blob"]),
++            keys: admit_exact(manifest, &["local", "kms"]),
++            max_orgs: None,
++        },
++    };
++    Ok(rule)
++}
+diff --git a/crates/grdr-ports/src/dist_parse.rs b/crates/grdr-ports/src/dist_parse.rs
+deleted file mode 100644
+index d9926f1158c19cc37da89bc5c02080f95cf05d7c..0000000000000000000000000000000000000000
+--- a/crates/grdr-ports/src/dist_parse.rs
++++ /dev/null
+@@ -1,336 +0,0 @@
+-// SPDX-License-Identifier: Apache-2.0
+-// SPDX-FileCopyrightText: The Guardrails ADR Authors
+-
+-//! Strict zero-dependency TOML parser for `deploy/release/dist.toml`.
+-
+-use std::collections::BTreeSet;
+-
+-use grdr_model::CodedError;
+-
+-use crate::dist::{DistManifest, DistUpdateSource, cfg_err};
+-use crate::dist_signing::SigningFields;
+-use crate::dist_toml::{
+-    array_brackets_balanced, parse_bool, parse_str, parse_str_array, parse_u32, strip_comment,
+-};
+-use crate::dist_trust::TrustFields;
+-
+-#[derive(Clone, Copy)]
+-enum Section {
+-    Root,
+-    Endpoints,
+-    Registries,
+-    Trust,
+-    Updates,
+-    UpdateSource,
+-    Signing,
+-    Links,
+-    Adapters,
+-}
+-
+-#[derive(Clone, Copy)]
+-enum FieldKind {
+-    Str,
+-    Bool,
+-    U32,
+-    StrArray,
+-}
+-
+-#[derive(Default)]
+-struct DistUpdateSourceDraft {
+-    id: Option<String>,
+-    role: Option<String>,
+-    uri: Option<String>,
+-    priority: Option<u32>,
+-    immutable_cache: Option<bool>,
+-}
+-
+-impl Section {
+-    fn tag(self) -> &'static str {
+-        match self {
+-            Self::Root => "",
+-            Self::Endpoints => "endpoints",
+-            Self::Registries => "registries",
+-            Self::Trust => "trust",
+-            Self::Updates => "updates",
+-            Self::UpdateSource => "updates.sources",
+-            Self::Signing => "signing",
+-            Self::Links => "links",
+-            Self::Adapters => "adapters",
+-        }
+-    }
+-}
+-
+-impl DistUpdateSourceDraft {
+-    fn set(&mut self, field: &str, val: &str, line_no: usize) -> Result<(), CodedError> {
+-        match field {
+-            "id" => self.id = Some(parse_str(val, line_no)?),
+-            "role" => self.role = Some(parse_str(val, line_no)?),
+-            "uri" => self.uri = Some(parse_str(val, line_no)?),
+-            "priority" => self.priority = Some(parse_u32(val, line_no)?),
+-            "immutable_cache" => self.immutable_cache = Some(parse_bool(val, line_no)?),
+-            _ => {}
+-        }
+-        Ok(())
+-    }
+-
+-    fn finish(self, line_no: usize) -> Result<DistUpdateSource, CodedError> {
+-        Ok(DistUpdateSource {
+-            id: req(self.id, &format!("updates.sources[{line_no}].id"))?,
+-            role: req(self.role, &format!("updates.sources[{line_no}].role"))?,
+-            uri: req(self.uri, &format!("updates.sources[{line_no}].uri"))?,
+-            priority: self.priority.unwrap_or(100),
+-            immutable_cache: self.immutable_cache.unwrap_or(false),
+-        })
+-    }
+-}
+-
+-pub(crate) fn parse_dist_manifest_toml(raw: &str) -> Result<DistManifest, CodedError> {
+-    let mut section = Section::Root;
+-    let mut seen_sections: BTreeSet<&'static str> = BTreeSet::new();
+-    let mut section_keys: BTreeSet<String> = BTreeSet::new();
+-
+-    let mut schema: Option<String> = None;
+-    let mut brand_manifest: Option<String> = None;
+-    let mut channel_default: Option<String> = None;
+-    let mut phone_home: Option<bool> = None;
+-    let mut release_manifest_schema: Option<String> = None;
+-    let mut compatibility_matrix: Option<String> = None;
+-    let mut tier1_adapters: Option<Vec<String>> = None;
+-    let mut contrib_adapters: Option<Vec<String>> = None;
+-    let mut trust = TrustFields::default();
+-    let mut signing = SigningFields::default();
+-    let mut update_sources: Vec<DistUpdateSource> = Vec::new();
+-    let mut current_source: Option<DistUpdateSourceDraft> = None;
+-    let mut last_line_no: usize = 0;
+-
+-    let mut lines = raw.lines().enumerate().peekable();
+-    while let Some((idx, raw_line)) = lines.next() {
+-        let line_no = idx.saturating_add(1);
+-        last_line_no = line_no;
+-        let clean = strip_comment(raw_line).trim();
+-        if clean.is_empty() {
+-            continue;
+-        }
+-        if clean.starts_with('[') {
+-            if let Some(draft) = current_source.take() {
+-                update_sources.push(draft.finish(line_no)?);
+-            }
+-            section = parse_section(clean, line_no, &mut seen_sections)?;
+-            if matches!(section, Section::UpdateSource) {
+-                current_source = Some(DistUpdateSourceDraft::default());
+-            }
+-            section_keys.clear();
+-            continue;
+-        }
+-        let Some((k_raw, v_raw)) = clean.split_once('=') else {
+-            return Err(cfg_err(format!(
+-                "dist.toml line {line_no}: expected `key = value` statement"
+-            )));
+-        };
+-        let key = k_raw.trim();
+-        if key.is_empty()
+-            || !key
+-                .chars()
+-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+-        {
+-            return Err(cfg_err(format!(
+-                "dist.toml line {line_no}: invalid key `{key}`"
+-            )));
+-        }
+-        if !section_keys.insert(key.to_owned()) {
+-            return Err(cfg_err(format!(
+-                "dist.toml line {line_no}: duplicate key `{key}` in section `{}`",
+-                section.tag()
+-            )));
+-        }
+-
+-        let mut val_buf = v_raw.trim().to_owned();
+-        if val_buf.starts_with('[') && !array_brackets_balanced(&val_buf) {
+-            for (next_idx, next_raw) in lines.by_ref() {
+-                last_line_no = next_idx.saturating_add(1);
+-                let next_clean = strip_comment(next_raw).trim();
+-                if next_clean.is_empty() {
+-                    continue;
+-                }
+-                val_buf.push(' ');
+-                val_buf.push_str(next_clean);
+-                if array_brackets_balanced(&val_buf) {
+-                    break;
+-                }
+-            }
+-            if !array_brackets_balanced(&val_buf) {
+-                return Err(cfg_err(format!(
+-                    "dist.toml line {line_no}: unterminated array value for `{key}`"
+-                )));
+-            }
+-        }
+-
+-        match (section, key) {
+-            (Section::Root, "schema") => schema = Some(parse_str(&val_buf, line_no)?),
+-            (Section::Root, "brand_manifest") => {
+-                brand_manifest = Some(parse_str(&val_buf, line_no)?)
+-            }
+-            (Section::Root, "channel_default") => {
+-                channel_default = Some(parse_str(&val_buf, line_no)?)
+-            }
+-            (Section::Root, "phone_home") => phone_home = Some(parse_bool(&val_buf, line_no)?),
+-            (Section::Links, "release_manifest_schema") => {
+-                release_manifest_schema = Some(parse_str(&val_buf, line_no)?)
+-            }
+-            (Section::Links, "compatibility_matrix") => {
+-                compatibility_matrix = Some(parse_str(&val_buf, line_no)?)
+-            }
+-            (Section::Adapters, "tier1") => {
+-                tier1_adapters = Some(parse_str_array(&val_buf, line_no)?)
+-            }
+-            (Section::Adapters, "contrib") => {
+-                contrib_adapters = Some(parse_str_array(&val_buf, line_no)?)
+-            }
+-            (Section::Trust, field) if TrustFields::accepts(field) => {
+-                trust.set(field, &val_buf, line_no)?
+-            }
+-            (Section::Signing, field) if SigningFields::accepts(field) => {
+-                signing.set(field, parse_str(&val_buf, line_no)?)
+-            }
+-            (Section::UpdateSource, field) => {
+-                validate_known_dist_field(section, key, &val_buf, line_no)?;
+-                if let Some(draft) = current_source.as_mut() {
+-                    draft.set(field, &val_buf, line_no)?;
+-                }
+-            }
+-            _ => validate_known_dist_field(section, key, &val_buf, line_no)?,
+-        }
+-    }
+-    if let Some(draft) = current_source.take() {
+-        update_sources.push(draft.finish(last_line_no)?);
+-    }
+-
+-    Ok(DistManifest {
+-        schema: req(schema, "schema")?,
+-        brand_manifest: req(brand_manifest, "brand_manifest")?,
+-        channel_default: req(channel_default, "channel_default")?,
+-        phone_home: req(phone_home, "phone_home")?,
+-        release_manifest_schema: req(release_manifest_schema, "links.release_manifest_schema")?,
+-        compatibility_matrix: req(compatibility_matrix, "links.compatibility_matrix")?,
+-        tier1_adapters: req(tier1_adapters, "adapters.tier1")?,
+-        contrib_adapters: contrib_adapters.unwrap_or_default(),
+-        trust: trust.finish()?,
+-        signing: signing.finish()?,
+-        update_sources,
+-    })
+-}
+-
+-fn parse_section(
+-    clean: &str,
+-    line_no: usize,
+-    seen_sections: &mut BTreeSet<&'static str>,
+-) -> Result<Section, CodedError> {
+-    if clean.starts_with("[[") {
+-        let Some(name) = clean
+-            .strip_prefix("[[")
+-            .and_then(|s| s.strip_suffix("]]"))
+-            .map(str::trim)
+-        else {
+-            return Err(cfg_err(format!(
+-                "dist.toml line {line_no}: malformed table array `{clean}`"
+-            )));
+-        };
+-        return match name {
+-            "updates.sources" => Ok(Section::UpdateSource),
+-            _ => Err(cfg_err(format!(
+-                "dist.toml line {line_no}: unknown table array `[[{name}]]`"
+-            ))),
+-        };
+-    }
+-    let Some(hdr) = clean
+-        .strip_prefix('[')
+-        .and_then(|s| s.strip_suffix(']'))
+-        .map(str::trim)
+-    else {
+-        return Err(cfg_err(format!(
+-            "dist.toml line {line_no}: malformed section `{clean}`"
+-        )));
+-    };
+-    let next = match hdr {
+-        "endpoints" => Section::Endpoints,
+-        "registries" => Section::Registries,
+-        "trust" => Section::Trust,
+-        "updates" => Section::Updates,
+-        "signing" => Section::Signing,
+-        "links" => Section::Links,
+-        "adapters" => Section::Adapters,
+-        _ => {
+-            return Err(cfg_err(format!(
+-                "dist.toml line {line_no}: unknown section `[{hdr}]`"
+-            )));
+-        }
+-    };
+-    if !seen_sections.insert(next.tag()) {
+-        return Err(cfg_err(format!(
+-            "dist.toml line {line_no}: duplicate section `[{hdr}]`"
+-        )));
+-    }
+-    Ok(next)
+-}
+-
+-fn validate_known_dist_field(
+-    section: Section,
+-    key: &str,
+-    val: &str,
+-    line_no: usize,
+-) -> Result<(), CodedError> {
+-    let kind = match (section, key) {
+-        (
+-            Section::Endpoints,
+-            "release_origin"
+-            | "tuf_metadata_origin"
+-            | "mirror_cdn_origin"
+-            | "docs_origin"
+-            | "status_origin"
+-            | "enrol_origin"
+-            | "telemetry_origin",
+-        )
+-        | (
+-            Section::Registries,
+-            "container" | "helm_oci" | "crate" | "apt" | "rpm" | "winget" | "homebrew_tap",
+-        )
+-        | (Section::Trust, "mode" | "initial_root_path" | "trusted_root_path")
+-        | (Section::Updates, "default_authority" | "default_policy")
+-        | (Section::UpdateSource, "id" | "role" | "uri")
+-        | (Section::Links, "limits")
+-        | (Section::Adapters, "contrib_policy") => FieldKind::Str,
+-        (Section::Trust, "require_slsa_provenance" | "post_quantum_hybrid_ready")
+-        | (Section::UpdateSource, "immutable_cache")
+-        | (Section::Links, "airgap_supported") => FieldKind::Bool,
+-        (Section::Updates, "mirror_lag_hours" | "timestamp_max_stale_s")
+-        | (Section::UpdateSource, "priority") => FieldKind::U32,
+-        (Section::Trust, "signature_algorithms") | (Section::Updates, "authorities") => {
+-            FieldKind::StrArray
+-        }
+-        _ => {
+-            return Err(cfg_err(format!(
+-                "dist.toml line {line_no}: unknown key `{key}` in section `{}`",
+-                section.tag()
+-            )));
+-        }
+-    };
+-    match kind {
+-        FieldKind::Str => {
+-            let _ = parse_str(val, line_no)?;
+-        }
+-        FieldKind::Bool => {
+-            let _ = parse_bool(val, line_no)?;
+-        }
+-        FieldKind::U32 => {
+-            let _ = parse_u32(val, line_no)?;
+-        }
+-        FieldKind::StrArray => {
+-            let _ = parse_str_array(val, line_no)?;
+-        }
+-    }
+-    Ok(())
+-}
+-
+-fn req<T>(opt: Option<T>, field: &str) -> Result<T, CodedError> {
+-    opt.ok_or_else(|| cfg_err(format!("missing required dist.toml field `{field}`")))
+-}
+diff --git a/crates/grdr-ports/src/dist_signing.rs b/crates/grdr-ports/src/dist_signing.rs
+deleted file mode 100644
+index f7704fa0dc35126d4639fe5dcc71b332c0979a41..0000000000000000000000000000000000000000
+--- a/crates/grdr-ports/src/dist_signing.rs
++++ /dev/null
+@@ -1,96 +0,0 @@
+-// SPDX-License-Identifier: Apache-2.0
+-// SPDX-FileCopyrightText: The Guardrails ADR Authors
+-
+-//! `[signing]` fields of `dist.toml`: release workflow identity, SLSA builder and expected DSSE payload types.
+-
+-use grdr_model::CodedError;
+-
+-use crate::dist::{DistSigning, cfg_err};
+-
+-#[derive(Default)]
+-pub(crate) struct SigningFields {
+-    issuer: Option<String>,
+-    repository: Option<String>,
+-    workflow_path: Option<String>,
+-    source_ref: Option<String>,
+-    slsa_builder_id: Option<String>,
+-    slsa_build_type: Option<String>,
+-    dsse_payload_type: Option<String>,
+-    pack_manifest_payload_type: Option<String>,
+-    binary_manifest_payload_type: Option<String>,
+-    airgap_manifest_payload_type: Option<String>,
+-    tuf_target_payload_type: Option<String>,
+-}
+-
+-impl SigningFields {
+-    pub(crate) fn accepts(field: &str) -> bool {
+-        matches!(
+-            field,
+-            "sigstore_oidc_issuer"
+-                | "workflow_repository"
+-                | "workflow_path"
+-                | "source_ref"
+-                | "slsa_builder_id"
+-                | "slsa_build_type"
+-                | "dsse_payload_type"
+-                | "pack_manifest_payload_type"
+-                | "binary_manifest_payload_type"
+-                | "airgap_manifest_payload_type"
+-                | "tuf_target_payload_type"
+-        )
+-    }
+-
+-    pub(crate) fn set(&mut self, field: &str, value: String) {
+-        match field {
+-            "sigstore_oidc_issuer" => self.issuer = Some(value),
+-            "workflow_repository" => self.repository = Some(value),
+-            "workflow_path" => self.workflow_path = Some(value),
+-            "source_ref" => self.source_ref = Some(value),
+-            "slsa_builder_id" => self.slsa_builder_id = Some(value),
+-            "slsa_build_type" => self.slsa_build_type = Some(value),
+-            "dsse_payload_type" => self.dsse_payload_type = Some(value),
+-            "pack_manifest_payload_type" => self.pack_manifest_payload_type = Some(value),
+-            "binary_manifest_payload_type" => self.binary_manifest_payload_type = Some(value),
+-            "airgap_manifest_payload_type" => self.airgap_manifest_payload_type = Some(value),
+-            _ => self.tuf_target_payload_type = Some(value),
+-        }
+-    }
+-
+-    pub(crate) fn finish(self) -> Result<DistSigning, CodedError> {
+-        let need = |value: Option<String>, field: &str| {
+-            let val = value.ok_or_else(|| {
+-                cfg_err(format!(
+-                    "missing required dist.toml field `signing.{field}`"
+-                ))
+-            })?;
+-            if val.trim().is_empty() {
+-                return Err(cfg_err(format!(
+-                    "dist.toml field `signing.{field}` must be non-empty"
+-                )));
+-            }
+-            Ok(val)
+-        };
+-        Ok(DistSigning {
+-            oidc_issuer: need(self.issuer, "sigstore_oidc_issuer")?,
+-            repository: need(self.repository, "workflow_repository")?,
+-            workflow_path: need(self.workflow_path, "workflow_path")?,
+-            source_ref: need(self.source_ref, "source_ref")?,
+-            slsa_builder_id: need(self.slsa_builder_id, "slsa_builder_id")?,
+-            slsa_build_type: need(self.slsa_build_type, "slsa_build_type")?,
+-            dsse_payload_type: need(self.dsse_payload_type, "dsse_payload_type")?,
+-            pack_manifest_payload_type: need(
+-                self.pack_manifest_payload_type,
+-                "pack_manifest_payload_type",
+-            )?,
+-            binary_manifest_payload_type: need(
+-                self.binary_manifest_payload_type,
+-                "binary_manifest_payload_type",
+-            )?,
+-            airgap_manifest_payload_type: need(
+-                self.airgap_manifest_payload_type,
+-                "airgap_manifest_payload_type",
+-            )?,
+-            tuf_target_payload_type: need(self.tuf_target_payload_type, "tuf_target_payload_type")?,
+-        })
+-    }
+-}
+diff --git a/crates/grdr-ports/src/dist_toml.rs b/crates/grdr-ports/src/dist_toml.rs
+deleted file mode 100644
+index 7e018495822b445f0b62e0d8ef9e8ea69bb83a1d..0000000000000000000000000000000000000000
+--- a/crates/grdr-ports/src/dist_toml.rs
++++ /dev/null
+@@ -1,244 +0,0 @@
+-// SPDX-License-Identifier: Apache-2.0
+-// SPDX-FileCopyrightText: The Guardrails ADR Authors
+-
+-//! Low-level strict TOML scalar and array readers shared by `dist.toml` and `support.toml` parsers.
+-
+-use std::collections::BTreeMap;
+-
+-use grdr_model::CodedError;
+-
+-use crate::dist::cfg_err;
+-
+-pub(crate) fn strip_comment(line: &str) -> &str {
+-    let mut in_double = false;
+-    let mut in_single = false;
+-    let mut escaped = false;
+-    for (idx, ch) in line.char_indices() {
+-        if escaped {
+-            escaped = false;
+-            continue;
+-        }
+-        match ch {
+-            '\\' if in_double => escaped = true,
+-            '"' if !in_single => in_double = !in_double,
+-            '\'' if !in_double => in_single = !in_single,
+-            '#' if !in_double && !in_single => return line.get(..idx).unwrap_or(line),
+-            _ => {}
+-        }
+-    }
+-    line
+-}
+-
+-pub(crate) fn array_brackets_balanced(val: &str) -> bool {
+-    let mut in_double = false;
+-    let mut in_single = false;
+-    let mut escaped = false;
+-    let mut depth: usize = 0;
+-    for ch in val.chars() {
+-        if escaped {
+-            escaped = false;
+-            continue;
+-        }
+-        match ch {
+-            '\\' if in_double => escaped = true,
+-            '"' if !in_single => in_double = !in_double,
+-            '\'' if !in_double => in_single = !in_single,
+-            '[' if !in_double && !in_single => depth = depth.saturating_add(1),
+-            ']' if !in_double && !in_single => depth = depth.saturating_sub(1),
+-            _ => {}
+-        }
+-    }
+-    !in_double && !in_single && depth == 0
+-}
+-
+-pub(crate) fn parse_str(raw: &str, line_no: usize) -> Result<String, CodedError> {
+-    let t = raw.trim();
+-    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+-        let mut out = String::with_capacity(inner.len());
+-        let mut chars = inner.chars();
+-        while let Some(ch) = chars.next() {
+-            match ch {
+-                '\\' => match chars.next() {
+-                    Some('"') => out.push('"'),
+-                    Some('\\') => out.push('\\'),
+-                    Some('n') => out.push('\n'),
+-                    Some('r') => out.push('\r'),
+-                    Some('t') => out.push('\t'),
+-                    Some(other) => {
+-                        return Err(cfg_err(format!(
+-                            "dist.toml line {line_no}: unsupported escape `\\{other}`"
+-                        )));
+-                    }
+-                    None => {
+-                        return Err(cfg_err(format!(
+-                            "dist.toml line {line_no}: trailing backslash in string"
+-                        )));
+-                    }
+-                },
+-                '"' => {
+-                    return Err(cfg_err(format!(
+-                        "dist.toml line {line_no}: unescaped interior quote"
+-                    )));
+-                }
+-                other => out.push(other),
+-            }
+-        }
+-        return Ok(out);
+-    }
+-    if let Some(inner) = t.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
+-        && !inner.contains('\'')
+-    {
+-        return Ok(inner.to_owned());
+-    }
+-    Err(cfg_err(format!(
+-        "dist.toml line {line_no}: expected quoted string"
+-    )))
+-}
+-
+-pub(crate) fn parse_bool(raw: &str, line_no: usize) -> Result<bool, CodedError> {
+-    match raw.trim() {
+-        "true" => Ok(true),
+-        "false" => Ok(false),
+-        _ => Err(cfg_err(format!("dist.toml line {line_no}: expected bool"))),
+-    }
+-}
+-
+-pub(crate) fn parse_u32(raw: &str, line_no: usize) -> Result<u32, CodedError> {
+-    let t = raw.trim();
+-    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+-        return Err(cfg_err(format!(
+-            "dist.toml line {line_no}: expected u32 integer"
+-        )));
+-    }
+-    t.parse::<u32>()
+-        .map_err(|_| cfg_err(format!("dist.toml line {line_no}: integer out of range")))
+-}
+-
+-pub(crate) fn parse_str_array(raw: &str, line_no: usize) -> Result<Vec<String>, CodedError> {
+-    let t = raw.trim();
+-    let Some(inner) = t
+-        .strip_prefix('[')
+-        .and_then(|s| s.strip_suffix(']'))
+-        .map(str::trim)
+-    else {
+-        return Err(cfg_err(format!(
+-            "dist.toml line {line_no}: expected string array"
+-        )));
+-    };
+-    if inner.is_empty() {
+-        return Ok(Vec::new());
+-    }
+-    let mut out = Vec::new();
+-    let mut elem_start: usize = 0;
+-    let mut in_double = false;
+-    let mut in_single = false;
+-    let mut escaped = false;
+-    for (idx, ch) in inner.char_indices() {
+-        if escaped {
+-            escaped = false;
+-            continue;
+-        }
+-        match ch {
+-            '\\' if in_double => escaped = true,
+-            '"' if !in_single => in_double = !in_double,
+-            '\'' if !in_double => in_single = !in_single,
+-            ',' if !in_double && !in_single => {
+-                let part = inner.get(elem_start..idx).unwrap_or("").trim();
+-                if part.is_empty() {
+-                    return Err(cfg_err(format!(
+-                        "dist.toml line {line_no}: empty element in array"
+-                    )));
+-                }
+-                let parsed = parse_str(part, line_no)?;
+-                if parsed.trim().is_empty() {
+-                    return Err(cfg_err(format!(
+-                        "dist.toml line {line_no}: empty string element in array"
+-                    )));
+-                }
+-                out.push(parsed);
+-                elem_start = idx.saturating_add(1);
+-            }
+-            _ => {}
+-        }
+-    }
+-    let tail = inner.get(elem_start..).unwrap_or("").trim();
+-    if !tail.is_empty() {
+-        let parsed = parse_str(tail, line_no)?;
+-        if parsed.trim().is_empty() {
+-            return Err(cfg_err(format!(
+-                "dist.toml line {line_no}: empty string element in array"
+-            )));
+-        }
+-        out.push(parsed);
+-    }
+-    Ok(out)
+-}
+-
+-pub(crate) fn parse_support_bus_map_strict(
+-    raw: &str,
+-) -> Result<BTreeMap<String, String>, CodedError> {
+-    let mut map = BTreeMap::new();
+-    let mut in_bus = false;
+-    let mut seen_bus = false;
+-
+-    for (idx, line) in raw.lines().enumerate() {
+-        let line_no = idx.saturating_add(1);
+-        let clean = strip_comment(line).trim();
+-        if clean.is_empty() {
+-            continue;
+-        }
+-        if clean.starts_with('[') {
+-            if !clean.ends_with(']') {
+-                return Err(cfg_err(format!(
+-                    "support.toml line {line_no}: malformed section header `{clean}`"
+-                )));
+-            }
+-            in_bus = clean == "[platform.bus]";
+-            if in_bus {
+-                if seen_bus {
+-                    return Err(cfg_err(
+-                        "support.toml contains duplicate [platform.bus] section",
+-                    ));
+-                }
+-                seen_bus = true;
+-            }
+-            continue;
+-        }
+-        if !in_bus {
+-            continue;
+-        }
+-        let Some((k, v)) = clean.split_once('=') else {
+-            return Err(cfg_err(format!(
+-                "support.toml [platform.bus] line {line_no}: expected key = value"
+-            )));
+-        };
+-        let key = k.trim();
+-        if key.is_empty() {
+-            return Err(cfg_err(format!(
+-                "support.toml [platform.bus] line {line_no}: empty key"
+-            )));
+-        }
+-        let parsed = parse_str(v, line_no)?;
+-        if parsed.trim().is_empty() {
+-            return Err(cfg_err(format!(
+-                "support.toml [platform.bus] line {line_no}: empty value for `{key}`"
+-            )));
+-        }
+-        if map.insert(key.to_owned(), parsed).is_some() {
+-            return Err(cfg_err(format!(
+-                "support.toml [platform.bus] line {line_no}: duplicate key `{key}`"
+-            )));
+-        }
+-    }
+-    if !seen_bus {
+-        return Err(cfg_err("support.toml missing [platform.bus] section"));
+-    }
+-    for req_profile in ["embedded", "ha", "distributed"] {
+-        if !map.contains_key(req_profile) {
+-            return Err(cfg_err(format!(
+-                "support.toml [platform.bus] missing `{req_profile}` adapter mapping"
+-            )));
+-        }
+-    }
+-    Ok(map)
+-}
+diff --git a/crates/grdr-ports/src/dist_trust.rs b/crates/grdr-ports/src/dist_trust.rs
+index f49a463cee5fe75a363d9ab4b5dcaba83f41e5e4..646404f4b7269dc2ca1131f3b3c87125caa5c2bb 100644
+--- a/crates/grdr-ports/src/dist_trust.rs
++++ b/crates/grdr-ports/src/dist_trust.rs
+@@ -1,132 +1,56 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-//! `[trust]` fields of `dist.toml`: native binary signature pins and enforcement flags.
++//! Validation of the `[trust]` section of `dist.toml`: root paths and native binary signature pins.
+ 
+ use std::path::{Component, Path};
+ 
+ use grdr_model::CodedError;
+ 
+ use crate::dist::{DistTrust, cfg_err};
+-use crate::dist_toml::{parse_bool, parse_str, parse_str_array};
+ 
+-#[derive(Default)]
+-pub(crate) struct TrustFields {
+-    require_platform_signature: Option<bool>,
+-    windows_authenticode_thumbprints: Option<Vec<String>>,
+-    windows_authenticode_subjects: Option<Vec<String>>,
+-    macos_team_id: Option<String>,
+-    macos_signing_id_prefix: Option<String>,
+-    linux_pgp_keyring_path: Option<String>,
+-}
+-
+-impl TrustFields {
+-    pub(crate) fn accepts(field: &str) -> bool {
+-        matches!(
+-            field,
+-            "require_platform_signature"
+-                | "windows_authenticode_thumbprints"
+-                | "windows_authenticode_subjects"
+-                | "macos_team_id"
+-                | "macos_signing_id_prefix"
+-                | "linux_pgp_keyring_path"
+-        )
++pub(crate) fn validate_trust(trust: &DistTrust) -> Result<(), CodedError> {
++    for field in [
++        ("initial_root_path", &trust.initial_root_path),
++        ("trusted_root_path", &trust.trusted_root_path),
++    ] {
++        validate_repo_path(field.0, field.1)?;
+     }
+-
+-    pub(crate) fn set(&mut self, field: &str, val: &str, line_no: usize) -> Result<(), CodedError> {
+-        match field {
+-            "require_platform_signature" => {
+-                self.require_platform_signature = Some(parse_bool(val, line_no)?);
+-            }
+-            "windows_authenticode_thumbprints" => {
+-                let parsed = parse_str_array(val, line_no)?;
+-                for thumbprint in &parsed {
+-                    if !is_valid_sha256_lower_hex(thumbprint) {
+-                        return Err(cfg_err(format!(
+-                            "dist.toml line {line_no}: `trust.windows_authenticode_thumbprints` entries must be 64 lowercase hex chars"
+-                        )));
+-                    }
+-                }
+-                self.windows_authenticode_thumbprints = Some(parsed);
+-            }
+-            "windows_authenticode_subjects" => {
+-                let parsed = parse_str_array(val, line_no)?;
+-                validate_windows_subjects(&parsed, line_no)?;
+-                self.windows_authenticode_subjects = Some(parsed);
+-            }
+-            "macos_team_id" => {
+-                let parsed = parse_str(val, line_no)?;
+-                if !parsed.is_empty() && !is_valid_apple_team_id(&parsed) {
+-                    return Err(cfg_err(format!(
+-                        "dist.toml line {line_no}: `trust.macos_team_id` must be 10 uppercase ASCII alphanumeric chars"
+-                    )));
+-                }
+-                self.macos_team_id = Some(parsed);
+-            }
+-            "macos_signing_id_prefix" => {
+-                let parsed = parse_str(val, line_no)?;
+-                if !parsed.is_empty() && !is_valid_macos_signing_id_prefix(&parsed) {
+-                    return Err(cfg_err(format!(
+-                        "dist.toml line {line_no}: invalid `trust.macos_signing_id_prefix`"
+-                    )));
+-                }
+-                self.macos_signing_id_prefix = Some(parsed);
+-            }
+-            "linux_pgp_keyring_path" => {
+-                let parsed = parse_str(val, line_no)?;
+-                validate_keyring_path(&parsed, line_no)?;
+-                self.linux_pgp_keyring_path = Some(parsed);
+-            }
+-            _ => {
+-                return Err(cfg_err(format!(
+-                    "dist.toml line {line_no}: unexpected trust key `{field}`"
+-                )));
+-            }
+-        }
+-        Ok(())
++    if trust.signature_algorithms.is_empty()
++        || trust.signature_algorithms.iter().any(|a| a.trim().is_empty())
++    {
++        return Err(cfg_err(
++            "dist.toml `trust.signature_algorithms` needs non-empty entries",
++        ));
+     }
+-
+-    pub(crate) fn finish(self) -> Result<DistTrust, CodedError> {
+-        let req_field = |missing: &str| {
+-            cfg_err(format!(
+-                "missing required dist.toml field `trust.{missing}`"
+-            ))
+-        };
+-        let require_platform_signature = self
+-            .require_platform_signature
+-            .ok_or_else(|| req_field("require_platform_signature"))?;
+-        let windows_authenticode_thumbprints = self
+-            .windows_authenticode_thumbprints
+-            .ok_or_else(|| req_field("windows_authenticode_thumbprints"))?;
+-        let windows_authenticode_subjects = self
+-            .windows_authenticode_subjects
+-            .ok_or_else(|| req_field("windows_authenticode_subjects"))?;
+-        let macos_team_id = self
+-            .macos_team_id
+-            .ok_or_else(|| req_field("macos_team_id"))?;
+-        let macos_signing_id_prefix = self
+-            .macos_signing_id_prefix
+-            .ok_or_else(|| req_field("macos_signing_id_prefix"))?;
+-        let linux_pgp_keyring_path = self
+-            .linux_pgp_keyring_path
+-            .ok_or_else(|| req_field("linux_pgp_keyring_path"))?;
+-
+-        if !windows_authenticode_subjects.is_empty() && windows_authenticode_thumbprints.is_empty()
+-        {
+-            return Err(cfg_err(
+-                "dist.toml `trust.windows_authenticode_subjects` requires non-empty `windows_authenticode_thumbprints`",
+-            ));
+-        }
+-
+-        Ok(DistTrust {
+-            require_platform_signature,
+-            windows_authenticode_thumbprints,
+-            windows_authenticode_subjects,
+-            macos_team_id,
+-            macos_signing_id_prefix,
+-            linux_pgp_keyring_path,
+-        })
++    if trust
++        .windows_authenticode_thumbprints
++        .iter()
++        .any(|thumbprint| !is_valid_sha256_lower_hex(thumbprint))
++    {
++        return Err(cfg_err(
++            "dist.toml `trust.windows_authenticode_thumbprints` entries must be 64 lowercase hex chars",
++        ));
++    }
++    validate_windows_subjects(&trust.windows_authenticode_subjects)?;
++    if !trust.windows_authenticode_subjects.is_empty()
++        && trust.windows_authenticode_thumbprints.is_empty()
++    {
++        return Err(cfg_err(
++            "dist.toml `trust.windows_authenticode_subjects` requires non-empty `windows_authenticode_thumbprints`",
++        ));
+     }
++    if !trust.macos_team_id.is_empty() && !is_valid_apple_team_id(&trust.macos_team_id) {
++        return Err(cfg_err(
++            "dist.toml `trust.macos_team_id` must be 10 uppercase ASCII alphanumeric chars",
++        ));
++    }
++    if !trust.macos_signing_id_prefix.is_empty()
++        && !is_valid_macos_signing_id_prefix(&trust.macos_signing_id_prefix)
++    {
++        return Err(cfg_err("dist.toml invalid `trust.macos_signing_id_prefix`"));
++    }
++    validate_keyring_path(&trust.linux_pgp_keyring_path)
+ }
+ 
+ /// Validates a 64-character lowercase ASCII hexadecimal SHA-256 digest.
+@@ -157,33 +81,37 @@ pub fn is_valid_macos_signing_id_prefix(value: &str) -> bool {
+             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+ }
+ 
+-fn validate_windows_subjects(values: &[String], line_no: usize) -> Result<(), CodedError> {
++fn validate_windows_subjects(values: &[String]) -> Result<(), CodedError> {
+     for subject in values {
+         if subject.trim().is_empty() || subject.chars().any(char::is_control) {
+-            return Err(cfg_err(format!(
+-                "dist.toml line {line_no}: invalid `trust.windows_authenticode_subjects` entry"
+-            )));
++            return Err(cfg_err(
++                "dist.toml invalid `trust.windows_authenticode_subjects` entry",
++            ));
+         }
+     }
+     Ok(())
+ }
+ 
+-fn validate_keyring_path(path: &str, line_no: usize) -> Result<(), CodedError> {
++fn validate_repo_path(field: &str, path: &str) -> Result<(), CodedError> {
++    if path.trim().is_empty() || has_unsafe_path_part(path) {
++        return Err(cfg_err(format!("dist.toml invalid `trust.{field}`")));
++    }
++    Ok(())
++}
++
++fn validate_keyring_path(path: &str) -> Result<(), CodedError> {
+     if path.is_empty() {
+         return Ok(());
+     }
+-    if path.trim().is_empty() || path.chars().any(char::is_control) || path.contains('\0') {
+-        return Err(cfg_err(format!(
+-            "dist.toml line {line_no}: invalid `trust.linux_pgp_keyring_path`"
+-        )));
+-    }
+-    if Path::new(path)
+-        .components()
+-        .any(|c| matches!(c, Component::ParentDir))
+-    {
+-        return Err(cfg_err(format!(
+-            "dist.toml line {line_no}: `trust.linux_pgp_keyring_path` must not contain `..`"
+-        )));
++    if path.trim().is_empty() || has_unsafe_path_part(path) {
++        return Err(cfg_err("dist.toml invalid `trust.linux_pgp_keyring_path`"));
+     }
+     Ok(())
+ }
++
++fn has_unsafe_path_part(path: &str) -> bool {
++    path.chars().any(char::is_control)
++        || Path::new(path)
++            .components()
++            .any(|c| matches!(c, Component::ParentDir))
++}
+diff --git a/crates/grdr-ports/src/lib.rs b/crates/grdr-ports/src/lib.rs
+index 2fe7117f63f3fdd0b389e71510f5520ed1518aaa..8325a057085980a6dfbb68238968c1bc8570487d 100644
+--- a/crates/grdr-ports/src/lib.rs
++++ b/crates/grdr-ports/src/lib.rs
+@@ -8,9 +8,7 @@ pub mod blob;
+ pub mod bus;
+ pub mod clock;
+ pub mod dist;
+-mod dist_parse;
+-mod dist_signing;
+-mod dist_toml;
++mod dist_closure;
+ mod dist_trust;
+ pub mod dlp;
+ pub mod events;
+@@ -47,8 +45,9 @@ pub use bus::{
+ };
+ pub use clock::Clock;
+ pub use dist::{
+-    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, DistTrust, DistUpdateSource,
+-    ProfileAdapterRule, ProfileClosureRequest, ResolvedProfileClosure, is_valid_apple_team_id,
++    CODE_CFG_PROFILE_CLOSURE, DistAdapters, DistEndpoints, DistLinks, DistManifest,
++    DistRegistries, DistSigning, DistSourceRole, DistTrust, DistTrustMode, DistUpdateSource,
++    DistUpdates, ProfileAdapterRule, ProfileClosureRequest, ResolvedProfileClosure, is_valid_apple_team_id,
+     is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex, load_embedded_dist_manifest,
+     parse_dist_toml, resolve_profile_closure,
+ };
+diff --git a/deploy/release/dist.toml b/deploy/release/dist.toml
+index b76efefedbec3e60d5841335e1210105416f7beb..9327315772f198b96e2fc6b586816bfbc43ffe05 100644
+--- a/deploy/release/dist.toml
++++ b/deploy/release/dist.toml
+@@ -1,17 +1,15 @@
+ # Guardrails ADR Distribution Registry (D-58, D-66, P14, P16, docs/design/22, 24, 26)
+ # Single source of truth for release origins, trust roots, OCI registries, and update sources.
+ # Canonical release channels live in lifecycle.toml ([channels]).
++# Every update origin is one [[updates.sources]] entry below; [endpoints] holds only the other services.
+ schema = "grdr.dist.v1alpha1"
+ brand_manifest = "contracts/interface/brand/brand.toml"
+ channel_default = "stable"
+ phone_home = false
+ 
+ [endpoints]
+-# Only origins that serve today: docs use the GitHub Pages site until the brand's docs host resolves,
++# Docs use the GitHub Pages site until the brand's docs host resolves,
+ # and an empty origin means the distribution runs no such service.
+-release_origin = "https://github.com/416rehman/Guardrails/releases/download"
+-tuf_metadata_origin = "https://416rehman.github.io/Guardrails/tuf"
+-mirror_cdn_origin = "https://cdn.jsdelivr.net/gh/416rehman/Guardrails@tuf"
+ docs_origin = "https://416rehman.github.io/Guardrails"
+ status_origin = ""
+ enrol_origin = ""
+@@ -90,6 +88,9 @@ airgap_supported = true
+ [adapters]
+ tier1 = [
+   "grdr-store-local",
++  "grdr-blob",
++  "local",
++  "kms",
+   "grdr-rel-sqlite",
+   "grdr-rel-postgres",
+   "grdr-bus-log",

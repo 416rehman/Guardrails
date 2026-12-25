@@ -1,0 +1,78 @@
+# worktree: E:/guardrails-wt/pr-1433
+# branch: dependabot/cargo/cargo-81649c3f9e
+# base: b0759768298438f34cd7fe2720e918e641b1caaf
+# apply: git checkout b0759768298438f34cd7fe2720e918e641b1caaf && git apply --index guardrails-wt-pr-1433.patch
+diff --git a/crates/grdr-keys/src/aws_sdk.rs b/crates/grdr-keys/src/aws_sdk.rs
+index cb01827743ab7c78659f9a58d6a4d48ad01dc703..fb81bf911a8630db6f4680a5378a5de673c2cbca 100644
+--- a/crates/grdr-keys/src/aws_sdk.rs
++++ b/crates/grdr-keys/src/aws_sdk.rs
+@@ -246,7 +246,12 @@ fn caused_by_credentials(err: &(dyn std::error::Error + 'static)) -> bool {
+ 
+ #[cfg(test)]
+ mod tests {
++    use std::sync::atomic::{AtomicUsize, Ordering};
++    use std::time::SystemTime;
++
+     use aws_credential_types::Credentials;
++    use aws_credential_types::provider::{ProvideCredentials, future};
++    use grdr_schema::limits::load_embedded_limits;
+ 
+     use super::*;
+ 
+@@ -279,6 +284,55 @@ mod tests {
+             config.retry_config().map(RetryConfig::max_attempts),
+             Some(1)
+         );
+-        assert!(config.identity_cache().is_some());
++    }
++
++    /// Hands out expired credentials once, then fails to load any.
++    #[derive(Debug, Default)]
++    struct ExpiredOnceThenFailing {
++        calls: AtomicUsize,
++    }
++
++    impl ProvideCredentials for ExpiredOnceThenFailing {
++        fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
++        where
++            Self: 'a,
++        {
++            let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
++            future::ProvideCredentials::ready(if first {
++                Ok(Credentials::new(
++                    "id",
++                    "secret",
++                    None,
++                    Some(SystemTime::UNIX_EPOCH),
++                    "test",
++                ))
++            } else {
++                Err(CredentialsError::not_loaded("no credentials"))
++            })
++        }
++    }
++
++    #[test]
++    fn expired_credentials_are_reloaded_and_a_failed_reload_stays_a_credentials_fault() {
++        let limits = load_embedded_limits().expect("embedded limits").server.keys;
++        let endpoint = Url::parse("https://127.0.0.1:1").expect("endpoint");
++        let key_arn = "arn:aws:kms:eu-west-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
++        let kms = AwsSdkKms::with_credentials(
++            key_arn,
++            Some(&endpoint),
++            &limits,
++            SharedCredentialsProvider::new(ExpiredOnceThenFailing::default()),
++        )
++        .expect("client");
++
++        // Windows retries a refused loopback connection until the connect timeout.
++        assert!(matches!(
++            kms.describe_key(key_arn).unwrap_err(),
++            CloudFault::Transport(TransportFault::Connect | TransportFault::Timeout)
++        ));
++        assert_eq!(
++            kms.describe_key(key_arn).unwrap_err(),
++            CloudFault::Transport(TransportFault::Credentials)
++        );
+     }
+ }

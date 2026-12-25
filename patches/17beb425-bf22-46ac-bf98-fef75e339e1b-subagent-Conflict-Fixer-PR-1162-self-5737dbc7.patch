@@ -1,0 +1,17 @@
+# worktree: ~/.gemini/antigravity/worktrees/17beb425-bf22-46ac-bf98-fef75e339e1b/subagent-Conflict-Fixer-PR-1162-self-5737dbc7
+# branch: fix/pr-1162-merge
+# base: 3e46a7e183646df22f2d6b89b884021e7376cd33
+# apply: git checkout 3e46a7e183646df22f2d6b89b884021e7376cd33 && git apply --index 17beb425-bf22-46ac-bf98-fef75e339e1b-subagent-Conflict-Fixer-PR-1162-self-5737dbc7.patch
+diff --git a/scripts/dev/verify-areas.json b/scripts/dev/verify-areas.json
+index 04a20375f375d04d2dd79b7c461c8bdbf468baa2..8ffe24ce194d917416aca652fe4c44fd2ce32cbf 100644
+--- a/scripts/dev/verify-areas.json
++++ b/scripts/dev/verify-areas.json
+@@ -73,7 +73,7 @@
+       "ignore": "\\.md$",
+       "kind": "rust",
+       "commands": [
+-        ["cargo", "test", "--locked", "-p", "grdr-core", "-p", "grdr-export", "-p", "grdr-integrations", "-p", "grdr-conformance", "-p", "grdr-identity"]
++        ["cargo", "test", "--locked", "-p", "grdr-core", "-p", "grdr-export", "-p", "grdr-integrations", "-p", "grdr-conformance", "-p", "grdr-identity", "-p", "grdr-hook-capture"]
+       ]
+     },
+     {

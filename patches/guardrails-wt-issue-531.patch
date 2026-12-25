@@ -1,0 +1,2047 @@
+# worktree: E:/guardrails-wt/issue-531
+# branch: feat/531-single-watch-only-approval
+# base: 5a14c00627a305763441a56191b7b0f165c2198a
+# apply: git checkout 5a14c00627a305763441a56191b7b0f165c2198a && git apply --index guardrails-wt-issue-531.patch
+diff --git a/crates/grdr-ui-model/README.md b/crates/grdr-ui-model/README.md
+index 8caee69b2f0279e86e524f6b92923049cb6c5ab2..1c0e81e8712b70d75117b89a2318920b06fd69bd 100644
+--- a/crates/grdr-ui-model/README.md
++++ b/crates/grdr-ui-model/README.md
+@@ -13,6 +13,7 @@ The desktop app ([`desktop/grdr-desktop`](../../desktop/grdr-desktop/)), the tra
+ - The common display states a screen can be in: loading, ready, empty, partial, stale, unreachable, error and others (`ViewState`).
+ - User choices: theme, install profile, Mode level and rule presets (`Preferences`).
+ - `reduce`: takes the current state and an `Intent` (a user action) and returns the new state plus the effects to run.
++- The Watch only preset asks once for every rule it widens (`Effect::ConfirmWideningBatchStepUp`), so a person sees one approval dialog however many rules move; rules that only get stricter change without one.
+ - Paging for long lists (`PagingStore`).
+ - `LiveSyncInput`: what a client takes from the daemon. Each figure is shown only when the daemon reported it (version, stale bundle, kill switch, active packs); an unreported figure reads `unavailable` or `Not reported`, never a guess.
+ - `RouteId`: every device-scope console route, generated from [`contracts/interface/routes.toml`](../../contracts/interface/routes.toml). `Screen::for_route` picks the desktop screen that shows a route, so `grdr-desktop --route`, `grdr console open --route` and `grdr://open/<id>` links all take a registry id (for example `settings.privacy` or `activity.sessions`).
+diff --git a/crates/grdr-ui-model/src/reduce.rs b/crates/grdr-ui-model/src/reduce.rs
+index db7f1218f6eae4265679e9f39c55044fa1e1bc3c..4d3030637614566dbc6b3021d2335517c48d5406 100644
+--- a/crates/grdr-ui-model/src/reduce.rs
++++ b/crates/grdr-ui-model/src/reduce.rs
+@@ -411,20 +411,18 @@ fn preset_label(locale: Locale, preset: RulePreset) -> String {
+     say(locale, key, &[])
+ }
+ 
+-/// Moves every unlocked rule to Watch: one confirmation for each rule that widens, a plain change
+-/// for the rest.
++/// Moves every unlocked rule to Watch: one confirmation for all the rules that widen, a plain
++/// change for the rest.
+ fn watch_only_effects(app: &mut AppVm) -> Vec<Effect> {
+     app.rules.preset = Some(RulePreset::WatchOnly);
+     let mut effects = Vec::new();
++    let mut widening = Vec::new();
+     for rule in &mut app.rules.rules {
+         if rule.locked || rule.mode == ModeLevel::Watch {
+             continue;
+         }
+         if rule.mode.is_widening(ModeLevel::Watch) {
+-            effects.push(Effect::ConfirmWideningStepUp {
+-                target_id: format!("rule:{}", rule.id),
+-                target_value: "Watch".to_owned(),
+-            });
++            widening.push(rule.id.clone());
+         } else {
+             rule.mode = ModeLevel::Watch;
+             effects.push(Effect::ApplyLocalRuleMode {
+@@ -433,6 +431,12 @@ fn watch_only_effects(app: &mut AppVm) -> Vec<Effect> {
+             });
+         }
+     }
++    if !widening.is_empty() {
++        effects.push(Effect::ConfirmWideningBatchStepUp {
++            rule_ids: widening,
++            target_value: "Watch".to_owned(),
++        });
++    }
+     effects
+ }
+ 
+@@ -455,7 +459,7 @@ pub fn rollback_failed_effect(app: &mut AppVm, effect: &Effect, previous: &AppVm
+             app.first_run.profile_picked = previous.first_run.profile_picked;
+             app.first_run.steps = previous.first_run.steps.clone();
+         }
+-        Effect::ConfirmWideningStepUp { .. } => {
++        Effect::ConfirmWideningStepUp { .. } | Effect::ConfirmWideningBatchStepUp { .. } => {
+             app.pending_widening = previous.pending_widening.clone();
+             app.settings.pending_widening = previous.settings.pending_widening.clone();
+             app.rules.pending_widening_rule_id = previous.rules.pending_widening_rule_id.clone();
+@@ -589,7 +593,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn watch_only_confirms_each_widening_rule_by_its_real_mode() {
++    fn watch_only_asks_once_for_every_rule_it_widens() {
+         let mut vm = AppVm::demo();
+         vm.rules
+             .rules
+@@ -604,21 +608,32 @@ mod tests {
+             .iter()
+             .filter(|rule| rule.mode.is_widening(ModeLevel::Watch))
+             .collect();
+-        let steps = confirmed
++        assert!(
++            widening.len() > 1,
++            "the demo rules must widen more than one rule"
++        );
++        let asked: Vec<_> = confirmed
+             .iter()
+-            .filter(|effect| matches!(effect, Effect::ConfirmWideningStepUp { .. }))
+-            .count();
+-        assert_eq!(steps, widening.len());
+-        for effect in &confirmed {
+-            if let Effect::ConfirmWideningStepUp {
+-                target_id,
+-                target_value,
+-            } = effect
+-            {
+-                assert!(target_id.starts_with("rule:"));
+-                assert_eq!(target_value, "Watch");
+-            }
+-        }
++            .filter_map(|effect| match effect {
++                Effect::ConfirmWideningBatchStepUp {
++                    rule_ids,
++                    target_value,
++                } => Some((rule_ids, target_value)),
++                _ => None,
++            })
++            .collect();
++        let [(rule_ids, target_value)] = asked.as_slice() else {
++            panic!("one approval for the whole preset, got {asked:?}");
++        };
++        assert_eq!(target_value.as_str(), "Watch");
++        let widening_ids: Vec<_> = widening.iter().map(|rule| rule.id.clone()).collect();
++        assert_eq!(**rule_ids, widening_ids);
++        assert!(
++            !confirmed
++                .iter()
++                .any(|effect| matches!(effect, Effect::ConfirmWideningStepUp { .. })),
++            "no per-rule approval is left"
++        );
+     }
+ 
+     #[test]
+diff --git a/crates/grdr-ui-model/src/types.rs b/crates/grdr-ui-model/src/types.rs
+index d25515b1bb54553fa32e693f810bfdd9c9756959..18ad9632cd7bcb1b0ef8dc3e38cf039f49ad98a5 100644
+--- a/crates/grdr-ui-model/src/types.rs
++++ b/crates/grdr-ui-model/src/types.rs
+@@ -536,6 +536,11 @@ pub enum Effect {
+         target_id: String,
+         target_value: String,
+     },
++    /// One confirmation for every rule in `rule_ids` that moves to `target_value`.
++    ConfirmWideningBatchStepUp {
++        rule_ids: Vec<String>,
++        target_value: String,
++    },
+     LaunchApprove {
+         request_id: String,
+     },
+diff --git a/crates/grdr-wire/README.md b/crates/grdr-wire/README.md
+index 0272bdf2ba82f7420c2299689dc9b953b339d4b6..bdd8a8146fdecb72e026859cb404034e75318c1e 100644
+--- a/crates/grdr-wire/README.md
++++ b/crates/grdr-wire/README.md
+@@ -18,6 +18,7 @@ The daemon, the hook, the engine, the proxy, the uplink, the updater and the oth
+ - **Install descriptor** (`install_descriptor`): reads the small read-only `install-descriptor.toml` that a package carries beside its programs (`install_method` and `[updates] authority`), and tells how the programs on a machine were installed (`msix`, `msi`, `archive`, `source` or `unknown`). A descriptor fixes its package's update authority above every setting; one that cannot be read counts as `managed`, so a damaged package never has its binaries rewritten (`resolve_update_authority_for`, `packaged_update_authority`).
+ - **Host refusal** (`host_refusal`): the short coded record (`host-refusal.txt` in the state directory) a daemon leaves when it declines to run on a host, so the tray and `grdr doctor` can show why nothing answers.
+ - **Install settings file** (`install_file`, `install_settings`): the one typed `install.toml` that packages, `grdr install apply` and the console's device-management scripts read and write (`contracts/install.schema.json`), and the settings the endpoint programs resolve from it. Settings come from `install.toml`, then the `config.d/*.toml` drop-ins next to it in file name order (a later file wins), and the administrator's Windows policy on top where the daemon reads one.
++- **Mode batch** (`mode_batch`): the canonical text one approval signs when it covers several rule mode changes, and the strict reader the daemon and `grdr-approve` share. A repeated rule, an unknown mode or a list out of order is refused.
+ - **Limits** (`limits`): the frame, credit and deadline limits, read from the embedded operating limits.
+ - `GRDR-WIRE-NNNN` error codes.
+ 
+diff --git a/crates/grdr-wire/src/approval.rs b/crates/grdr-wire/src/approval.rs
+index 8bedbdf3944967d3b1760b7be80de1696a98b430..5df2dc128777d4ae4e483923d23b3f79d88f62cf 100644
+--- a/crates/grdr-wire/src/approval.rs
++++ b/crates/grdr-wire/src/approval.rs
+@@ -44,6 +44,8 @@ pub enum StatementPurpose {
+     JoinTeam,
+     RevokeGrant,
+     Reload,
++    /// One approval for a list of rule mode changes, carried in `target_pattern`.
++    ModeBatch,
+ }
+ 
+ /// Field order is part of the signed payload.
+diff --git a/crates/grdr-wire/src/lib.rs b/crates/grdr-wire/src/lib.rs
+index 39154233de8e440488c1c1469b0008de6840fb00..59d2af65fa17059d88f6302cf71e87993747a38e 100644
+--- a/crates/grdr-wire/src/lib.rs
++++ b/crates/grdr-wire/src/lib.rs
+@@ -66,6 +66,7 @@ pub mod frame;
+ pub mod limits;
+ mod local_messages;
+ pub mod messages;
++pub mod mode_batch;
+ pub mod peer_auth;
+ pub mod peer_policy;
+ pub mod peer_types;
+diff --git a/crates/grdr-wire/src/local_messages.rs b/crates/grdr-wire/src/local_messages.rs
+index df87cec6aa97c9c184258cfa349cc5c2f3fe0ee9..e5704eb9f1bc4a6be8b7afa4434f5ae27bbc0c1d 100644
+--- a/crates/grdr-wire/src/local_messages.rs
++++ b/crates/grdr-wire/src/local_messages.rs
+@@ -50,6 +50,9 @@ pub enum LocalCommandKind {
+     UpdatePin = 25,
+     Join = 26,
+     Leave = 27,
++    /// Turns one approved batch of rule mode changes into a Once grant per change; `argument`
++    /// carries the signed approval note.
++    IssueModeGrants = 28,
+ }
+ 
+ #[derive(Clone, PartialEq, Eq, prost::Message)]
+@@ -328,7 +331,7 @@ impl WireEnforcementMode {
+ }
+ 
+ impl SetRuleModeFrame {
+-    const APPROVAL_TARGET_PREFIX: &'static str = "mode:";
++    pub(crate) const APPROVAL_TARGET_PREFIX: &'static str = "mode:";
+ 
+     /// The target a grant carries when it approves moving `rule_id` to `mode`; the grant covers
+     /// that one change and no other mode.
+diff --git a/crates/grdr-wire/src/mode_batch.rs b/crates/grdr-wire/src/mode_batch.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d7d4051bf266ea58726662622b3c6deeca3492e
+--- /dev/null
++++ b/crates/grdr-wire/src/mode_batch.rs
+@@ -0,0 +1,115 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The list of rule mode changes one approval covers.
++
++use std::collections::BTreeSet;
++
++use crate::messages::SetRuleModeFrame;
++
++const LINE_SEPARATOR: char = '\n';
++const MODE_WORDS: [&str; 4] = ["off", "watch", "ask", "block"];
++
++#[derive(Debug, PartialEq, Eq, thiserror::Error)]
++#[error("{code}: {0}", code = crate::codes::CODE_WIRE_CODEC)]
++pub struct ModeBatchError(String);
++
++/// One change in a batch: the rule and the mode it moves to.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ModeBatchEntry {
++    pub rule_id: String,
++    pub mode: String,
++}
++
++impl ModeBatchEntry {
++    /// The grant target that approves this one change and no other.
++    #[must_use]
++    pub fn grant_target(&self) -> String {
++        SetRuleModeFrame::approval_target(&self.rule_id, &self.mode)
++    }
++}
++
++/// The text an approval statement signs for a batch: one `mode:<rule>:<mode>` line per change,
++/// sorted by rule, so the same list always signs the same bytes.
++#[must_use]
++pub fn batch_target(entries: &[ModeBatchEntry]) -> String {
++    let mut lines: Vec<String> = entries.iter().map(ModeBatchEntry::grant_target).collect();
++    lines.sort();
++    lines.join(&LINE_SEPARATOR.to_string())
++}
++
++/// Reads a signed batch back. Only the canonical form `batch_target` writes is accepted: an empty
++/// list, a repeated rule, an unknown mode or a line out of order is refused.
++pub fn parse_batch_target(target: &str) -> Result<Vec<ModeBatchEntry>, ModeBatchError> {
++    let refuse = |why: &str| ModeBatchError(format!("invalid mode batch: {why}"));
++    let mut entries = Vec::new();
++    let mut seen = BTreeSet::new();
++    for line in target.split(LINE_SEPARATOR) {
++        if !SetRuleModeFrame::is_approval_target(line) {
++            return Err(refuse("a line is not a mode target"));
++        }
++        let body = line
++            .trim()
++            .trim_start_matches(SetRuleModeFrame::APPROVAL_TARGET_PREFIX);
++        let Some((rule_id, mode)) = body.rsplit_once(':') else {
++            return Err(refuse("a line names no mode"));
++        };
++        if rule_id.is_empty() || rule_id.chars().any(|c| c.is_whitespace() || c.is_control()) {
++            return Err(refuse("a rule id is empty or has spaces"));
++        }
++        if !MODE_WORDS.contains(&mode) {
++            return Err(refuse("a mode is not off, watch, ask or block"));
++        }
++        if !seen.insert(rule_id.to_owned()) {
++            return Err(refuse("a rule appears twice"));
++        }
++        entries.push(ModeBatchEntry {
++            rule_id: rule_id.to_owned(),
++            mode: mode.to_owned(),
++        });
++    }
++    if batch_target(&entries) != target {
++        return Err(refuse("the list is not in canonical order"));
++    }
++    Ok(entries)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn entry(rule: &str, mode: &str) -> ModeBatchEntry {
++        ModeBatchEntry {
++            rule_id: rule.to_owned(),
++            mode: mode.to_owned(),
++        }
++    }
++
++    #[test]
++    fn a_batch_round_trips_in_canonical_order() {
++        let target = batch_target(&[entry("b.rule", "watch"), entry("a.rule", "off")]);
++        assert_eq!(target, "mode:a.rule:off\nmode:b.rule:watch");
++        let parsed = parse_batch_target(&target).expect("canonical batch parses");
++        assert_eq!(
++            parsed,
++            vec![entry("a.rule", "off"), entry("b.rule", "watch")]
++        );
++    }
++
++    #[test]
++    fn malformed_batches_are_refused() {
++        for bad in [
++            "",
++            "mode:a:watch\nmode:a:off",
++            "mode:b:watch\nmode:a:watch",
++            "mode:a:loud",
++            "mode::watch",
++            "mode:a b:watch",
++            "freeze",
++            "mode:a:watch\n",
++        ] {
++            assert!(parse_batch_target(bad).is_err(), "{bad:?} must be refused");
++        }
++    }
++}
+diff --git a/desktop/grdr-desktop/src/app_state.rs b/desktop/grdr-desktop/src/app_state.rs
+index 620c3772767faab74e122d95d3be87ca85ee1efa..8a3806d2ce14b767c2384a093ddb037b07a882f7 100644
+--- a/desktop/grdr-desktop/src/app_state.rs
++++ b/desktop/grdr-desktop/src/app_state.rs
+@@ -13,8 +13,8 @@ use rune::Waker;
+ 
+ use crate::ipc_client::{
+     DaemonUpdate, EffectFailure, apply_rule_mode_remote, launch_approval_prompt,
+-    launch_web_console, launch_widening_confirmation, run_diagnostics_probe, spawn_polling_thread,
+-    toggle_kill_switch_remote,
++    launch_batch_widening_confirmation, launch_web_console, launch_widening_confirmation,
++    run_diagnostics_probe, spawn_polling_thread, toggle_kill_switch_remote,
+ };
+ use crate::ipc_decode::validate_cli_identifier;
+ use crate::ipc_transport::{
+@@ -211,6 +211,10 @@ fn execute_effect(
+             target_id,
+             target_value,
+         } => launch_widening_confirmation(profile, target_id, target_value),
++        grdr_ui_model::Effect::ConfirmWideningBatchStepUp {
++            rule_ids,
++            target_value,
++        } => launch_batch_widening_confirmation(profile, rule_ids, target_value),
+         grdr_ui_model::Effect::LaunchApprove { request_id } => {
+             launch_approval_prompt(profile, request_id)
+         }
+diff --git a/desktop/grdr-desktop/src/ipc_client.rs b/desktop/grdr-desktop/src/ipc_client.rs
+index 0f3733eba28674f57e7db5d53b75d88c3c0a0645..0c7f0df516762d001766d8d675c9dd65ef3a875c 100644
+--- a/desktop/grdr-desktop/src/ipc_client.rs
++++ b/desktop/grdr-desktop/src/ipc_client.rs
+@@ -285,6 +285,46 @@ pub fn launch_widening_confirmation(
+         let mode_arg = rule_mode_arg(target_value)?;
+         cmd.args(["mode", "set", "--rule", rule_key, "--mode", mode_arg]);
+     }
++    spawn_confirmation(cmd)?;
++    Ok(tr_with(
++        MessageKey::DesktopNoticeRequestedConfirmation,
++        &[("target", target_id), ("value", target_value)],
++    ))
++}
++
++/// The `grdr mode set` arguments that move every rule in `rule_ids` to `target_value`; the CLI
++/// asks for one approval covering all of them.
++pub(crate) fn batch_mode_set_args(
++    rule_ids: &[String],
++    target_value: &str,
++) -> Result<Vec<String>, EffectFailure> {
++    let mode_arg = rule_mode_arg(target_value)?;
++    let mut args = vec!["mode".to_owned(), "set".to_owned()];
++    for rule_id in rule_ids {
++        validate_cli_identifier("rule", rule_id)?;
++        args.extend(["--rule".to_owned(), rule_id.clone()]);
++    }
++    args.extend(["--mode".to_owned(), mode_arg.to_owned()]);
++    Ok(args)
++}
++
++pub fn launch_batch_widening_confirmation(
++    profile: InstallProfile,
++    rule_ids: &[String],
++    target_value: &str,
++) -> Result<String, EffectFailure> {
++    let args = batch_mode_set_args(rule_ids, target_value)?;
++    let bin = crate::ipc_transport::resolve_sibling_binary("grdr", profile)?;
++    let mut cmd = Command::new(bin);
++    cmd.env(LOCALE_ENV, detect_locale().code()).args(args);
++    spawn_confirmation(cmd)?;
++    Ok(tr_with(
++        MessageKey::DesktopNoticeRequestedConfirmation,
++        &[("target", &rule_ids.join(", ")), ("value", target_value)],
++    ))
++}
++
++fn spawn_confirmation(mut cmd: Command) -> Result<(), EffectFailure> {
+     let mut child = cmd
+         .spawn()
+         .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?;
+@@ -295,10 +335,7 @@ pub fn launch_widening_confirmation(
+     {
+         return Err(EffectFailure::said(MessageKey::UiFailDialogExited));
+     }
+-    Ok(tr_with(
+-        MessageKey::DesktopNoticeRequestedConfirmation,
+-        &[("target", target_id), ("value", target_value)],
+-    ))
++    Ok(())
+ }
+ 
+ pub fn apply_rule_mode_remote(
+@@ -423,4 +460,30 @@ mod mode_tests {
+         assert!(rule_mode_arg("").is_err());
+         assert!(rule_mode_arg("User").is_err());
+     }
++
++    #[test]
++    fn one_command_line_carries_every_rule_the_approval_covers() {
++        let rules = vec!["essentials.a".to_owned(), "essentials.b".to_owned()];
++        let args = batch_mode_set_args(&rules, "Watch").expect("arguments");
++        assert_eq!(
++            args,
++            [
++                "mode",
++                "set",
++                "--rule",
++                "essentials.a",
++                "--rule",
++                "essentials.b",
++                "--mode",
++                "watch"
++            ]
++        );
++    }
++
++    #[test]
++    fn a_rule_id_that_could_pass_for_a_flag_is_refused() {
++        let rules = vec!["essentials.a".to_owned(), "--mode".to_owned()];
++        assert!(batch_mode_set_args(&rules, "watch").is_err());
++        assert!(batch_mode_set_args(&["essentials.a".to_owned()], "loud").is_err());
++    }
+ }
+diff --git a/programs/grdr-approve/README.md b/programs/grdr-approve/README.md
+index 8263f434b356194bf0508d07ec560f4933322b48..50e03c9327360753520bda6e5ad699f00962f17c 100644
+--- a/programs/grdr-approve/README.md
++++ b/programs/grdr-approve/README.md
+@@ -10,6 +10,8 @@ Displays the action Guardrails is holding and sends the person's decision to the
+ 
+ The daemon checks the proof against the enrolled credential and the exact approval request. Windows Hello supplies G1 approval on Protected devices. User-profile devices record the approval as G0.
+ 
++Use `--kind confirm-widening --why <text> --mode-change <rule>=<mode>` to approve a weaker Mode for a rule. Repeat `--mode-change` to cover several rules with one dialog and one approval: the dialog lists every rule and the Mode it moves to, the daemon reports the Mode each rule moves from, and the approval issues one single-use grant per rule, bound to that rule and Mode and expiring on its own, so it cannot be spent on anything outside the list.
++
+ Use `--kind confirm-revoke-grant --target-pattern <grant-id>` to revoke a specific grant. Use `--kind confirm-reload` from a privileged terminal to reload local policy.
+ 
+ ## Related
+diff --git a/programs/grdr-approve/src/decision.rs b/programs/grdr-approve/src/decision.rs
+index bb1757e5d866611f6292b268f335b2d2cb9a2e5d..e2e01950fefd3ddfb7deefdbc3a97ceee9da31b5 100644
+--- a/programs/grdr-approve/src/decision.rs
++++ b/programs/grdr-approve/src/decision.rs
+@@ -22,7 +22,7 @@ use crate::grant_flow::{
+     submit_note_command_with,
+ };
+ use crate::ipc::{LiveDaemonClient, LocalDaemonClient};
+-use crate::mode_change::bound_target;
++use crate::mode_change::{batch_text, bound_target};
+ use crate::os_presence::{EvidenceRequest, StepUpEvidence};
+ use crate::os_surface::{ApprovalSurface, TimeLockOutcome};
+ use crate::prompt::{
+@@ -89,6 +89,12 @@ fn route_for(prompt: &CanonicalApprovalPrompt) -> Route {
+         (ApprovalKind::ConfirmJoinTeam, _, _) | (_, Some(SpecialActionClass::JoinTeam), _) => {
+             Route::Command(StatementPurpose::JoinTeam, LocalCommandKind::Reload)
+         }
++        (ApprovalKind::ConfirmWidening, _, None) if !prompt.mode_batch.is_empty() => {
++            Route::Command(
++                StatementPurpose::ModeBatch,
++                LocalCommandKind::IssueModeGrants,
++            )
++        }
+         (ApprovalKind::ConfirmWidening, _, Some(_)) => Route::Command(
+             StatementPurpose::KillSwitch,
+             LocalCommandKind::SetKillSwitch,
+@@ -201,9 +207,10 @@ pub fn execute_approval_decision_with_client(
+             "Joining a team requires an enrolled G2 approver".to_owned(),
+         ));
+     }
+-    let target_pattern = match prompt.kill_switch {
+-        Some(target) => target.as_target().to_owned(),
+-        None => bound_target(&prompt.rule_id, prompt.mode_change, &prompt.target_pattern)?,
++    let target_pattern = match (prompt.kill_switch, prompt.mode_batch.is_empty()) {
++        (Some(target), _) => target.as_target().to_owned(),
++        (None, false) => batch_text(&prompt.mode_batch)?,
++        (None, true) => bound_target(&prompt.rule_id, prompt.mode_change, &prompt.target_pattern)?,
+     };
+     let choice = surface.present_prompt(prompt)?;
+     if choice == ApprovalChoice::Deny {
+diff --git a/programs/grdr-approve/src/lib.rs b/programs/grdr-approve/src/lib.rs
+index 30d9f8ac324ffb20c3da937e31f52d660f8be230..b5d69976b539ef16b4a625d7b230dda3327a8043 100644
+--- a/programs/grdr-approve/src/lib.rs
++++ b/programs/grdr-approve/src/lib.rs
+@@ -14,6 +14,7 @@ pub mod mode_change;
+ pub mod os_presence;
+ pub mod os_surface;
+ pub mod prompt;
++mod prompt_effects;
+ mod prompt_text;
+ #[cfg(windows)]
+ mod windows_dialog;
+diff --git a/programs/grdr-approve/src/main.rs b/programs/grdr-approve/src/main.rs
+index b4650043d68de3ac2a0df2ea8a0c7baf3f2fca27..fc1a29a7f3abadecf6cfe99a0ad47bef26e53c18 100644
+--- a/programs/grdr-approve/src/main.rs
++++ b/programs/grdr-approve/src/main.rs
+@@ -19,15 +19,17 @@ use grdr_wire::peer_auth::Profile;
+ 
+ use grdr_approve::decision::{ApproveReport, DecisionEnv, execute_approval_decision};
+ use grdr_approve::error::ApproveError;
+-use grdr_approve::ipc::{detect_active_profile, fetch_daemon_context};
+-use grdr_approve::mode_change::{DaemonMode, bound_target, resolve_mode_change};
++use grdr_approve::ipc::{DaemonContext, detect_active_profile, fetch_daemon_context};
++use grdr_approve::mode_change::{
++    DaemonMode, batch_text, bound_target, parse_asked, resolve_batch, resolve_mode_change,
++};
+ use grdr_approve::os_presence::enrol_platform_approver;
+ #[cfg(feature = "dev")]
+ use grdr_approve::os_surface::render_native_preview_png;
+ use grdr_approve::os_surface::{OsApprovalSurface, SurfaceMode};
+ use grdr_approve::prompt::{
+-    ApprovalKind, DecisionStatus, ModeArg, PromptInput, RequiredGrade, action_class_label,
+-    build_prompt, parse_action_class,
++    ApprovalKind, DecisionStatus, ModeArg, PromptInput, RequiredGrade, RuleModeChange,
++    action_class_label, build_prompt, parse_action_class,
+ };
+ 
+ mod queued;
+@@ -77,6 +79,14 @@ struct Cli {
+     from_mode: Option<ModeArg>,
+     #[arg(long, value_enum)]
+     to_mode: Option<ModeArg>,
++    /// A rule and the mode to move it to, as `RULE=MODE`. Repeat it to cover several rules with
++    /// one approval; the modes they move from are the daemon's.
++    #[arg(
++        long = "mode-change",
++        value_name = "RULE=MODE",
++        conflicts_with_all = ["request", "rule_id", "from_mode", "to_mode", "target_pattern", "canonical_call"],
++    )]
++    mode_changes: Vec<String>,
+     /// The language tag the caller shows its own screens in, such as `de-DE`.
+     #[arg(long)]
+     locale: Option<String>,
+@@ -193,8 +203,13 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
+     );
+     let managed_org = context.as_ref().and_then(|ctx| ctx.managed_org.clone());
+ 
++    let batch = resolve_cli_batch(cli, context.as_ref())?;
+     let (rule_id, agent_name, session_id, canonical_call, target_pattern, why, action_class_str) =
+-        explicit_request_fields(cli)?;
++        if batch.is_empty() {
++            explicit_request_fields(cli)?
++        } else {
++            batch_request_fields(cli, &batch)?
++        };
+     let action_class = parse_action_class(&action_class_str)?;
+     let daemon_mode = match &context {
+         Some(ctx) => ctx
+@@ -202,12 +217,16 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
+             .map_or(DaemonMode::Unlisted, DaemonMode::Listed),
+         None => DaemonMode::NotAsked,
+     };
+-    let mode_change = if cli.kind == ApprovalKind::ConfirmWidening {
++    let mode_change = if cli.kind == ApprovalKind::ConfirmWidening && batch.is_empty() {
+         resolve_mode_change(cli.from_mode, cli.to_mode, daemon_mode)?
+     } else {
+         None
+     };
+-    let target_pattern = bound_target(&rule_id, mode_change, &target_pattern)?;
++    let target_pattern = if batch.is_empty() {
++        bound_target(&rule_id, mode_change, &target_pattern)?
++    } else {
++        target_pattern
++    };
+ 
+     let rule_title = context
+         .as_ref()
+@@ -233,6 +252,7 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
+         why,
+         grade: cli.grade,
+         mode_change,
++        mode_batch: batch,
+         server_url: cli.server_url.clone(),
+         deployment_fingerprint: cli.fingerprint.clone(),
+     })?;
+@@ -301,6 +321,48 @@ fn enrol_authenticator() -> Result<ExitCode, ApproveError> {
+     Ok(ExitCode::SUCCESS)
+ }
+ 
++/// The changes of a `--mode-change` batch, each from the mode the daemon reports now.
++fn resolve_cli_batch(
++    cli: &Cli,
++    context: Option<&DaemonContext>,
++) -> Result<Vec<RuleModeChange>, ApproveError> {
++    if cli.mode_changes.is_empty() {
++        return Ok(Vec::new());
++    }
++    let invalid = |reason: &str| ApproveError::DeniedOrInvalid(reason.to_owned());
++    if cli.kind != ApprovalKind::ConfirmWidening {
++        return Err(invalid(
++            "--mode-change belongs to a confirm-widening approval",
++        ));
++    }
++    let context = context.ok_or_else(|| invalid("a batch needs the daemon's rule list"))?;
++    let asked = cli
++        .mode_changes
++        .iter()
++        .map(|raw| parse_asked(raw))
++        .collect::<Result<Vec<_>, _>>()?;
++    resolve_batch(&asked, context)
++}
++
++fn batch_request_fields(
++    cli: &Cli,
++    batch: &[RuleModeChange],
++) -> Result<RequestFields, ApproveError> {
++    let why = cli.why.clone().ok_or_else(|| {
++        ApproveError::DeniedOrInvalid("missing required explicit approval inputs".to_owned())
++    })?;
++    let call = batch_text(batch)?.replace('\n', ", ");
++    Ok((
++        String::new(),
++        BRAND_SHORT_NAME.to_owned(),
++        String::new(),
++        call.clone(),
++        call,
++        why,
++        action_class_label(ActionClass::ConfigChange).to_owned(),
++    ))
++}
++
+ type RequestFields = (String, String, String, String, String, String, String);
+ 
+ fn explicit_request_fields(cli: &Cli) -> Result<RequestFields, ApproveError> {
+diff --git a/programs/grdr-approve/src/mode_change.rs b/programs/grdr-approve/src/mode_change.rs
+index a8ac6fcb3a77ad551eef74726b2440e734f1450a..1aa453a461b23a36a8ca722a99618e3913bd0dd2 100644
+--- a/programs/grdr-approve/src/mode_change.rs
++++ b/programs/grdr-approve/src/mode_change.rs
+@@ -3,9 +3,11 @@
+ #![deny(clippy::arithmetic_side_effects)]
+ 
+ use grdr_wire::messages::SetRuleModeFrame;
++use grdr_wire::mode_batch::{ModeBatchEntry, batch_target, parse_batch_target};
+ 
+ use crate::error::ApproveError;
+-use crate::prompt::ModeArg;
++use crate::ipc::DaemonContext;
++use crate::prompt::{ModeArg, RuleModeChange};
+ 
+ /// What the daemon says about the rule a mode change names.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -48,6 +50,57 @@ pub fn resolve_mode_change(
+     Ok(Some((current, to)))
+ }
+ 
++/// The changes of a batch approval, each from the mode the daemon reports to the mode asked for.
++/// Every change must widen a rule the daemon lists, and no rule may appear twice.
++pub fn resolve_batch(
++    asked: &[(String, ModeArg)],
++    context: &DaemonContext,
++) -> Result<Vec<RuleModeChange>, ApproveError> {
++    if asked.is_empty() {
++        return Err(refuse("a batch needs at least one rule"));
++    }
++    let mut changes = Vec::with_capacity(asked.len());
++    for (rule_id, to) in asked {
++        let Some(from) = context.rule_mode(rule_id) else {
++            return Err(refuse("the daemon does not list a rule in the batch"));
++        };
++        if *to >= from {
++            return Err(refuse("a change in the batch does not weaken its rule"));
++        }
++        changes.push(RuleModeChange {
++            rule_id: rule_id.clone(),
++            rule_title: context.rule_title(rule_id).unwrap_or_default().to_owned(),
++            from,
++            to: *to,
++        });
++    }
++    batch_text(&changes).map(|_| changes)
++}
++
++/// Reads a `RULE=MODE` argument of a batch.
++pub fn parse_asked(raw: &str) -> Result<(String, ModeArg), ApproveError> {
++    raw.split_once('=')
++        .and_then(|(rule, mode)| {
++            ModeArg::from_wire(mode.trim()).map(|mode| (rule.trim().to_owned(), mode))
++        })
++        .ok_or_else(|| refuse("--mode-change takes RULE=MODE, with MODE off, watch, ask or block"))
++}
++
++/// The signed text for a batch, in the one canonical order. A list the daemon would not read
++/// back, such as a repeated rule or an id with spaces, is refused here.
++pub fn batch_text(changes: &[RuleModeChange]) -> Result<String, ApproveError> {
++    let entries: Vec<ModeBatchEntry> = changes
++        .iter()
++        .map(|change| ModeBatchEntry {
++            rule_id: change.rule_id.clone(),
++            mode: change.to.wire().to_owned(),
++        })
++        .collect();
++    let text = batch_target(&entries);
++    parse_batch_target(&text).map_err(|err| refuse(&err.to_string()))?;
++    Ok(text)
++}
++
+ /// The target a grant is issued for. A mode change is bound to `rule_id` and the mode it moves
+ /// to; a `mode:` target that says otherwise, or any `mode:` target with no mode change, is refused.
+ pub fn bound_target(
+diff --git a/programs/grdr-approve/src/prompt.rs b/programs/grdr-approve/src/prompt.rs
+index 995f0dbee9e963594014a63723b22e54995af5e6..7e36d4ea58a1ddd7653afcab93f7173fb9fb9c95 100644
+--- a/programs/grdr-approve/src/prompt.rs
++++ b/programs/grdr-approve/src/prompt.rs
+@@ -18,6 +18,7 @@ use grdr_wire::limits::embedded_limits;
+ use serde::{Deserialize, Serialize};
+ 
+ use crate::error::ApproveError;
++use crate::prompt_effects::{EffectContext, effect_lines};
+ use crate::prompt_text::buttons_for;
+ pub use crate::prompt_text::{
+     PromptRow, ValueSize, action_class_label, format_prompt_plain, parse_action_class,
+@@ -87,7 +88,7 @@ impl KillSwitchTarget {
+     }
+ }
+ 
+-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, ValueEnum, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+ pub enum ModeArg {
+     Off,
+@@ -126,6 +127,16 @@ impl ModeArg {
+     }
+ }
+ 
++/// One rule's mode change in a batch the person approves in one dialog.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub struct RuleModeChange {
++    pub rule_id: String,
++    /// The rule's title from the daemon; empty when it reports none.
++    pub rule_title: String,
++    pub from: ModeArg,
++    pub to: ModeArg,
++}
++
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct PromptInput {
+     pub locale: Locale,
+@@ -146,6 +157,8 @@ pub struct PromptInput {
+     pub grade: RequiredGrade,
+     /// A rule's mode before and after a widening.
+     pub mode_change: Option<(ModeArg, ModeArg)>,
++    /// Several rules widened by one approval; empty for every other prompt.
++    pub mode_batch: Vec<RuleModeChange>,
+     pub server_url: Option<String>,
+     pub deployment_fingerprint: Option<String>,
+ }
+@@ -186,6 +199,9 @@ pub struct CanonicalApprovalPrompt {
+     pub kill_switch: Option<KillSwitchTarget>,
+     /// The rule mode change a weaker-protection prompt asks for, when it is one.
+     pub mode_change: Option<(ModeArg, ModeArg)>,
++    /// The rule mode changes one weaker-protection approval covers, when it covers several.
++    #[serde(default)]
++    pub mode_batch: Vec<RuleModeChange>,
+     pub widening_time_lock_seconds: Option<u64>,
+     pub reference_chars: usize,
+     pub join_server_url: Option<String>,
+@@ -262,87 +278,14 @@ fn heading_key(kind: ApprovalKind, kill_switch: Option<KillSwitchTarget>) -> Mes
+     }
+ }
+ 
+-fn lower_first(locale: Locale, text: &str) -> String {
+-    if locale != Locale::EnUs {
+-        return text.to_owned();
+-    }
+-    let mut chars = text.chars();
+-    chars.next().map_or_else(String::new, |first| {
+-        first.to_lowercase().chain(chars).collect()
+-    })
+-}
+-
+-struct EffectContext<'a> {
+-    locale: Locale,
+-    who: &'a str,
+-    action_label: &'a str,
+-    target: &'a str,
+-    rule_title: &'a str,
+-    mode_change: Option<(ModeArg, ModeArg)>,
+-}
+-
+-fn effect_lines(
+-    kind: ApprovalKind,
+-    kill_switch: Option<KillSwitchTarget>,
+-    is_join: bool,
+-    ctx: &EffectContext<'_>,
+-) -> Vec<String> {
+-    let locale = ctx.locale;
+-    if is_join || kind == ApprovalKind::ConfirmJoinTeam {
+-        return vec![say(locale, MessageKey::ApproveEffectJoin, &[])];
+-    }
+-    match (kind, kill_switch) {
+-        (ApprovalKind::ConfirmWidening, Some(KillSwitchTarget::Freeze)) => {
+-            vec![say(locale, MessageKey::ApproveEffectFreeze, &[])]
+-        }
+-        (ApprovalKind::ConfirmWidening, Some(KillSwitchTarget::Resume)) => {
+-            vec![say(locale, MessageKey::ApproveEffectResume, &[])]
+-        }
+-        (ApprovalKind::ConfirmWidening, None) => match ctx.mode_change {
+-            Some((from, to)) => vec![mode_change_line(ctx, from, to)],
+-            None => vec![say(locale, MessageKey::ApproveEffectWidening, &[])],
+-        },
+-        (ApprovalKind::RequestException, _) => vec![say(
+-            locale,
+-            MessageKey::ApproveEffectException,
+-            &[
+-                ("agent", ctx.who),
+-                ("action", ctx.action_label),
+-                ("target", ctx.target),
+-            ],
+-        )],
+-        (ApprovalKind::ApproveAction, _) => vec![say(
+-            locale,
+-            MessageKey::ApproveEffectGrant,
+-            &[
+-                ("agent", ctx.who),
+-                ("action", &lower_first(locale, ctx.action_label)),
+-                ("target", ctx.target),
+-            ],
+-        )],
+-        (
+-            ApprovalKind::ConfirmJoinTeam
+-            | ApprovalKind::ConfirmRevokeGrant
+-            | ApprovalKind::ConfirmReload,
+-            _,
+-        ) => Vec::new(),
+-    }
+-}
+-
+-fn mode_change_line(ctx: &EffectContext<'_>, from: ModeArg, to: ModeArg) -> String {
+-    let locale = ctx.locale;
+-    say(
+-        locale,
+-        MessageKey::ApproveEffectModeChange,
+-        &[
+-            ("rule", ctx.rule_title),
+-            ("from", &say(locale, from.key(), &[])),
+-            ("to", &say(locale, to.key(), &[])),
+-        ],
+-    )
+-}
+-
+ pub fn build_prompt(input: &PromptInput) -> Result<CanonicalApprovalPrompt, ApproveError> {
++    if !input.mode_batch.is_empty()
++        && (input.kind != ApprovalKind::ConfirmWidening || input.mode_change.is_some())
++    {
++        return Err(ApproveError::DeniedOrInvalid(
++            "a mode batch belongs to one weaker-protection approval".to_owned(),
++        ));
++    }
+     let clean_call = sanitize_untrusted_text(&input.canonical_call);
+     let control_chars_stripped = clean_call != input.canonical_call;
+ 
+@@ -435,6 +378,18 @@ pub fn build_prompt(input: &PromptInput) -> Result<CanonicalApprovalPrompt, Appr
+         |_| clean_action.clone(),
+         |class| say(input.locale, action_label_key(class), &[]),
+     );
++    let mode_batch: Vec<RuleModeChange> = input
++        .mode_batch
++        .iter()
++        .map(|change| RuleModeChange {
++            rule_id: sanitize_untrusted_text(&change.rule_id),
++            rule_title: Some(sanitize_untrusted_text(&change.rule_title))
++                .filter(|title| !title.trim().is_empty())
++                .unwrap_or_else(|| say(input.locale, MessageKey::UiRuleUnnamed, &[])),
++            from: change.from,
++            to: change.to,
++        })
++        .collect();
+     let effects = effect_lines(
+         input.kind,
+         kill_switch,
+@@ -446,6 +401,7 @@ pub fn build_prompt(input: &PromptInput) -> Result<CanonicalApprovalPrompt, Appr
+             target: &target_pattern,
+             rule_title: &rule_title,
+             mode_change: input.mode_change,
++            mode_batch: &mode_batch,
+         },
+     );
+ 
+@@ -485,6 +441,7 @@ pub fn build_prompt(input: &PromptInput) -> Result<CanonicalApprovalPrompt, Appr
+         choices,
+         kill_switch,
+         mode_change: input.mode_change,
++        mode_batch,
+         widening_time_lock_seconds,
+         reference_chars: usize::try_from(limits.dialog_reference_chars).unwrap_or(usize::MAX),
+         join_server_url: clean_url,
+diff --git a/programs/grdr-approve/src/prompt_effects.rs b/programs/grdr-approve/src/prompt_effects.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5481ba4397517049c0ec0927cbc784272238ed28
+--- /dev/null
++++ b/programs/grdr-approve/src/prompt_effects.rs
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The lines a prompt shows for what approving it does.
++
++use grdr_strings::{Locale, MessageKey};
++use grdr_ui_model::say;
++
++use crate::prompt::{ApprovalKind, KillSwitchTarget, ModeArg, RuleModeChange};
++
++pub(crate) struct EffectContext<'a> {
++    pub locale: Locale,
++    pub who: &'a str,
++    pub action_label: &'a str,
++    pub target: &'a str,
++    pub rule_title: &'a str,
++    pub mode_change: Option<(ModeArg, ModeArg)>,
++    pub mode_batch: &'a [RuleModeChange],
++}
++
++fn lower_first(locale: Locale, text: &str) -> String {
++    if locale != Locale::EnUs {
++        return text.to_owned();
++    }
++    let mut chars = text.chars();
++    chars.next().map_or_else(String::new, |first| {
++        first.to_lowercase().chain(chars).collect()
++    })
++}
++
++pub(crate) fn effect_lines(
++    kind: ApprovalKind,
++    kill_switch: Option<KillSwitchTarget>,
++    is_join: bool,
++    ctx: &EffectContext<'_>,
++) -> Vec<String> {
++    let locale = ctx.locale;
++    if is_join || kind == ApprovalKind::ConfirmJoinTeam {
++        return vec![say(locale, MessageKey::ApproveEffectJoin, &[])];
++    }
++    match (kind, kill_switch) {
++        (ApprovalKind::ConfirmWidening, Some(KillSwitchTarget::Freeze)) => {
++            vec![say(locale, MessageKey::ApproveEffectFreeze, &[])]
++        }
++        (ApprovalKind::ConfirmWidening, Some(KillSwitchTarget::Resume)) => {
++            vec![say(locale, MessageKey::ApproveEffectResume, &[])]
++        }
++        (ApprovalKind::ConfirmWidening, None) if !ctx.mode_batch.is_empty() => ctx
++            .mode_batch
++            .iter()
++            .map(|change| mode_change_line(locale, &change.rule_title, change.from, change.to))
++            .collect(),
++        (ApprovalKind::ConfirmWidening, None) => match ctx.mode_change {
++            Some((from, to)) => vec![mode_change_line(locale, ctx.rule_title, from, to)],
++            None => vec![say(locale, MessageKey::ApproveEffectWidening, &[])],
++        },
++        (ApprovalKind::RequestException, _) => vec![say(
++            locale,
++            MessageKey::ApproveEffectException,
++            &[
++                ("agent", ctx.who),
++                ("action", ctx.action_label),
++                ("target", ctx.target),
++            ],
++        )],
++        (ApprovalKind::ApproveAction, _) => vec![say(
++            locale,
++            MessageKey::ApproveEffectGrant,
++            &[
++                ("agent", ctx.who),
++                ("action", &lower_first(locale, ctx.action_label)),
++                ("target", ctx.target),
++            ],
++        )],
++        (
++            ApprovalKind::ConfirmJoinTeam
++            | ApprovalKind::ConfirmRevokeGrant
++            | ApprovalKind::ConfirmReload,
++            _,
++        ) => Vec::new(),
++    }
++}
++
++fn mode_change_line(locale: Locale, rule_title: &str, from: ModeArg, to: ModeArg) -> String {
++    say(
++        locale,
++        MessageKey::ApproveEffectModeChange,
++        &[
++            ("rule", rule_title),
++            ("from", &say(locale, from.key(), &[])),
++            ("to", &say(locale, to.key(), &[])),
++        ],
++    )
++}
+diff --git a/programs/grdr-approve/src/prompt_text.rs b/programs/grdr-approve/src/prompt_text.rs
+index 20f3c58a66c279c1f3454034ebb47e6979d5a77e..7ed7cf98fbdd6f929b98462f905804f9a14f288d 100644
+--- a/programs/grdr-approve/src/prompt_text.rs
++++ b/programs/grdr-approve/src/prompt_text.rs
+@@ -143,7 +143,9 @@ fn device_rows(prompt: &CanonicalApprovalPrompt) -> Vec<PromptRow> {
+     let effect_label = match prompt.kill_switch {
+         Some(KillSwitchTarget::Freeze) => MessageKey::ApproveRowEffectFreeze,
+         Some(KillSwitchTarget::Resume) => MessageKey::ApproveRowEffectResume,
+-        None if prompt.mode_change.is_some() => MessageKey::ApproveRowEffectMode,
++        None if prompt.mode_change.is_some() || !prompt.mode_batch.is_empty() => {
++            MessageKey::ApproveRowEffectMode
++        }
+         None => MessageKey::ApproveRowEffect,
+     };
+     for effect in &prompt.effects {
+@@ -153,7 +155,7 @@ fn device_rows(prompt: &CanonicalApprovalPrompt) -> Vec<PromptRow> {
+             ValueSize::Medium,
+         ));
+     }
+-    if special_action_class(&prompt.rule_id).is_none() {
++    if special_action_class(&prompt.rule_id).is_none() && prompt.mode_batch.is_empty() {
+         if prompt.mode_change.is_some() {
+             rows.push(row(
+                 say(l, MessageKey::ApproveRowRuleId, &[]),
+diff --git a/programs/grdr-approve/src/queued.rs b/programs/grdr-approve/src/queued.rs
+index 64d76813afce9c7730cdd8d72d2aa855ac2d9e17..72448497d5bb379a163d0333cc0ebd7e0adc86db 100644
+--- a/programs/grdr-approve/src/queued.rs
++++ b/programs/grdr-approve/src/queued.rs
+@@ -375,6 +375,7 @@ fn queued_prompt(
+         why,
+         grade,
+         mode_change: None,
++        mode_batch: Vec::new(),
+         server_url: None,
+         deployment_fingerprint: None,
+     })?;
+diff --git a/programs/grdr-approve/tests/approve_tests.rs b/programs/grdr-approve/tests/approve_tests.rs
+index f6ba1b285b243641d90c65addb160fc0feaffa1d..50b562c5ed388da3e4d3eb8d653b1782d1554cfd 100644
+--- a/programs/grdr-approve/tests/approve_tests.rs
++++ b/programs/grdr-approve/tests/approve_tests.rs
+@@ -37,6 +37,7 @@ fn prompt_sanitizes_bidi_and_enforces_ethical_arming_and_default_deny() {
+         why: "Credential store access requires check.".to_owned(),
+         grade: RequiredGrade::G1UserPresence,
+         mode_change: None,
++        mode_batch: Vec::new(),
+         server_url: None,
+         deployment_fingerprint: None,
+     })
+@@ -70,6 +71,7 @@ fn widening_and_join_enforce_2s_delay_and_d31_timelock_scope() {
+         why: "User requested change".to_owned(),
+         grade: RequiredGrade::G1UserPresence,
+         mode_change: None,
++        mode_batch: Vec::new(),
+         server_url: None,
+         deployment_fingerprint: None,
+     })
+@@ -96,6 +98,7 @@ fn widening_and_join_enforce_2s_delay_and_d31_timelock_scope() {
+         why: "Protected step-up".to_owned(),
+         grade: RequiredGrade::G2StepUp,
+         mode_change: None,
++        mode_batch: Vec::new(),
+         server_url: None,
+         deployment_fingerprint: None,
+     })
+@@ -124,6 +127,7 @@ fn widening_and_join_enforce_2s_delay_and_d31_timelock_scope() {
+         why: "Enrol device".to_owned(),
+         grade: RequiredGrade::G2StepUp,
+         mode_change: None,
++        mode_batch: Vec::new(),
+         server_url: Some("https://guardrails.example.invalid".to_owned()),
+         deployment_fingerprint: Some("sha256:root-fp-123".to_owned()),
+     })
+@@ -155,6 +159,7 @@ fn protected_profile_refuses_tty_downgrade() {
+         why: "Pause protection".to_owned(),
+         grade: RequiredGrade::G1UserPresence,
+         mode_change: None,
++        mode_batch: Vec::new(),
+         server_url: None,
+         deployment_fingerprint: None,
+     })
+@@ -301,6 +306,7 @@ fn both_install_profiles_show_the_required_presence_check() {
+         why: "Needs key".to_owned(),
+         grade: RequiredGrade::G1UserPresence,
+         mode_change: None,
++        mode_batch: Vec::new(),
+         server_url: None,
+         deployment_fingerprint: None,
+     };
+@@ -328,6 +334,7 @@ fn zero_width_characters_in_the_call_are_stripped_and_flagged() {
+         why: "Zero-width check".to_owned(),
+         grade: RequiredGrade::G1UserPresence,
+         mode_change: None,
++        mode_batch: Vec::new(),
+         server_url: None,
+         deployment_fingerprint: None,
+     })
+@@ -412,6 +419,7 @@ fn high_risk_rules_wait_longer_and_offer_only_allow_once() {
+         why: "Held".to_owned(),
+         grade: RequiredGrade::G0Click,
+         mode_change: None,
++        mode_batch: Vec::new(),
+         server_url: None,
+         deployment_fingerprint: None,
+     };
+@@ -466,6 +474,7 @@ fn device_input(kind: ApprovalKind, rule_id: &str) -> PromptInput {
+         why: "Test".to_owned(),
+         grade: RequiredGrade::G0Click,
+         mode_change: None,
++        mode_batch: Vec::new(),
+         server_url: Some("https://team.example".to_owned()),
+         deployment_fingerprint: Some("sha256:fp".to_owned()),
+     }
+@@ -808,6 +817,7 @@ struct VerifyingProtectedDaemonClient {
+     prepare_calls: std::sync::atomic::AtomicUsize,
+     submit_calls: std::sync::atomic::AtomicUsize,
+     pending: std::sync::Mutex<Option<ApprovalStatement>>,
++    submitted_target: std::sync::Mutex<Option<String>>,
+ }
+ 
+ impl VerifyingProtectedDaemonClient {
+@@ -830,6 +840,7 @@ impl VerifyingProtectedDaemonClient {
+             prepare_calls: std::sync::atomic::AtomicUsize::new(0),
+             submit_calls: std::sync::atomic::AtomicUsize::new(0),
+             pending: std::sync::Mutex::new(None),
++            submitted_target: std::sync::Mutex::new(None),
+         }
+     }
+ }
+@@ -1004,6 +1015,7 @@ impl grdr_approve::ipc::LocalDaemonClient for VerifyingProtectedDaemonClient {
+             }
+             LocalCommandKind::RevokeGrant
+             | LocalCommandKind::Reload
++            | LocalCommandKind::IssueModeGrants
+             | LocalCommandKind::SetKillSwitch => {
+                 self.submit_calls
+                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+@@ -1027,6 +1039,11 @@ impl grdr_approve::ipc::LocalDaemonClient for VerifyingProtectedDaemonClient {
+                     .ok_or_else(|| {
+                         ApproveError::DaemonIpc("single-use challenge must exist".to_owned())
+                     })?;
++                *self
++                    .submitted_target
++                    .lock()
++                    .map_err(|_| ApproveError::DaemonIpc("mock lock poisoned".to_owned()))? =
++                    Some(expected.target_pattern.clone());
+                 if note.daemon_challenge != expected.daemon_challenge
+                     || note.receipt_id != expected.receipt_id
+                     || note.statement.as_ref() != Some(&expected)
+@@ -1127,6 +1144,7 @@ fn protected_prompt_for(
+         why: "Operator confirmed".to_owned(),
+         grade: RequiredGrade::G1UserPresence,
+         mode_change,
++        mode_batch: Vec::new(),
+         server_url,
+         deployment_fingerprint: fp,
+     })
+@@ -1967,3 +1985,193 @@ fn live_os_ipc_prepare_approval_and_submit_round_trip() {
+     );
+     assert_eq!(report.daemon_message.as_deref(), Some("grant-revoked"));
+ }
++
++fn batch_change(rule: &str, title: &str) -> grdr_approve::prompt::RuleModeChange {
++    use grdr_approve::prompt::{ModeArg, RuleModeChange};
++    RuleModeChange {
++        rule_id: rule.to_owned(),
++        rule_title: title.to_owned(),
++        from: ModeArg::Ask,
++        to: ModeArg::Watch,
++    }
++}
++
++fn batch_prompt(install_profile: InstallProfile) -> grdr_approve::prompt::CanonicalApprovalPrompt {
++    let mut input = device_input(ApprovalKind::ConfirmWidening, "");
++    input.install_profile = install_profile;
++    input.grade = RequiredGrade::G1UserPresence;
++    input.canonical_call = "mode batch".to_owned();
++    input.target_pattern = String::new();
++    input.mode_batch = vec![
++        batch_change("essentials.cred-store.read", "Guard credential stores"),
++        batch_change("essentials.secret-exfil-egress", "Stop secret exfiltration"),
++        batch_change("essentials.destructive-shell", "Stop destructive commands"),
++    ];
++    build_prompt(&input).ok()
++}
++
++#[test]
++fn one_dialog_lists_every_rule_in_the_batch() {
++    use grdr_approve::prompt::prompt_rows;
++    let prompt = batch_prompt(InstallProfile::Protected).expect("batch prompt");
++    assert_eq!(prompt.effects.len(), 3);
++    for title in [
++        "Guard credential stores",
++        "Stop secret exfiltration",
++        "Stop destructive commands",
++    ] {
++        assert!(
++            prompt.effects.iter().any(|line| line.contains(title)),
++            "{title}"
++        );
++    }
++    let rows = prompt_rows(&prompt);
++    assert_eq!(
++        rows.iter()
++            .filter(|row| row.label == "If you switch")
++            .count(),
++        3
++    );
++    assert!(rows.iter().all(|row| row.value != "Unnamed rule"));
++    assert_eq!(prompt.button_label(ApprovalChoice::AllowOnce), "Confirm");
++}
++
++#[test]
++fn a_batch_is_only_for_a_weaker_protection_approval() {
++    let mut input = device_input(ApprovalKind::ApproveAction, "essentials.cred-store.read");
++    input.mode_batch = vec![batch_change("essentials.cred-store.read", "Guard")];
++    assert!(build_prompt(&input).is_err());
++    let mut single = device_input(ApprovalKind::ConfirmWidening, "essentials.cred-store.read");
++    single.mode_change = Some((
++        grdr_approve::prompt::ModeArg::Ask,
++        grdr_approve::prompt::ModeArg::Watch,
++    ));
++    single.mode_batch = vec![batch_change("essentials.cred-store.read", "Guard")];
++    assert!(build_prompt(&single).is_err());
++}
++
++#[test]
++fn one_approval_signs_one_statement_naming_every_rule_and_mode() {
++    let protected_env = grdr_approve::decision::DecisionEnv {
++        profile: Profile::Protected,
++        local_endpoint: None,
++        daemon_device_id: Some("dev-protected-batch"),
++    };
++    let key = grdr_crypto::approver_test_keys::TestApproverKey::generate_ecdsa().unwrap();
++    let client = VerifyingProtectedDaemonClient::new(
++        PrepareTamper::None,
++        Profile::Protected,
++        &key,
++        ApprovalGrade::G2,
++    );
++    let surface = ProtectedStepUpSurface {
++        presented: std::cell::Cell::new(false),
++        collected: std::cell::Cell::new(false),
++        key: &key,
++        credential_id: "protected-key-1".to_owned(),
++    };
++    let prompt = batch_prompt(InstallProfile::Protected).expect("batch prompt");
++    let report = grdr_approve::decision::execute_approval_decision_with_client(
++        &protected_env,
++        &surface,
++        &client,
++        &prompt,
++        ActionClass::ConfigChange,
++    )
++    .expect("one approval for the batch");
++    let counted =
++        |calls: &std::sync::atomic::AtomicUsize| calls.load(std::sync::atomic::Ordering::SeqCst);
++    assert_eq!(counted(&client.prepare_calls), 1, "one challenge");
++    assert_eq!(counted(&client.submit_calls), 1, "one proof submitted");
++    assert!(report.grant_id.is_some());
++    let target = client
++        .submitted_target
++        .lock()
++        .unwrap()
++        .clone()
++        .expect("the signed statement");
++    let listed = grdr_wire::mode_batch::parse_batch_target(&target).expect("canonical batch");
++    let mut rules: Vec<_> = listed.iter().map(|entry| entry.rule_id.as_str()).collect();
++    rules.sort_unstable();
++    assert_eq!(
++        rules,
++        [
++            "essentials.cred-store.read",
++            "essentials.destructive-shell",
++            "essentials.secret-exfil-egress"
++        ]
++    );
++    assert!(listed.iter().all(|entry| entry.mode == "watch"));
++}
++
++#[test]
++fn the_signed_list_comes_from_the_changes_shown_not_from_a_caller_string() {
++    let protected_env = grdr_approve::decision::DecisionEnv {
++        profile: Profile::Protected,
++        local_endpoint: None,
++        daemon_device_id: Some("dev-protected-batch"),
++    };
++    let key = grdr_crypto::approver_test_keys::TestApproverKey::generate_ecdsa().unwrap();
++    let client = VerifyingProtectedDaemonClient::new(
++        PrepareTamper::None,
++        Profile::Protected,
++        &key,
++        ApprovalGrade::G2,
++    );
++    let surface = ProtectedStepUpSurface {
++        presented: std::cell::Cell::new(false),
++        collected: std::cell::Cell::new(false),
++        key: &key,
++        credential_id: "protected-key-1".to_owned(),
++    };
++    let mut prompt = batch_prompt(InstallProfile::Protected).expect("batch prompt");
++    prompt.target_pattern =
++        grdr_wire::messages::SetRuleModeFrame::approval_target("essentials.somewhere-else", "off");
++    grdr_approve::decision::execute_approval_decision_with_client(
++        &protected_env,
++        &surface,
++        &client,
++        &prompt,
++        ActionClass::ConfigChange,
++    )
++    .expect("approval");
++    let target = client.submitted_target.lock().unwrap().clone().unwrap();
++    assert!(!target.contains("somewhere-else"));
++    assert!(!target.contains(":off"));
++}
++
++#[test]
++fn a_batch_the_daemon_does_not_list_or_that_does_not_widen_is_refused() {
++    use grdr_approve::ipc::DaemonContext;
++    use grdr_approve::mode_change::{parse_asked, resolve_batch};
++    use grdr_approve::prompt::ModeArg;
++    let context = DaemonContext {
++        profile: Profile::Protected,
++        install_profile: InstallProfile::Protected,
++        device_id: "dev".to_owned(),
++        managed_org: None,
++        health: grdr_wire::messages::DaemonHealthSummary::default(),
++        rule_titles: vec![("rule.a".to_owned(), "Rule A".to_owned())],
++        rule_modes: vec![
++            ("rule.a".to_owned(), ModeArg::Ask),
++            ("rule.b".to_owned(), ModeArg::Watch),
++        ],
++    };
++    let ask = |raw: &[&str]| -> Vec<(String, ModeArg)> {
++        raw.iter().map(|r| parse_asked(r).expect("pair")).collect()
++    };
++    let widened = resolve_batch(&ask(&["rule.a=watch"]), &context).expect("widening");
++    assert_eq!(widened[0].from, ModeArg::Ask);
++    assert_eq!(widened[0].rule_title, "Rule A");
++    for refused in [
++        ask(&["rule.a=watch", "rule.unlisted=off"]),
++        ask(&["rule.b=ask"]),
++        ask(&["rule.b=watch"]),
++        ask(&["rule.a=watch", "rule.a=off"]),
++        Vec::new(),
++    ] {
++        assert!(resolve_batch(&refused, &context).is_err(), "{refused:?}");
++    }
++    assert!(parse_asked("rule.a").is_err());
++    assert!(parse_asked("rule.a=loud").is_err());
++}
+diff --git a/programs/grdr-daemon/README.md b/programs/grdr-daemon/README.md
+index 564336fda65c363f5560e16f5a7d176423f66c51..c9687d0ed9683f0bad2f6beac988917b696547ce 100644
+--- a/programs/grdr-daemon/README.md
++++ b/programs/grdr-daemon/README.md
+@@ -83,6 +83,8 @@ Use `--profile protected` for a Protected device. The daemon reads enrolment fro
+ 
+ Windows Hello supports G1 on Protected devices. On User devices, a verified Windows Hello approval still records as G0 because the daemon runs under the user's account. Rules that require a higher grade stay blocked until an eligible approval channel is available. The native approval prompt shows the target held for that caller. The daemon stores a fingerprint of the target in the receipt. The Windows daemon keeps its local grant key in Credential Manager and seals it to the daemon process. Local grants expire when that process exits. The daemon can also accept grants signed by a trusted Guardrails server for this device.
+ 
++One proved approval can cover several rule mode changes (`PrepareApproval` with a `mode_batch` statement, then `IssueModeGrants`). The daemon checks that every listed change weakens an unlocked rule the approval's grade may weaken, and then issues one single-use grant per change, bound to that rule and Mode and expiring on the once-grant limit, all or none. The approval cannot be spent on a rule or Mode outside the list.
++
+ The device owner must confirm local grant revocation and policy reload with the enrolled credential. Use `grdr-approve --kind confirm-revoke-grant --target-pattern <grant-id>` for revocation or `grdr-approve --kind confirm-reload` to refresh policy. Policy reload also requires local administrative access.
+ 
+ For a device managed by a team, use fleet controls to release a freeze or widen policy.
+diff --git a/programs/grdr-daemon/src/approval_ops.rs b/programs/grdr-daemon/src/approval_ops.rs
+index c636bb95ec9f6809614a98e255e3f9d7e54dc75c..a2a35b6037d7920aae8222dd4fbe4882023aa0b5 100644
+--- a/programs/grdr-daemon/src/approval_ops.rs
++++ b/programs/grdr-daemon/src/approval_ops.rs
+@@ -161,6 +161,10 @@ pub(crate) fn prepare_approval(
+             }
+             None
+         }
++        StatementPurpose::ModeBatch => {
++            crate::mode_batch_ops::checked_entries(guard, &statement)?;
++            None
++        }
+         StatementPurpose::JoinTeam => {
+             if guard.fleet != FleetEnrollment::Unenrolled
+                 || special_action_class(&statement.rule_id) != Some(SpecialActionClass::JoinTeam)
+@@ -432,10 +436,15 @@ pub(crate) fn purge_grant_challenges(
+     guard: &mut DaemonData,
+     changed: &std::collections::BTreeSet<String>,
+ ) {
+-    guard.pending_approvals.retain(|entry| {
+-        !(entry.statement.purpose == StatementPurpose::Grant
+-            && changed.contains(&entry.statement.rule_id))
+-    });
++    guard
++        .pending_approvals
++        .retain(|entry| !match entry.statement.purpose {
++            StatementPurpose::Grant => changed.contains(&entry.statement.rule_id),
++            StatementPurpose::ModeBatch => {
++                crate::mode_batch_ops::batch_touches(&entry.statement, changed)
++            }
++            _ => false,
++        });
+ }
+ 
+ pub(crate) fn handle_prepare_approval(
+diff --git a/programs/grdr-daemon/src/approvals.rs b/programs/grdr-daemon/src/approvals.rs
+index 808f0b27d6a5251de0dab2f2a25a3382f90bd7a5..a88ec9ca1bf181b407834b6b3af2ff1464671a3b 100644
+--- a/programs/grdr-daemon/src/approvals.rs
++++ b/programs/grdr-daemon/src/approvals.rs
+@@ -52,10 +52,15 @@ fn grant_note(entry: &StoredLocalApproval) -> Option<String> {
+ 
+ pub(crate) fn grant_visible(data: &DaemonData, id: &str, caller: &CallerPrincipal) -> bool {
+     if id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) {
+-        return data.approvals.iter().any(|entry| {
+-            matches!(&entry.approval.request.state, ApprovalState::Approved { grant_id, .. } if grant_id == id)
+-                && may_act_for(entry, caller)
+-        });
++        let owned_batch_grant = data
++            .local_grant_owners
++            .get(id)
++            .is_some_and(|owner| caller.may_use_grants_of(owner));
++        return owned_batch_grant
++            || data.approvals.iter().any(|entry| {
++                matches!(&entry.approval.request.state, ApprovalState::Approved { grant_id, .. } if grant_id == id)
++                    && may_act_for(entry, caller)
++            });
+     }
+     data.local_grant_owners
+         .get(id)
+diff --git a/programs/grdr-daemon/src/local_dispatch.rs b/programs/grdr-daemon/src/local_dispatch.rs
+index 020d96342b1acf92a5b8b7d989784f82eca8cc7a..aab9e9ebcb52778d100296bf185f2ad346572436 100644
+--- a/programs/grdr-daemon/src/local_dispatch.rs
++++ b/programs/grdr-daemon/src/local_dispatch.rs
+@@ -305,6 +305,7 @@ pub(crate) fn dispatch_with_access(
+         | LocalCommandKind::AnswerApproval
+         | LocalCommandKind::PrepareQueuedApproval
+         | LocalCommandKind::IssueGrant
++        | LocalCommandKind::IssueModeGrants
+         | LocalCommandKind::RevokeGrant
+         | LocalCommandKind::SetKillSwitch
+         | LocalCommandKind::Reload => access != LocalAccess::ReadOnly,
+@@ -321,6 +322,7 @@ pub(crate) fn dispatch_with_access(
+         kind,
+         LocalCommandKind::SetKillSwitch
+             | LocalCommandKind::IssueGrant
++            | LocalCommandKind::IssueModeGrants
+             | LocalCommandKind::PrepareApproval
+             | LocalCommandKind::AnswerApproval
+             | LocalCommandKind::PrepareQueuedApproval
+@@ -341,6 +343,9 @@ pub(crate) fn dispatch_with_access(
+         LocalCommandKind::ReadActivity => crate::activity_reads::handle(req, state, caller),
+         LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
+         LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
++        LocalCommandKind::IssueModeGrants => {
++            crate::mode_batch_ops::handle_issue_mode_grants(req, state, caller)
++        }
+         LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),
+         LocalCommandKind::ListApprovals
+         | LocalCommandKind::GetApproval
+diff --git a/programs/grdr-daemon/src/main.rs b/programs/grdr-daemon/src/main.rs
+index b4b7fc2dbe52abd9c1fbeb87ede23b9e177115c5..f084518b96d64c371a986b4ee9a42c3fb94c2239 100644
+--- a/programs/grdr-daemon/src/main.rs
++++ b/programs/grdr-daemon/src/main.rs
+@@ -57,6 +57,7 @@ mod local_dispatch;
+ mod local_queries;
+ mod managed_config;
+ mod mcp_obs;
++mod mode_batch_ops;
+ #[cfg(target_os = "linux")]
+ mod node_fronts;
+ #[cfg(target_os = "linux")]
+diff --git a/programs/grdr-daemon/src/mode_batch_ops.rs b/programs/grdr-daemon/src/mode_batch_ops.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a00071f3680786d7ddf9baad0a797208e446e1e
+--- /dev/null
++++ b/programs/grdr-daemon/src/mode_batch_ops.rs
+@@ -0,0 +1,376 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! One approval for several rule mode changes. The daemon checks the whole list when it prepares
++//! the challenge, and turns the proved approval into one Once grant per change, each bound to its
++//! rule and the mode it moves to, so the approval can be spent on nothing else.
++
++use grdr_model::{ActionClass, ApprovalGrade, Grant, GrantScope};
++use grdr_wire::approval::{ApprovalStatement, StatementPurpose};
++use grdr_wire::limits::embedded_limits;
++use grdr_wire::messages::{LocalRequestFrame, LocalResponseFrame};
++use grdr_wire::mode_batch::{ModeBatchEntry, parse_batch_target};
++use jiff::{SignedDuration, Timestamp};
++
++use crate::approval_ops::{INVALID_APPROVAL, accept_command_proof};
++use crate::grant_ops::{insert_queued_grant, minimum_grade, policy_rules};
++use crate::local_dispatch::{local_err_for_message, local_ok};
++use crate::receipt_audit::now_wall_checked;
++use crate::rule_ops::parse_mode_wire_str;
++use crate::state::{CallerPrincipal, DaemonData, DaemonState, FleetEnrollment};
++
++/// The changes a batch statement names, once every one is a widening this device may approve.
++pub(crate) fn checked_entries(
++    guard: &DaemonData,
++    statement: &ApprovalStatement,
++) -> Result<Vec<ModeBatchEntry>, String> {
++    if !statement.rule_id.is_empty()
++        || guard.fleet == FleetEnrollment::Enrolled
++        || statement.grade < ApprovalGrade::G2
++    {
++        return Err(INVALID_APPROVAL.to_owned());
++    }
++    let entries =
++        parse_batch_target(&statement.target_pattern).map_err(|_| INVALID_APPROVAL.to_owned())?;
++    for entry in &entries {
++        let widens = policy_rules(guard)
++            .find(|rule| rule.id == entry.rule_id)
++            .zip(parse_mode_wire_str(&entry.mode))
++            .zip(minimum_grade(guard, &entry.rule_id))
++            .is_some_and(|((rule, target), minimum)| {
++                !rule.locked
++                    && !guard.forced_deny_rule_ids.contains(&entry.rule_id)
++                    && target < rule.mode
++                    && statement.grade >= minimum.max(ApprovalGrade::G2)
++            });
++        if !widens {
++            return Err(INVALID_APPROVAL.to_owned());
++        }
++    }
++    Ok(entries)
++}
++
++/// Whether a pending batch challenge names any of `changed`; one that cannot be read counts as
++/// touching them.
++pub(crate) fn batch_touches(
++    statement: &ApprovalStatement,
++    changed: &std::collections::BTreeSet<String>,
++) -> bool {
++    parse_batch_target(&statement.target_pattern).map_or(true, |entries| {
++        entries.iter().any(|entry| changed.contains(&entry.rule_id))
++    })
++}
++
++fn issue_in(
++    guard: &mut DaemonData,
++    note: &str,
++    caller: &CallerPrincipal,
++    now: Timestamp,
++) -> Result<usize, String> {
++    let statement = accept_command_proof(guard, note, StatementPurpose::ModeBatch, caller, now)?;
++    let entries = checked_entries(guard, &statement)?;
++    let ttl = embedded_limits()
++        .map_err(|_| "GRDR-DAEM-0004: limits unavailable".to_owned())?
++        .once_grant_ttl_s;
++    let expires_at = now
++        .checked_add(SignedDuration::from_secs(
++            i64::try_from(ttl).unwrap_or(i64::MAX),
++        ))
++        .map_err(|_| INVALID_APPROVAL.to_owned())?;
++    for (index, entry) in entries.iter().enumerate() {
++        let grant = Grant {
++            grant_id: format!(
++                "{}{}-{index}",
++                Grant::LOCAL_APPROVAL_PREFIX,
++                statement.request_id
++            ),
++            rule_id: entry.rule_id.clone(),
++            session_id: statement.session_id.clone(),
++            device_id: statement.device_id.clone(),
++            action_class: ActionClass::ConfigChange,
++            target_pattern: entry.grant_target(),
++            scope: GrantScope::Once,
++            grade: statement.grade,
++            granted_at: now,
++            expires_at: Some(expires_at),
++            remaining_uses: Some(1),
++            note: String::new(),
++            key_id: None,
++            signature: None,
++        };
++        let grant_id = grant.grant_id.clone();
++        insert_queued_grant(guard, grant, now)?;
++        guard.local_grant_owners.insert(grant_id, caller.clone());
++    }
++    Ok(entries.len())
++}
++
++impl DaemonState {
++    /// Issues the grants one proved batch approval covers, all or none.
++    pub fn issue_mode_grants(&self, note: &str, caller: &CallerPrincipal) -> Result<usize, String> {
++        let order = self.bundle_order();
++        let now = now_wall_checked()?;
++        let issued = {
++            let mut guard = self
++                .inner
++                .lock()
++                .map_err(|_| "daemon state lock poisoned".to_string())?;
++            let backup = crate::state::RuleStateBackup::capture(&guard);
++            let outcome = issue_in(&mut guard, note, caller, now).and_then(|count| {
++                self.prepare_engine_bundle_from_data(&mut guard)
++                    .map(|()| count)
++            });
++            match outcome {
++                Ok(count) => count,
++                Err(err) => {
++                    backup.restore(&mut guard);
++                    return Err(err);
++                }
++            }
++        };
++        self.push_bundle_in_order(&order)?;
++        Ok(issued)
++    }
++}
++
++pub(crate) fn handle_issue_mode_grants(
++    req: &LocalRequestFrame,
++    state: &DaemonState,
++    caller: &CallerPrincipal,
++) -> LocalResponseFrame {
++    match state.issue_mode_grants(&req.argument, caller) {
++        Ok(_) => local_ok(
++            req,
++            "mode-grants-issued",
++            Vec::new(),
++            Some(state.health_summary()),
++        ),
++        Err(err) => local_err_for_message(req, "GRDR-DAEM-0002", &err),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use grdr_model::{InstallProfile, Mode};
++    use grdr_wire::approval::StepUpNote;
++    use grdr_wire::mode_batch::batch_target;
++
++    use super::*;
++    use crate::approval_ops::tests::{command_statement, install_approver, signed_note};
++    use crate::approval_ops::{prepare_approval, tests::pending_count_for};
++
++    struct Fixture {
++        state: DaemonState,
++        caller: CallerPrincipal,
++        approver: grdr_crypto::approver_test_keys::TestApproverKey,
++        rules: Vec<String>,
++        root: std::path::PathBuf,
++    }
++
++    impl Drop for Fixture {
++        fn drop(&mut self) {
++            let _ = std::fs::remove_dir_all(&self.root);
++        }
++    }
++
++    fn fixture() -> Fixture {
++        let root = crate::dir_guard::private_ephemeral_base_dir()
++            .join(format!("grdr-mode-batch-{}", uuid::Uuid::now_v7().simple()));
++        let state = DaemonState::initialize_unprivileged_for_test(
++            root.join("data"),
++            root.join("state"),
++            InstallProfile::Protected,
++        )
++        .expect("daemon state");
++        let approver = install_approver(&mut state.inner.lock().expect("lock"), ApprovalGrade::G2);
++        let rules: Vec<String> = grdr_model::eval::essentials_pack()
++            .rules
++            .into_iter()
++            .filter(|rule| !rule.locked && rule.enabled && rule.min_grade <= ApprovalGrade::G2)
++            .map(|rule| rule.id)
++            .take(3)
++            .collect();
++        assert_eq!(
++            rules.len(),
++            3,
++            "the Essentials pack has three unlocked rules"
++        );
++        let caller = crate::dir_guard::default_principal();
++        for rule in &rules {
++            state
++                .set_rule_mode(rule, Mode::Block, Some(&caller))
++                .expect("narrow to block");
++        }
++        Fixture {
++            state,
++            caller,
++            approver,
++            rules,
++            root,
++        }
++    }
++
++    fn entry(rule: &str, mode: &str) -> ModeBatchEntry {
++        ModeBatchEntry {
++            rule_id: rule.to_owned(),
++            mode: mode.to_owned(),
++        }
++    }
++
++    fn approved_note(fixture: &Fixture, target: &str, grade: ApprovalGrade) -> StepUpNote {
++        let now = now_wall_checked().expect("clock");
++        let mut guard = fixture.state.inner.lock().expect("lock");
++        let statement =
++            command_statement(&guard, StatementPurpose::ModeBatch, "", target, grade, now);
++        signed_note(
++            &mut guard,
++            &statement,
++            &fixture.approver,
++            &fixture.caller,
++            now,
++        )
++    }
++
++    fn issue(fixture: &Fixture, note: &StepUpNote) -> Result<usize, String> {
++        let raw = serde_json::to_string(note).expect("note json");
++        fixture.state.issue_mode_grants(&raw, &fixture.caller)
++    }
++
++    fn widen(fixture: &Fixture, rule: &str, mode: Mode) -> Result<(), String> {
++        fixture
++            .state
++            .set_rule_mode(rule, mode, Some(&fixture.caller))
++    }
++
++    #[test]
++    fn one_approval_issues_a_once_grant_for_each_listed_change() {
++        let f = fixture();
++        let listed = [entry(&f.rules[0], "watch"), entry(&f.rules[1], "ask")];
++        let note = approved_note(&f, &batch_target(&listed), ApprovalGrade::G2);
++        assert_eq!(issue(&f, &note), Ok(2));
++        let guard = f.state.inner.lock().expect("lock");
++        assert_eq!(guard.grants.len(), 2);
++        for grant in &guard.grants {
++            assert_eq!(grant.scope, GrantScope::Once);
++            assert_eq!(grant.remaining_uses, Some(1));
++            assert!(
++                grant
++                    .expires_at
++                    .is_some_and(|expiry| expiry > grant.granted_at)
++            );
++            assert!(
++                listed
++                    .iter()
++                    .any(|e| e.rule_id == grant.rule_id && e.grant_target() == grant.target_pattern)
++            );
++        }
++    }
++
++    #[test]
++    fn the_approval_cannot_be_spent_outside_its_list() {
++        let f = fixture();
++        let listed = [entry(&f.rules[0], "watch"), entry(&f.rules[1], "watch")];
++        let note = approved_note(&f, &batch_target(&listed), ApprovalGrade::G2);
++        assert!(issue(&f, &note).is_ok());
++
++        assert!(
++            widen(&f, &f.rules[2], Mode::Watch).is_err(),
++            "unlisted rule"
++        );
++        assert!(widen(&f, &f.rules[0], Mode::Off).is_err(), "unlisted mode");
++        assert_eq!(f.state.rule_mode(&f.rules[2]), Some(Mode::Block));
++        assert_eq!(f.state.rule_mode(&f.rules[0]), Some(Mode::Block));
++
++        assert!(widen(&f, &f.rules[0], Mode::Watch).is_ok());
++        assert!(widen(&f, &f.rules[1], Mode::Watch).is_ok());
++        for rule in &f.rules[..2] {
++            assert!(
++                f.state
++                    .set_rule_mode(rule, Mode::Block, Some(&f.caller))
++                    .is_ok()
++            );
++            assert!(widen(&f, rule, Mode::Watch).is_err(), "grant is single use");
++        }
++    }
++
++    #[test]
++    fn a_batch_the_daemon_cannot_approve_is_refused_before_a_challenge_exists() {
++        let f = fixture();
++        let now = now_wall_checked().expect("clock");
++        let locked = grdr_model::eval::essentials_pack()
++            .rules
++            .into_iter()
++            .find(|rule| rule.locked)
++            .expect("a locked rule")
++            .id;
++        let narrowing = [entry(&f.rules[0], "block")];
++        let refused = [
++            batch_target(&[entry(&f.rules[0], "watch"), entry(&locked, "watch")]),
++            batch_target(&narrowing),
++            batch_target(&[entry("no.such.rule", "watch")]),
++            format!("mode:{}:watch\nmode:{}:watch", f.rules[1], f.rules[0]),
++            String::new(),
++        ];
++        let mut guard = f.state.inner.lock().expect("lock");
++        for target in refused {
++            let statement = command_statement(
++                &guard,
++                StatementPurpose::ModeBatch,
++                "",
++                &target,
++                ApprovalGrade::G2,
++                now,
++            );
++            let payload = serde_json::to_vec(&statement).expect("statement");
++            assert!(
++                prepare_approval(&mut guard, &payload, &f.caller, now).is_err(),
++                "{target:?}"
++            );
++        }
++        let weak = command_statement(
++            &guard,
++            StatementPurpose::ModeBatch,
++            "",
++            &batch_target(&[entry(&f.rules[0], "watch")]),
++            ApprovalGrade::G1,
++            now,
++        );
++        let payload = serde_json::to_vec(&weak).expect("statement");
++        assert!(prepare_approval(&mut guard, &payload, &f.caller, now).is_err());
++        assert_eq!(pending_count_for(&guard, &f.caller), 0);
++    }
++
++    #[test]
++    fn a_proof_for_another_purpose_issues_nothing() {
++        let f = fixture();
++        let now = now_wall_checked().expect("clock");
++        let note = {
++            let mut guard = f.state.inner.lock().expect("lock");
++            let statement = command_statement(
++                &guard,
++                StatementPurpose::Reload,
++                "",
++                grdr_wire::approval::RELOAD_TARGET,
++                ApprovalGrade::G2,
++                now,
++            );
++            signed_note(&mut guard, &statement, &f.approver, &f.caller, now)
++        };
++        assert!(issue(&f, &note).is_err());
++        assert!(f.state.inner.lock().expect("lock").grants.is_empty());
++    }
++
++    #[test]
++    fn a_spent_or_replayed_approval_issues_nothing_twice() {
++        let f = fixture();
++        let note = approved_note(
++            &f,
++            &batch_target(&[entry(&f.rules[0], "watch")]),
++            ApprovalGrade::G2,
++        );
++        assert!(issue(&f, &note).is_ok());
++        assert!(issue(&f, &note).is_err());
++        assert_eq!(f.state.inner.lock().expect("lock").grants.len(), 1);
++    }
++}
+diff --git a/programs/grdr/src/cli_commands.rs b/programs/grdr/src/cli_commands.rs
+index 2be37232c439a716f5bb76308ff4c4a80cc301a6..d8d983655049441f250e322584e6f0f8edd761f3 100644
+--- a/programs/grdr/src/cli_commands.rs
++++ b/programs/grdr/src/cli_commands.rs
+@@ -16,7 +16,8 @@ use crate::cli_inspect::OutputFlags;
+ use grdr_schema::special_actions::{SpecialActionClass, rule_id_for_class};
+ 
+ use crate::cli_ops::{
+-    apply_rule_mode_checked, confirm_mode_widening_or_deny, confirm_widening_or_deny, emit_cli_err,
++    apply_rule_mode_checked, confirm_mode_batch_or_deny, confirm_mode_widening_or_deny,
++    confirm_widening_or_deny, emit_cli_err,
+ };
+ use crate::cli_term::{ExitStatusCode, TermKit};
+ 
+@@ -64,8 +65,9 @@ pub enum ModeCommand {
+     },
+     /// Set rule enforcement mode (narrowing applies locally; widening requires confirmation).
+     Set {
+-        #[arg(long)]
+-        rule: String,
++        /// The rule to change; repeat it to change several, with one approval for all that widen.
++        #[arg(long, required = true)]
++        rule: Vec<String>,
+         #[arg(long, value_enum)]
+         mode: CliModeArg,
+         #[arg(long)]
+@@ -358,37 +360,52 @@ pub fn handle_mode(cmd: ModeCommand) -> ExitCode {
+                 );
+             }
+             let (label, parsed) = mode_label(mode);
+-            let current_mode = match current_rule_mode(&rule) {
+-                Ok(mode) => mode,
+-                Err(message) => {
+-                    return emit_cli_err(
+-                        "mode.set",
+-                        CliErrorDetail {
+-                            code: "GRDR-CLI-0001",
+-                            reason: "DAEMON_UNREACHABLE",
+-                            class: "UNAVAILABLE",
+-                            message,
+-                            message_id: "DAEMON_UNREACHABLE",
+-                            fix: "Start grdr-daemon before modifying policy modes.",
+-                        },
+-                        ExitStatusCode::Unreachable,
+-                        json,
+-                    );
++            let mut widening = Vec::new();
++            for rule in &rule {
++                match current_rule_mode(rule) {
++                    Ok(current) if is_rule_widening(current, parsed) => {
++                        widening.push((rule.clone(), current.map_or("ask", mode_name)));
++                    }
++                    Ok(_) => {}
++                    Err(message) => {
++                        return emit_cli_err(
++                            "mode.set",
++                            CliErrorDetail {
++                                code: "GRDR-CLI-0001",
++                                reason: "DAEMON_UNREACHABLE",
++                                class: "UNAVAILABLE",
++                                message,
++                                message_id: "DAEMON_UNREACHABLE",
++                                fix: "Start grdr-daemon before modifying policy modes.",
++                            },
++                            ExitStatusCode::Unreachable,
++                            json,
++                        );
++                    }
++                }
++            }
++            const WIDENING_WHY: &str = "Confirm rule enforcement widening";
++            let confirmed = match widening.as_slice() {
++                [] => Ok(()),
++                [(rule, from)] => {
++                    confirm_mode_widening_or_deny("mode.set", rule, from, label, WIDENING_WHY, json)
++                }
++                several => {
++                    let rule_ids: Vec<String> =
++                        several.iter().map(|(rule, _)| rule.clone()).collect();
++                    confirm_mode_batch_or_deny("mode.set", &rule_ids, label, WIDENING_WHY, json)
+                 }
+             };
+-            if is_rule_widening(current_mode, parsed)
+-                && let Err(code) = confirm_mode_widening_or_deny(
+-                    "mode.set",
+-                    &rule,
+-                    current_mode.map_or("ask", mode_name),
+-                    label,
+-                    "Confirm rule enforcement widening",
+-                    json,
+-                )
+-            {
++            if let Err(code) = confirmed {
+                 return code;
+             }
+-            apply_rule_mode_checked("mode.set", rule, mode, label, json)
++            for rule in rule {
++                let code = apply_rule_mode_checked("mode.set", rule, mode, label, json);
++                if code != ExitStatusCode::Success.into_exit_code() {
++                    return code;
++                }
++            }
++            ExitStatusCode::Success.into_exit_code()
+         }
+     }
+ }
+diff --git a/programs/grdr/src/cli_ops.rs b/programs/grdr/src/cli_ops.rs
+index 291399ceae37bf20b226450acce8b355100b5316..f1f41c58ea43fb7f0407cacdace446d890f4ce36 100644
+--- a/programs/grdr/src/cli_ops.rs
++++ b/programs/grdr/src/cli_ops.rs
+@@ -228,6 +228,26 @@ pub(crate) fn confirm_mode_widening_or_deny(
+     confirm_with_args(cmd, rule_id, to_mode, why, &extra, json)
+ }
+ 
++/// One approval for several rules moving to `to_mode`: the dialog lists every rule.
++pub(crate) fn confirm_mode_batch_or_deny(
++    cmd: &str,
++    rule_ids: &[String],
++    to_mode: &str,
++    why: &str,
++    json: bool,
++) -> Result<(), ExitCode> {
++    let changes: Vec<String> = rule_ids
++        .iter()
++        .map(|rule| format!("{rule}={to_mode}"))
++        .collect();
++    confirm_outcome(
++        cmd,
++        &format!("{} rules", rule_ids.len()),
++        crate::cli_term::spawn_sibling_batch_prompt(&changes, why),
++        json,
++    )
++}
++
+ fn confirm_with_args(
+     cmd: &str,
+     rule_id: &str,
+@@ -236,7 +256,22 @@ fn confirm_with_args(
+     extra_args: &[String],
+     json: bool,
+ ) -> Result<(), ExitCode> {
+-    match crate::cli_term::spawn_sibling_widening_prompt(rule_id, canonical_call, why, extra_args) {
++    confirm_outcome(
++        cmd,
++        rule_id,
++        crate::cli_term::spawn_sibling_widening_prompt(rule_id, canonical_call, why, extra_args),
++        json,
++    )
++}
++
++/// Turns what `grdr-approve` answered into success, or the refusal a person reads.
++fn confirm_outcome(
++    cmd: &str,
++    subject: &str,
++    answer: Result<bool, String>,
++    json: bool,
++) -> Result<(), ExitCode> {
++    match answer {
+         Ok(true) => Ok(()),
+         Ok(false) => Err(emit_cli_err(
+             cmd,
+@@ -244,7 +279,7 @@ fn confirm_with_args(
+                 code: "GRDR-CLI-0001",
+                 reason: "CONFIRMATION_DENIED",
+                 class: "DENIED",
+-                message: format!("Confirmation denied for {rule_id}"),
++                message: format!("Confirmation denied for {subject}"),
+                 message_id: "CONFIRMATION_DENIED",
+                 fix: "Approve the step-up prompt to continue.",
+             },
+diff --git a/programs/grdr/src/cli_term.rs b/programs/grdr/src/cli_term.rs
+index ccb8329650237a6cf42d869d45474c454c5248a2..12a841edf14b9486afbcbf2bf5fc8daabfde3b5a 100644
+--- a/programs/grdr/src/cli_term.rs
++++ b/programs/grdr/src/cli_term.rs
+@@ -182,6 +182,26 @@ pub fn spawn_sibling_widening_prompt(
+     Err(format!("grdr-approve exited with {status}"))
+ }
+ 
++/// Asks `grdr-approve` for one approval covering every `RULE=MODE` change in `changes`.
++pub fn spawn_sibling_batch_prompt(changes: &[String], why: &str) -> Result<bool, String> {
++    let bin = resolve_sibling_binary("grdr-approve")?;
++    let mut command = std::process::Command::new(bin);
++    command.args(["--kind", "confirm-widening", "--why", why]);
++    for change in changes {
++        command.args(["--mode-change", change]);
++    }
++    let status = command
++        .status()
++        .map_err(|e| format!("failed launching grdr-approve: {e}"))?;
++    if status.success() {
++        return Ok(true);
++    }
++    if status.code() == Some(1) {
++        return Ok(false);
++    }
++    Err(format!("grdr-approve exited with {status}"))
++}
++
+ #[must_use]
+ pub fn detect_wire_profile() -> grdr_wire::peer_auth::Profile {
+     match detect_install_profile() {

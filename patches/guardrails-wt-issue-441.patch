@@ -1,0 +1,78 @@
+# worktree: F:/guardrails-wt/issue-441
+# branch: feat/441-drain
+# base: 1a81ee4d8e8b4d0438c947a5daebdb585aab0e9d
+# apply: git checkout 1a81ee4d8e8b4d0438c947a5daebdb585aab0e9d && git apply --index guardrails-wt-issue-441.patch
+diff --git a/programs/grdr-server/src/store/organisation_delete_tests.rs b/programs/grdr-server/src/store/organisation_delete_tests.rs
+index d6cedc829144917783f7947b377801183e76f6c0..b42cbfd54c142d97b1f175a787b9c103cbd08bdd 100644
+--- a/programs/grdr-server/src/store/organisation_delete_tests.rs
++++ b/programs/grdr-server/src/store/organisation_delete_tests.rs
+@@ -1887,28 +1887,28 @@ async fn replacement_disk_primary_preserves_role_bindings_across_bff_mcp_authzen
+         "resource": {"type": "Account", "id": "acc_new_owner"}
+     }))
+     .await;
+-    assert_eq!(ok_account["decision"], true, "{ok_account}");
++    assert_eq!(ok_account["decision"], true);
+     let ok_svc = eval(json!({
+         "subject": {"type": "user", "id": "svc_new_gw"},
+         "action": {"name": "verdict.evaluate"},
+         "resource": {"type": "Organisation", "id": new_org_id.as_str()}
+     }))
+     .await;
+-    assert_eq!(ok_svc["decision"], true, "{ok_svc}");
++    assert_eq!(ok_svc["decision"], true);
+     let old_acc = eval(json!({
+         "subject": {"type": "user", "id": "acc_old_owner"},
+         "action": {"name": "account.read"},
+         "resource": {"type": "Account", "id": "acc_old_owner"}
+     }))
+     .await;
+-    assert_eq!(old_acc["decision"], false, "{old_acc}");
++    assert_eq!(old_acc["decision"], false);
+     let op_acc = eval(json!({
+         "subject": {"type": "user", "id": "opr_disk_test"},
+         "action": {"name": "account.read"},
+         "resource": {"type": "Account", "id": "opr_disk_test"}
+     }))
+     .await;
+-    assert_eq!(op_acc["decision"], false, "{op_acc}");
++    assert_eq!(op_acc["decision"], false);
+ 
+     // RoleBindings::bind conflict checks remain enforced on the replacement Disk BFF.
+     assert!(matches!(
+diff --git a/programs/grdr-server/src/tenant_open.rs b/programs/grdr-server/src/tenant_open.rs
+index 10e4076472542c8fd587a7719964371f24b4d68d..78214b4ee3a2bea055dbca567b02ca5781068ac8 100644
+--- a/programs/grdr-server/src/tenant_open.rs
++++ b/programs/grdr-server/src/tenant_open.rs
+@@ -1662,28 +1662,28 @@ mod tests {
+                     "resource": {"type": "Account", "id": "acc_b_owner"}
+                 }))
+                 .await;
+-                assert_eq!(ok_account["decision"], true, "{label}: {ok_account}");
++                assert_eq!(ok_account["decision"], true, "{label}");
+                 let ok_svc = eval(json!({
+                     "subject": {"type": "user", "id": "svc_b_gw"},
+                     "action": {"name": "verdict.evaluate"},
+                     "resource": {"type": "Organisation", "id": org_b_str}
+                 }))
+                 .await;
+-                assert_eq!(ok_svc["decision"], true, "{label}: {ok_svc}");
++                assert_eq!(ok_svc["decision"], true, "{label}");
+                 let cross_org = eval(json!({
+                     "subject": {"type": "user", "id": "acc_primary_only"},
+                     "action": {"name": "account.read"},
+                     "resource": {"type": "Account", "id": "acc_primary_only"}
+                 }))
+                 .await;
+-                assert_eq!(cross_org["decision"], false, "{label}: {cross_org}");
++                assert_eq!(cross_org["decision"], false, "{label}");
+                 let cross_realm = eval(json!({
+                     "subject": {"type": "user", "id": "opr_sec_test"},
+                     "action": {"name": "account.read"},
+                     "resource": {"type": "Account", "id": "opr_sec_test"}
+                 }))
+                 .await;
+-                assert_eq!(cross_realm["decision"], false, "{label}: {cross_realm}");
++                assert_eq!(cross_realm["decision"], false, "{label}");
+ 
+                 // Conflict check against principals.toml must remain enforced on secondary/reopened org.
+                 assert!(matches!(

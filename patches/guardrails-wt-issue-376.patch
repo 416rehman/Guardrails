@@ -1,0 +1,838 @@
+# worktree: E:/guardrails-wt/issue-376
+# branch: feat/376-auto-protect-agents
+# base: d678d25f81b9f7339b8f8d94962a953f78fcec16
+# apply: git checkout d678d25f81b9f7339b8f8d94962a953f78fcec16 && git apply --index guardrails-wt-issue-376.patch
+diff --git a/crates/grdr-agents/src/catalogue_overlay.rs b/crates/grdr-agents/src/catalogue_overlay.rs
+index af6068dec081813b527df93f9d56bfd76727cd6a..8ef6ece893250a6fea446d2c54a70d969c09186e 100644
+--- a/crates/grdr-agents/src/catalogue_overlay.rs
++++ b/crates/grdr-agents/src/catalogue_overlay.rs
+@@ -74,9 +74,12 @@ impl AgentCatalogue {
+                 }
+             }
+             if agent.hook.supported && !agent.hook.config_rel.is_empty() {
+-                let journal =
+-                    HookTargetKind::from_manifest(agent).journal_path(&state_dir_for_home(Path::new("")));
+-                probes.insert(home_probe(&journal.to_string_lossy().replace('\\', "/"), ProbeKind::File));
++                let journal = HookTargetKind::from_manifest(agent)
++                    .journal_path(&state_dir_for_home(Path::new("")));
++                probes.insert(home_probe(
++                    &journal.to_string_lossy().replace('\\', "/"),
++                    ProbeKind::File,
++                ));
+             }
+             if agent.hook.managed_settings
+                 && let Some(path) = admin_path_here(&routes.admin_config_paths)
+diff --git a/crates/grdr-agents/src/hook_plan.rs b/crates/grdr-agents/src/hook_plan.rs
+index bd9e0ebe74e40b239cd5be564142c2b1eb0702f5..fb841467a0db6be8a58ea8e59044917d86031ed9 100644
+--- a/crates/grdr-agents/src/hook_plan.rs
++++ b/crates/grdr-agents/src/hook_plan.rs
+@@ -36,20 +36,12 @@ pub fn plan_hook_reconcile(
+     for target in &request.targets {
+         let outcome = match (catalogue.resolve(&target.agent_id), &target.managed) {
+             (None, _) => HookPlanOutcome::NotCatalogued,
+-            (Some(manifest), Some(file)) => plan_managed(
+-                manifest,
+-                file,
+-                hook_command,
+-                request.apply,
+-                &mut result.ops,
+-            ),
+-            (Some(manifest), None) => plan_user(
+-                catalogue,
+-                manifest,
+-                request,
+-                hook_command,
+-                &user_fs,
+-            ),
++            (Some(manifest), Some(file)) => {
++                plan_managed(manifest, file, hook_command, request.apply, &mut result.ops)
++            }
++            (Some(manifest), None) => {
++                plan_user(catalogue, manifest, request, hook_command, &user_fs)
++            }
+         };
+         result.outcomes.push(HookOutcome {
+             agent_id: target.agent_id.clone(),
+@@ -102,7 +94,8 @@ fn plan_managed(
+     apply: bool,
+     ops: &mut Vec<PlannedOp>,
+ ) -> HookPlanOutcome {
+-    if !manifest.hook.managed_settings || manifest.hook.install_layout != HookInstallLayout::JsonFile
++    if !manifest.hook.managed_settings
++        || manifest.hook.install_layout != HookInstallLayout::JsonFile
+     {
+         return refuse(NOT_MANAGED.to_owned());
+     }
+@@ -111,7 +104,9 @@ fn plan_managed(
+         .and_then(|()| {
+             compute_hook_preview(
+                 manifest,
+-                file.existing.as_deref().filter(|raw| !raw.trim().is_empty()),
++                file.existing
++                    .as_deref()
++                    .filter(|raw| !raw.trim().is_empty()),
+                 Path::new(&file.path),
+                 hook_command,
+             )
+diff --git a/crates/grdr-agents/src/lib.rs b/crates/grdr-agents/src/lib.rs
+index 611e72e4d4a7e4a8d0735a22e4f81502a8ae0664..159b4da9335fdf491803fd492d30fcaa786d1621 100644
+--- a/crates/grdr-agents/src/lib.rs
++++ b/crates/grdr-agents/src/lib.rs
+@@ -109,12 +109,12 @@ pub use endpoints_creds::{
+ };
+ pub use grdr_discover::discover::BehavioralObservation;
+ pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
+-pub use hook_plan::plan_hook_reconcile;
+ pub use hook_dialects::{
+     AUTO_DETECT_NAME, BlockSignal, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
+     HookDialectSpec, HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat,
+     SESSION_SLOT,
+ };
++pub use hook_plan::plan_hook_reconcile;
+ pub use importers::{
+     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,
+     import_uber_adr_signatures, lint_catalogue_pack_yaml, lint_cedar_block_on_advisory,
+diff --git a/crates/grdr-agents/src/planning_fs.rs b/crates/grdr-agents/src/planning_fs.rs
+index 818c5ae2418bd1361b3b13a5c50c75393d5df73b..965ca327020b6c7221a7e1694d10de40e3ea3907 100644
+--- a/crates/grdr-agents/src/planning_fs.rs
++++ b/crates/grdr-agents/src/planning_fs.rs
+@@ -70,8 +70,14 @@ impl PlanningFs {
+ 
+ fn place_of(path: &Path) -> Result<WritePlace, String> {
+     let key = normalise(path);
+-    for (root, probe_root) in [(HOME_ROOT, ProbeRoot::Home), (APPDATA_ROOT, ProbeRoot::AppData)] {
+-        if let Some(rel) = key.strip_prefix(root).and_then(|rest| rest.strip_prefix('/')) {
++    for (root, probe_root) in [
++        (HOME_ROOT, ProbeRoot::Home),
++        (APPDATA_ROOT, ProbeRoot::AppData),
++    ] {
++        if let Some(rel) = key
++            .strip_prefix(root)
++            .and_then(|rest| rest.strip_prefix('/'))
++        {
+             return Ok(WritePlace::Probe {
+                 root: probe_root,
+                 rel_path: rel.to_owned(),
+diff --git a/crates/grdr-agents/src/protection.rs b/crates/grdr-agents/src/protection.rs
+index 2192ca1aabceb0499c0c1d8090c26e7d98506fc4..2b8a97b0f373a85ad404234d8ce6dad0add6bc27 100644
+--- a/crates/grdr-agents/src/protection.rs
++++ b/crates/grdr-agents/src/protection.rs
+@@ -23,7 +23,10 @@ pub(crate) fn protection_of(
+     fs: &dyn LocalFsPort,
+     hook_installed: bool,
+ ) -> HookProtection {
+-    if !matches!(HookFormatState::of(manifest), HookFormatState::Declared { .. }) {
++    if !matches!(
++        HookFormatState::of(manifest),
++        HookFormatState::Declared { .. }
++    ) {
+         return HookProtection::NoHookFormat;
+     }
+     let report = home.and_then(|home| {
+diff --git a/crates/grdr-agents/tests/hook_plan_tests.rs b/crates/grdr-agents/tests/hook_plan_tests.rs
+index 255ba4e7db93e99c6d4757128323597735c8284e..691d627cb461310f11f68d5dbdd5e03cea0c847e 100644
+--- a/crates/grdr-agents/tests/hook_plan_tests.rs
++++ b/crates/grdr-agents/tests/hook_plan_tests.rs
+@@ -2,6 +2,7 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+ //! Planning hook installs from captured files, and the protection state discovery reports.
++#![allow(clippy::expect_used)]
+ 
+ use grdr_agents::snapshot_fs::SnapshotLocalFs;
+ use grdr_agents::{AgentCatalogue, discover_from_roots, plan_hook_reconcile};
+@@ -110,7 +111,10 @@ fn an_installed_hook_is_reported_as_protected_and_a_second_plan_changes_nothing(
+     let after = snapshot(&[(SETTINGS, &settings)]);
+     assert_eq!(claude_protection(&after), Some(HookProtection::Protected));
+     let second = plan(&user_request(after, true));
+-    assert_eq!(second.outcomes[0].outcome, HookPlanOutcome::AlreadyInstalled);
++    assert_eq!(
++        second.outcomes[0].outcome,
++        HookPlanOutcome::AlreadyInstalled
++    );
+     assert!(second.ops.is_empty());
+ }
+ 
+@@ -170,7 +174,11 @@ fn managed_request(existing: Option<&str>, agent: &str, apply: bool) -> HookReco
+ 
+ #[test]
+ fn a_managed_route_writes_the_hook_to_the_managed_settings_file() {
+-    let result = plan(&managed_request(Some(r#"{"model":"x"}"#), "claude-code", true));
++    let result = plan(&managed_request(
++        Some(r#"{"model":"x"}"#),
++        "claude-code",
++        true,
++    ));
+     assert_eq!(result.outcomes[0].outcome, HookPlanOutcome::Applied);
+     assert!(result.outcomes[0].managed);
+     let [PlannedOp::Write { place, bytes, .. }] = result.ops.as_slice() else {
+@@ -183,7 +191,10 @@ fn a_managed_route_writes_the_hook_to_the_managed_settings_file() {
+         }
+     );
+     let merged = String::from_utf8(bytes.clone()).expect("utf-8");
+-    assert!(merged.contains(HOOK) && merged.contains("\"model\""), "{merged}");
++    assert!(
++        merged.contains(HOOK) && merged.contains("\"model\""),
++        "{merged}"
++    );
+ 
+     let again = plan(&managed_request(Some(&merged), "claude-code", true));
+     assert_eq!(again.outcomes[0].outcome, HookPlanOutcome::AlreadyInstalled);
+diff --git a/crates/grdr-model/src/api.rs b/crates/grdr-model/src/api.rs
+index 408a4a9a6a981d6a07556419642106229fcc3112..ae3626c6b8a221df1d1eb1bebfc100cafdbd3f48 100644
+--- a/crates/grdr-model/src/api.rs
++++ b/crates/grdr-model/src/api.rs
+@@ -8,8 +8,9 @@ use uuid::Uuid;
+ pub use crate::api_sessions::{summarize_session_turns, summarize_sessions};
+ use crate::artifacts::ArtifactEntry;
+ use crate::domain::{
+-    ActionClass, HookProtection, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint, FindingLifecycle,
+-    GrantScope, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel, Verdict,
++    ActionClass, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint, FindingLifecycle,
++    GrantScope, HookProtection, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel,
++    Verdict,
+ };
+ use crate::error::{CODE_INVALID_INPUT, CodedError};
+ use crate::identity::UserProfile;
+diff --git a/crates/grdr-model/src/inventory_delta.rs b/crates/grdr-model/src/inventory_delta.rs
+index fe733e85ca1cf7b7f15701a84bb406d8b65de358..ccd066ef7b8b98598179227ba61cc6db53e2cbae 100644
+--- a/crates/grdr-model/src/inventory_delta.rs
++++ b/crates/grdr-model/src/inventory_delta.rs
+@@ -295,8 +295,8 @@ mod tests {
+             assurance_level: AssuranceLevel::Al1Observed,
+             sponsor: None,
+             detected_at: Timestamp::from_second(at).expect("timestamp"),
+-        },
+-        protection: crate::HookProtection::of_hook(hook),
++            protection: crate::HookProtection::of_hook(hook),
++        }
+     }
+ 
+     fn mcp(name: &str) -> McpServerEntry {
+diff --git a/crates/grdr-model/src/inventory_summary.rs b/crates/grdr-model/src/inventory_summary.rs
+index d8ce760e35496fbec125dc95fb29afd3a8a57fb4..f0823e60454af92652d59217a4a174d283b8970b 100644
+--- a/crates/grdr-model/src/inventory_summary.rs
++++ b/crates/grdr-model/src/inventory_summary.rs
+@@ -140,8 +140,8 @@ mod tests {
+             assurance_level: level,
+             sponsor: None,
+             detected_at: Timestamp::UNIX_EPOCH,
+-        },
+-        protection: crate::HookProtection::of_hook(hook_installed),
++            protection: crate::HookProtection::of_hook(hook_installed),
++        }
+     }
+ 
+     fn server(transport: &str, pinned: bool) -> McpServerEntry {
+diff --git a/crates/grdr-model/src/lib.rs b/crates/grdr-model/src/lib.rs
+index 6105d3a20164d736d4a000b8863273facee2148c..d16ac7da16c0450d7c7ebebc97a6c70a9757c1c7 100644
+--- a/crates/grdr-model/src/lib.rs
++++ b/crates/grdr-model/src/lib.rs
+@@ -37,8 +37,6 @@ pub mod deflate;
+ #[cfg(feature = "runtime")]
+ pub mod discovery_probe;
+ #[cfg(feature = "runtime")]
+-pub mod hook_reconcile;
+-#[cfg(feature = "runtime")]
+ pub mod domain;
+ #[cfg(feature = "runtime")]
+ pub mod enrolment;
+@@ -52,6 +50,8 @@ pub mod eval;
+ #[cfg(feature = "runtime")]
+ mod eval_rules;
+ #[cfg(feature = "runtime")]
++pub mod hook_reconcile;
++#[cfg(feature = "runtime")]
+ mod huffman;
+ #[cfg(feature = "runtime")]
+ pub mod identity;
+diff --git a/crates/grdr-model/src/proto_conv/enums_ops.rs b/crates/grdr-model/src/proto_conv/enums_ops.rs
+index 6b90097f188481158a0bbc1e98dd2edffcd745fc..13715574889b2a6a82ec69a5a742921ed5297456 100644
+--- a/crates/grdr-model/src/proto_conv/enums_ops.rs
++++ b/crates/grdr-model/src/proto_conv/enums_ops.rs
+@@ -8,8 +8,9 @@ use grdr_proto::common as pb;
+ use crate::error::CODE_INVALID_INPUT;
+ use crate::proto_conv::bounds::{check_embedded_list_len, embedded_limits};
+ use crate::{
+-    HookProtection, ArtifactKind, ArtifactRiskSignal, ArtifactScope, FindingClass, FindingLifecycle,
+-    FindingSeverity, MAX_OTHER_LABEL_CHARS, validate_risk_signal_id, validate_risk_signal_message,
++    ArtifactKind, ArtifactRiskSignal, ArtifactScope, FindingClass, FindingLifecycle,
++    FindingSeverity, HookProtection, MAX_OTHER_LABEL_CHARS, validate_risk_signal_id,
++    validate_risk_signal_message,
+ };
+ 
+ pub(crate) fn validate_other_label(
+@@ -197,10 +198,10 @@ pub fn proto_to_agent_protection(val: i32, hook_installed: bool) -> HookProtecti
+ mod tests {
+     use jiff::Timestamp;
+ 
++    use super::{agent_protection_to_proto, proto_to_agent_protection};
+     use crate::proto_conv::{
+         artifact_to_proto, finding_to_proto, proto_to_artifact, proto_to_finding,
+     };
+-    use super::{agent_protection_to_proto, proto_to_agent_protection};
+     use crate::{
+         ArtifactEntry, ArtifactKind, ArtifactRiskSignal, ArtifactScope, Finding, FindingClass,
+         FindingLifecycle, FindingSeverity,
+@@ -220,8 +221,14 @@ mod tests {
+                 state
+             );
+         }
+-        assert_eq!(proto_to_agent_protection(0, true), HookProtection::Protected);
+-        assert_eq!(proto_to_agent_protection(0, false), HookProtection::NotProtected);
++        assert_eq!(
++            proto_to_agent_protection(0, true),
++            HookProtection::Protected
++        );
++        assert_eq!(
++            proto_to_agent_protection(0, false),
++            HookProtection::NotProtected
++        );
+     }
+ 
+     #[test]
+diff --git a/crates/grdr-proto/src/common/resources.rs b/crates/grdr-proto/src/common/resources.rs
+index 56792bb6b3c66ede6430cda9c39e0d0368ba1938..2d29ea72fa7770a68cf0f391b4e55223f03ac146 100644
+--- a/crates/grdr-proto/src/common/resources.rs
++++ b/crates/grdr-proto/src/common/resources.rs
+@@ -9,8 +9,8 @@ use super::enums::{
+     visibility_serde,
+ };
+ use super::enums_ext::{
+-    agent_protection_serde, artifact_kind_serde, artifact_scope_serde, finding_severity_serde, provenance_source_serde,
+-    session_label_serde, span_kind_serde,
++    agent_protection_serde, artifact_kind_serde, artifact_scope_serde, finding_severity_serde,
++    provenance_source_serde, session_label_serde, span_kind_serde,
+ };
+ 
+ #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+diff --git a/crates/grdr-strings/src/generated.rs b/crates/grdr-strings/src/generated.rs
+index c38ea527236fc5ce0818db854e517d9b60cfb28d..582b485682fdd07e441bca0e67d721d4ef182937 100644
+--- a/crates/grdr-strings/src/generated.rs
++++ b/crates/grdr-strings/src/generated.rs
+@@ -422,6 +422,7 @@ pub enum MessageKey {
+     UiModelBannerUnavailable,
+     UiModelBannerUnreachable,
+     UiModelHooksBoundary,
++    UiModelHooksNeedsRepair,
+     UiModelHooksObserve,
+     UiModelHooksRequest,
+     UiModelOsHost,
+@@ -2074,6 +2075,7 @@ impl MessageKey {
+             Self::UiModelBannerUnavailable => "ui.model.banner_unavailable",
+             Self::UiModelBannerUnreachable => "ui.model.banner_unreachable",
+             Self::UiModelHooksBoundary => "ui.model.hooks_boundary",
++            Self::UiModelHooksNeedsRepair => "ui.model.hooks_needs_repair",
+             Self::UiModelHooksObserve => "ui.model.hooks_observe",
+             Self::UiModelHooksRequest => "ui.model.hooks_request",
+             Self::UiModelOsHost => "ui.model.os_host",
+@@ -2730,6 +2732,9 @@ impl MessageKey {
+                 "The protection service is offline. Showing the last known local state."
+             }
+             Self::UiModelHooksBoundary => "Hooks and sandbox active",
++            Self::UiModelHooksNeedsRepair => {
++                ".input {$agent :string}\n{{Hook out of date: run grdr hook install --agent {$agent} --apply}}"
++            }
+             Self::UiModelHooksObserve => "Hooks not yet verified",
+             Self::UiModelHooksRequest => "Hooks active (requests checked)",
+             Self::UiModelOsHost => "Host",
+@@ -3234,6 +3239,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
+         "kit.device.fail_open" => Some("allows on bypass"),
+         "kit.device.hook_absent" => Some("Hook absent"),
+         "kit.device.hook_active" => Some("Hook active"),
++        "kit.device.hook_needs_repair" => Some("Hook needs repair"),
+         "kit.device.mcp_inventory" => Some("MCP server inventory ({$count})"),
+         "kit.device.no_agents" => Some("No local agents reported for this device."),
+         "kit.device.no_mcp" => Some("No MCP servers bound to this endpoint."),
+@@ -4590,6 +4596,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
+             Some("The protection service is offline. Showing the last known local state.")
+         }
+         "ui.model.hooks_boundary" => Some("Hooks and sandbox active"),
++        "ui.model.hooks_needs_repair" => Some(
++            ".input {$agent :string}\n{{Hook out of date: run grdr hook install --agent {$agent} --apply}}",
++        ),
+         "ui.model.hooks_observe" => Some("Hooks not yet verified"),
+         "ui.model.hooks_request" => Some("Hooks active (requests checked)"),
+         "ui.model.os_host" => Some("Host"),
+diff --git a/crates/grdr-ui-model/src/sync.rs b/crates/grdr-ui-model/src/sync.rs
+index 1303dadbbdd47877b0aa1a98249428fe553559a4..7105297e6fe90ea6abdc19e8ee0b3b2415d19af8 100644
+--- a/crates/grdr-ui-model/src/sync.rs
++++ b/crates/grdr-ui-model/src/sync.rs
+@@ -12,8 +12,9 @@ use crate::sync_project::{
+ };
+ use crate::{
+     ActiveGrantVm, ActivityVm, AgentScanState, AgentStatusVm, AppVm, ControlMode,
+-    DaemonConnectionState, FirstRunVm, HealthConditionVm, HomeVm, HookState, InstallProfile, OsKind,
+-    PagingStore, PauseState, Preferences, RuleRowVm, RulesVm, Screen, SettingsVm, ViewState,
++    DaemonConnectionState, FirstRunVm, HealthConditionVm, HomeVm, HookState, InstallProfile,
++    OsKind, PagingStore, PauseState, Preferences, RuleRowVm, RulesVm, Screen, SettingsVm,
++    ViewState,
+ };
+ use crate::{degraded_text, derive_preset, detect_locale, offline_detail, say};
+ 
+diff --git a/crates/grdr-ui-model/tests/ui_model_tests.rs b/crates/grdr-ui-model/tests/ui_model_tests.rs
+index 1f120201d1cb9ad05970b48ee0e546451eee6f6a..985c61f324d0025b9bd3ddc15e91e20cfa76d07a 100644
+--- a/crates/grdr-ui-model/tests/ui_model_tests.rs
++++ b/crates/grdr-ui-model/tests/ui_model_tests.rs
+@@ -3,9 +3,9 @@
+ 
+ use grdr_model::{ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, LocalApproval};
+ use grdr_ui_model::{
+-    AgentScanState, AppVm, ContrastMode, DaemonConnectionState, Effect, HookState, InstallProfile, Intent,
+-    LiveAgentInput, LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel,
+-    MotionMode, NotificationCandidate, NotificationKind, OsKind, RulePreset, RuleRowVm,
++    AgentScanState, AppVm, ContrastMode, DaemonConnectionState, Effect, HookState, InstallProfile,
++    Intent, LiveAgentInput, LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput,
++    ModeLevel, MotionMode, NotificationCandidate, NotificationKind, OsKind, RulePreset, RuleRowVm,
+     SetupStepState, ViewState, coalesce_notifications, reduce, resolve_agent_icon_key,
+     rollback_failed_effect,
+ };
+diff --git a/crates/grdr-wire/src/install_settings.rs b/crates/grdr-wire/src/install_settings.rs
+index bd8b2f3c83032ee073ca9749e4727367e6d11afa..b7d7c36755cbdd20789adef56ae890c37dc16de0 100644
+--- a/crates/grdr-wire/src/install_settings.rs
++++ b/crates/grdr-wire/src/install_settings.rs
+@@ -788,7 +788,11 @@ mod tests {
+         }
+         let unknown = parse_install_toml("[discovery]\nhook_install = \"always\"\n");
+         assert_eq!(unknown.discovery_hook_install, None);
+-        assert!(unknown.parse_error.is_some_and(|e| e.contains("hook_install")));
++        assert!(
++            unknown
++                .parse_error
++                .is_some_and(|e| e.contains("hook_install"))
++        );
+         assert_eq!(parse_install_toml("").discovery_hook_install, None);
+     }
+ 
+@@ -801,7 +805,8 @@ mod tests {
+             Some(HookInstallMode::Report)
+         );
+         assert_eq!(
+-            low.overlaid_with(InstallSettings::default()).discovery_hook_install,
++            low.overlaid_with(InstallSettings::default())
++                .discovery_hook_install,
+             Some(HookInstallMode::Auto)
+         );
+     }
+diff --git a/desktop/grdr-desktop/src/ipc_client.rs b/desktop/grdr-desktop/src/ipc_client.rs
+index ec74663628f84584f3ccf95438078f0551d1eab3..684e05b04a863b90a380d6cf3a4ea6de89d8c3e3 100644
+--- a/desktop/grdr-desktop/src/ipc_client.rs
++++ b/desktop/grdr-desktop/src/ipc_client.rs
+@@ -12,10 +12,9 @@ use grdr_model::AssuranceLevel;
+ use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
+ use grdr_strings::MessageKey;
+ use grdr_ui_model::{
+-    HookState,
+-    AgentScanState, AgentStatusVm, ControlMode, InstallProfile, LiveAgentInput, LiveSyncInput,
+-    RouteId, detect_locale, failure_text, kill_switch_approval_args, resolve_agent_icon_key, say,
+-    with_code,
++    AgentScanState, AgentStatusVm, ControlMode, HookState, InstallProfile, LiveAgentInput,
++    LiveSyncInput, RouteId, detect_locale, failure_text, kill_switch_approval_args,
++    resolve_agent_icon_key, say, with_code,
+ };
+ use grdr_wire::messages::LocalCommandKind;
+ use grdr_wire::peer_auth::Profile;
+diff --git a/programs/grdr-daemon/src/hook_reconcile.rs b/programs/grdr-daemon/src/hook_reconcile.rs
+index 36ac8ab60d8af8b77ae7b82c805472ac96ec9790..aff7f28798f50785487731265c2a65e8a1e7f595 100644
+--- a/programs/grdr-daemon/src/hook_reconcile.rs
++++ b/programs/grdr-daemon/src/hook_reconcile.rs
+@@ -17,7 +17,7 @@ use grdr_model::hook_reconcile::{
+     HookPlanOutcome, HookReconcileRequest, HookReconcileResult, HookTarget, ManagedHookFile,
+     PlannedOp, WritePlace,
+ };
+-use grdr_model::{HookProtection, DiscoveredAgent, HookInstallMode, InstallProfile};
++use grdr_model::{DiscoveredAgent, HookInstallMode, HookProtection, InstallProfile};
+ use grdr_peer_os::OsLocalFs;
+ use grdr_ports::{LocalFsPort, validate_safe_rel_path};
+ use grdr_wire::limits::embedded_limits;
+@@ -231,7 +231,11 @@ impl Inputs {
+         let mut targets = Vec::new();
+         for (kind, protection) in &self.agents {
+             let route = (self.profile == InstallProfile::Protected)
+-                .then(|| self.managed_routes.iter().find(|route| route.agent_id == *kind))
++                .then(|| {
++                    self.managed_routes
++                        .iter()
++                        .find(|route| route.agent_id == *kind)
++                })
+                 .flatten();
+             match route.map(|route| managed_file(route, self.max_file_bytes)) {
+                 Some(Ok(file)) => targets.push(HookTarget {
+@@ -275,7 +279,11 @@ fn plan(
+         apply: inputs.mode.writes_hooks(),
+     };
+     let encoded = serde_json::to_vec(&request).map_err(|err| format!("encode the plan: {err}"))?;
+-    if encoded.len() > inputs.max_frame_bytes.saturating_sub(crate::catalogue_packs::FRAME_HEADROOM_BYTES) {
++    if encoded.len()
++        > inputs
++            .max_frame_bytes
++            .saturating_sub(crate::catalogue_packs::FRAME_HEADROOM_BYTES)
++    {
+         return Err("the hook plan request exceeds the IPC frame limit".to_owned());
+     }
+     let reply = ask_engine(ENGINE_CMD_HOOK_RECONCILE, encoded)?;
+@@ -387,7 +395,9 @@ fn report(
+     failures: Vec<HookFailure>,
+ ) {
+     for agent_id in &drifted {
+-        tracing::warn!("{HOOK_FAILURE_CODE}: the hook of agent `{agent_id}` is gone or out of date");
++        tracing::warn!(
++            "{HOOK_FAILURE_CODE}: the hook of agent `{agent_id}` is gone or out of date"
++        );
+     }
+     for failure in &failures {
+         tracing::warn!(
+@@ -410,7 +420,10 @@ fn report(
+ 
+ /// Sets `protection` on the agents whose hook sits in a managed-settings file.
+ pub(crate) fn mark_managed_protected(agents: &mut [DiscoveredAgent], kinds: &BTreeSet<String>) {
+-    for agent in agents.iter_mut().filter(|agent| kinds.contains(&agent.kind)) {
++    for agent in agents
++        .iter_mut()
++        .filter(|agent| kinds.contains(&agent.kind))
++    {
+         agent.protection = HookProtection::Protected;
+         agent.hook_installed = true;
+     }
+diff --git a/programs/grdr-daemon/src/hook_reconcile_tests.rs b/programs/grdr-daemon/src/hook_reconcile_tests.rs
+index 6c6366f7e2a4def9c37eecb03de8da02bfeb08be..16d1b5a284203db3c00f099889b8caba4fabb128 100644
+--- a/programs/grdr-daemon/src/hook_reconcile_tests.rs
++++ b/programs/grdr-daemon/src/hook_reconcile_tests.rs
+@@ -12,8 +12,8 @@ use grdr_model::hook_reconcile::{
+     HookOutcome, HookPlanOutcome, HookReconcileRequest, HookReconcileResult, PlannedOp, WritePlace,
+ };
+ use grdr_model::{
+-    HookProtection, AssuranceLevel, AssuranceRecord, ControlStrength, DiscoveredAgent,
+-    DiscoveryReport, HookInstallMode, InstallProfile, OnFailure, TamperGrade, Visibility,
++    AssuranceLevel, AssuranceRecord, ControlStrength, DiscoveredAgent, DiscoveryReport,
++    HookInstallMode, HookProtection, InstallProfile, OnFailure, TamperGrade, Visibility,
+ };
+ use jiff::Timestamp;
+ 
+@@ -50,7 +50,9 @@ impl FakeEngine {
+                     WritePlace::Absolute {
+                         path: self.wrong_path.clone().unwrap_or_else(|| file.path.clone()),
+                     },
+-                    file.existing.as_deref().is_some_and(|raw| raw.contains("grdr-hook")),
++                    file.existing
++                        .as_deref()
++                        .is_some_and(|raw| raw.contains("grdr-hook")),
+                 ),
+                 None => (
+                     WritePlace::Probe {
+@@ -94,7 +96,11 @@ fn settings_hooked(request: &HookReconcileRequest) -> bool {
+ fn discover(payload: &[u8]) -> Result<DiscoveryResult, String> {
+     let request: DiscoveryRequest =
+         serde_json::from_slice(payload).map_err(|err| err.to_string())?;
+-    let settings = request.snapshot.files.iter().find(|f| f.rel_path == SETTINGS);
++    let settings = request
++        .snapshot
++        .files
++        .iter()
++        .find(|f| f.rel_path == SETTINGS);
+     let hooked = settings.is_some_and(|f| f.bytes.windows(9).any(|w| w == b"grdr-hook"));
+     let agents = settings
+         .map(|_| DiscoveredAgent {
+@@ -190,7 +196,12 @@ impl Machine {
+     }
+ 
+     fn mode(&self, mode: Option<HookInstallMode>) {
+-        self.state.inner.lock().expect("lock").inventory.hook_install = mode;
++        self.state
++            .inner
++            .lock()
++            .expect("lock")
++            .inventory
++            .hook_install = mode;
+     }
+ 
+     fn protection(&self) -> Option<HookProtection> {
+@@ -199,7 +210,13 @@ impl Machine {
+     }
+ 
+     fn hooks_status(&self) -> serde_json::Value {
+-        self.state.inner.lock().expect("lock").inventory.status_json(true)["hooks"].clone()
++        self.state
++            .inner
++            .lock()
++            .expect("lock")
++            .inventory
++            .status_json(true)["hooks"]
++            .clone()
+     }
+ }
+ 
+@@ -266,7 +283,10 @@ fn a_lost_hook_is_reported_as_drift_in_every_mode() {
+     fs::write(machine.settings_path(), "{}").expect("the person removes the hook");
+     machine.scan(&honest());
+     assert_eq!(machine.protection(), Some(HookProtection::NotProtected));
+-    assert_eq!(machine.hooks_status()["drifted"], serde_json::json!(["claude-code"]));
++    assert_eq!(
++        machine.hooks_status()["drifted"],
++        serde_json::json!(["claude-code"])
++    );
+ }
+ 
+ #[test]
+diff --git a/programs/grdr-daemon/src/inventory.rs b/programs/grdr-daemon/src/inventory.rs
+index abdb0c82c5d470f0ecb350d580a0b36bdf633d1f..10d401cf99a2bebb8530810d2e511988ee1c3893 100644
+--- a/programs/grdr-daemon/src/inventory.rs
++++ b/programs/grdr-daemon/src/inventory.rs
+@@ -408,8 +408,8 @@ mod tests {
+             assurance_level: AssuranceLevel::Al1Observed,
+             sponsor: None,
+             detected_at: Timestamp::UNIX_EPOCH,
+-        },
+-        protection: grdr_model::HookProtection::NotProtected,
++            protection: grdr_model::HookProtection::NotProtected,
++        }
+     }
+ 
+     fn request(agents: Vec<DiscoveredAgent>) -> DeviceCheckinRequest {
+@@ -444,7 +444,7 @@ mod tests {
+ 
+     #[test]
+     fn unknown_server_copy_sends_the_whole_inventory() {
+-        let mut state = InventoryState::new(None);
++        let mut state = InventoryState::new(None, None);
+         let mut req = request(vec![agent("a")]);
+         shape_checkin_inventory(&mut req, &mut state, CheckinIntent::Routine, 1_000);
+         assert_eq!(req.agents.len(), 1);
+@@ -475,7 +475,7 @@ mod tests {
+ 
+     #[test]
+     fn unchanged_inventory_sends_no_item_bodies() {
+-        let mut state = InventoryState::new(None);
++        let mut state = InventoryState::new(None, None);
+         state.last_full_sent_unix_s = Some(1_000);
+         state.server_held = held(&[agent("a")]);
+         let mut req = request(vec![agent("a")]);
+@@ -487,7 +487,7 @@ mod tests {
+ 
+     #[test]
+     fn a_new_item_is_the_only_body_sent_and_a_gone_item_is_named() {
+-        let mut state = InventoryState::new(None);
++        let mut state = InventoryState::new(None, None);
+         state.last_full_sent_unix_s = Some(1_000);
+         state.server_held = held(&[agent("a"), agent("b")]);
+         let mut req = request(vec![agent("a"), agent("c")]);
+@@ -500,7 +500,7 @@ mod tests {
+ 
+     #[test]
+     fn enrolment_and_the_daily_resync_send_everything() {
+-        let mut state = InventoryState::new(None);
++        let mut state = InventoryState::new(None, None);
+         state.last_full_sent_unix_s = Some(1_000);
+         state.server_held = held(&[agent("a")]);
+         let mut joining = request(vec![agent("a")]);
+@@ -534,7 +534,7 @@ mod tests {
+ 
+     #[test]
+     fn failures_keep_the_last_good_result_for_status() {
+-        let mut state = InventoryState::new(None);
++        let mut state = InventoryState::new(None, None);
+         state.record_checkin_delivered(5);
+         state.record_checkin_failure(9, "GRDR-DAEM-0002", "server unreachable");
+         let json = state.status_json(true);
+@@ -546,7 +546,7 @@ mod tests {
+ 
+     #[test]
+     fn unprivileged_status_redacts_counts_drift_and_server_items() {
+-        let mut state = InventoryState::new(None);
++        let mut state = InventoryState::new(None, None);
+         state.server_held = held(&[agent("a")]);
+         state.record_scan(
+             &DiscoveryReport {
+diff --git a/programs/grdr-daemon/src/inventory_probe.rs b/programs/grdr-daemon/src/inventory_probe.rs
+index a1a4fcf41fea62fd89b7f5c65b34bb581d2298c1..5dd17d024488db59807581ee2b26eb31d1fcab49 100644
+--- a/programs/grdr-daemon/src/inventory_probe.rs
++++ b/programs/grdr-daemon/src/inventory_probe.rs
+@@ -431,12 +431,6 @@ mod tests {
+             llm_hosts: Vec::new(),
+             cmdline_markers: Vec::new(),
+         }
+-    
+-            probes,
+-            managed_hooks: Vec::new(),
+-            llm_hosts: Vec::new(),
+-            cmdline_markers: Vec::new(),
+-        }
+     }
+ 
+     fn probe(rel: &str, kind: ProbeKind) -> RouteProbe {
+diff --git a/programs/grdr-daemon/src/inventory_scan.rs b/programs/grdr-daemon/src/inventory_scan.rs
+index 8e1cc7db65aa9727193378139131042a9a6d1383..bd42bb6f536edbb73819ab00df97c568b1914ede 100644
+--- a/programs/grdr-daemon/src/inventory_scan.rs
++++ b/programs/grdr-daemon/src/inventory_scan.rs
+@@ -6,8 +6,8 @@
+ //! after the files the catalogue points at change (design 05). The daemon reads files and the
+ //! process table; the engine parses them and answers with the inventory.
+ 
+-use std::path::Path;
+ use std::collections::BTreeSet;
++use std::path::Path;
+ use std::sync::{Arc, Mutex};
+ 
+ use grdr_model::discovery_probe::{CatalogueRoutePlan, DiscoveryRequest, DiscoveryResult};
+@@ -279,7 +279,13 @@ pub(crate) fn run_scan_with(
+     match scan_pass(state, roots, &inputs, &mut ask_engine, HookStep::Reconcile) {
+         Pass::Done(outcome) => outcome,
+         Pass::HooksWritten(managed) => {
+-            match scan_pass(state, roots, &inputs, &mut ask_engine, HookStep::Done(managed)) {
++            match scan_pass(
++                state,
++                roots,
++                &inputs,
++                &mut ask_engine,
++                HookStep::Done(managed),
++            ) {
+                 Pass::Done(ScanOutcome::Unchanged) => ScanOutcome::Changed,
+                 Pass::Done(outcome) => outcome,
+                 Pass::HooksWritten(_) => ScanOutcome::Failed,
+diff --git a/programs/grdr-daemon/src/main.rs b/programs/grdr-daemon/src/main.rs
+index 5f20cea746f47297638bb8c56d8d569651dc6290..273295899e73ba00e3874f63aa3a3f8284e9d2d0 100644
+--- a/programs/grdr-daemon/src/main.rs
++++ b/programs/grdr-daemon/src/main.rs
+@@ -45,9 +45,9 @@ mod floor_compiler;
+ mod floor_grant_tests;
+ mod grant_ops;
+ mod grant_signer;
++mod hook_reconcile;
+ mod intel_packs;
+ mod intel_packs_plan;
+-mod hook_reconcile;
+ mod inventory;
+ mod inventory_observations;
+ mod inventory_probe;
+diff --git a/programs/grdr-engine/src/discovery.rs b/programs/grdr-engine/src/discovery.rs
+index 78ab68393e0c47296b7f390077624b1d941a2ea3..23d3d6927f001935f6ccbb6123bd9783742d35f8 100644
+--- a/programs/grdr-engine/src/discovery.rs
++++ b/programs/grdr-engine/src/discovery.rs
+@@ -446,7 +446,10 @@ mod tests {
+         ));
+ 
+         let applied = plan(true);
+-        assert!(matches!(applied.outcomes[0].outcome, HookPlanOutcome::Applied));
++        assert!(matches!(
++            applied.outcomes[0].outcome,
++            HookPlanOutcome::Applied
++        ));
+         assert!(
+             applied
+                 .ops
+diff --git a/programs/grdr-server/src/aip/collections.rs b/programs/grdr-server/src/aip/collections.rs
+index 33f132f736fe8926ce5fe8cf1f96e8676df10bb3..4d7cdd8f5b54c1ed775dfeafeda41ced8216e0eb 100644
+--- a/programs/grdr-server/src/aip/collections.rs
++++ b/programs/grdr-server/src/aip/collections.rs
+@@ -2,11 +2,13 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+ use grdr_model::proto_conv::{
+-    agent_protection_to_proto, artifact_kind_to_proto, artifact_scope_to_proto, assurance_to_proto, install_profile_to_proto,
++    agent_protection_to_proto, artifact_kind_to_proto, artifact_scope_to_proto, assurance_to_proto,
++    install_profile_to_proto,
+ };
+ use grdr_model::{ArtifactEntry, Device, DiscoveredAgent, McpServerEntry};
+ use grdr_proto::common::{
+-    AGENT_PROTECTION_VALUES, ARTIFACT_KIND_VALUES, ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES, INSTALL_PROFILE_VALUES,
++    AGENT_PROTECTION_VALUES, ARTIFACT_KIND_VALUES, ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES,
++    INSTALL_PROFILE_VALUES,
+ };
+ 
+ pub use super::collections_activity::{
+diff --git a/programs/grdr-server/src/enum_filter_tests.rs b/programs/grdr-server/src/enum_filter_tests.rs
+index 9eab0b6a4a1c8abcdec05ef854241e404c5e0ee9..31e93631f437a502c6ac8e56e5ade4c29dd65a8c 100644
+--- a/programs/grdr-server/src/enum_filter_tests.rs
++++ b/programs/grdr-server/src/enum_filter_tests.rs
+@@ -15,15 +15,16 @@ use tower::ServiceExt as _;
+ use grdr_core::policy;
+ use grdr_model::{
+     ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, ArtifactEntry,
+-    HookProtection, ArtifactKind, ArtifactScope, AssuranceLevel, AssuranceRecord, ControlPoint, ControlStrength,
++    ArtifactKind, ArtifactScope, AssuranceLevel, AssuranceRecord, ControlPoint, ControlStrength,
+     Device, DiscoveredAgent, Finding, FindingClass, FindingLifecycle, FindingSeverity,
+-    InstallProfile, KillSwitchState, McpServerEntry, OnFailure, ProvenanceSource, SessionSummary,
+-    SpanKind, TamperGrade, Visibility,
++    HookProtection, InstallProfile, KillSwitchState, McpServerEntry, OnFailure, ProvenanceSource,
++    SessionSummary, SpanKind, TamperGrade, Visibility,
+ };
+ use grdr_proto::common::{
+-    ACTION_CLASS_VALUES, APPROVAL_GRADE_VALUES, APPROVAL_STATUS_VALUES, ARTIFACT_KIND_VALUES,
+-    AGENT_PROTECTION_VALUES, ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES, FILTERABLE_ENUM_FIELDS, FINDING_CLASS_VALUES,
+-    FINDING_LIFECYCLE_VALUES, FINDING_SEVERITY_VALUES, INSTALL_PROFILE_VALUES, RISK_TIER_VALUES,
++    ACTION_CLASS_VALUES, AGENT_PROTECTION_VALUES, APPROVAL_GRADE_VALUES, APPROVAL_STATUS_VALUES,
++    ARTIFACT_KIND_VALUES, ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES, FILTERABLE_ENUM_FIELDS,
++    FINDING_CLASS_VALUES, FINDING_LIFECYCLE_VALUES, FINDING_SEVERITY_VALUES,
++    INSTALL_PROFILE_VALUES, RISK_TIER_VALUES,
+ };
+ use grdr_proto::enum_table::EnumValueTable;
+ 
+diff --git a/programs/grdr-server/src/inventory_totals_tests.rs b/programs/grdr-server/src/inventory_totals_tests.rs
+index 13facf2ac9e720f88b5a35ff27a9ec4eddd76fed..1a10061f6b53e26caaaddcac0621d512df3649a7 100644
+--- a/programs/grdr-server/src/inventory_totals_tests.rs
++++ b/programs/grdr-server/src/inventory_totals_tests.rs
+@@ -69,8 +69,8 @@ fn agent(
+         assurance_level: level,
+         sponsor: None,
+         detected_at: Timestamp::UNIX_EPOCH,
+-    },
+-    protection: grdr_model::HookProtection::of_hook(hook_installed),
++        protection: grdr_model::HookProtection::of_hook(hook_installed),
++    }
+ }
+ 
+ fn digest_of(device: usize, slot: usize) -> String {
+diff --git a/programs/grdr-server/src/store/device_admission_tests.rs b/programs/grdr-server/src/store/device_admission_tests.rs
+index 9c493a392c9426bb1661db288e1a2a9c74a4d823..8aa276a7faaa2b1b6b0945979f7895c52918b00c 100644
+--- a/programs/grdr-server/src/store/device_admission_tests.rs
++++ b/programs/grdr-server/src/store/device_admission_tests.rs
+@@ -332,6 +332,7 @@ async fn enrolment_ignores_inventory_delta_and_never_merges_prior_inventory() {
+         assurance_level: grdr_model::AssuranceLevel::Al1Observed,
+         sponsor: None,
+         detected_at: jiff::Timestamp::UNIX_EPOCH,
++        protection: grdr_model::HookProtection::NotProtected,
+     });
+     let prior_inv = grdr_model::Inventory {
+         agents: initial.agents.clone(),
+@@ -1557,6 +1558,7 @@ fn inventory_agent(id: &str) -> grdr_model::DiscoveredAgent {
+         assurance_level: grdr_model::AssuranceLevel::Al1Observed,
+         sponsor: None,
+         detected_at: jiff::Timestamp::from_second(1_700_000_000).expect("timestamp"),
++        protection: grdr_model::HookProtection::NotProtected,
+     }
+ }
+ 
+diff --git a/programs/grdr-tray/src/ipc.rs b/programs/grdr-tray/src/ipc.rs
+index aa4685583708aac55f721a282c26603e369ff51e..488255f31d7d6bb5247345c0042931ad7824f888 100644
+--- a/programs/grdr-tray/src/ipc.rs
++++ b/programs/grdr-tray/src/ipc.rs
+@@ -10,8 +10,7 @@ use grdr_model::{AssuranceLevel, GrantScope, Mode, Verdict};
+ use grdr_store_local::daemon_codecs::decode_receipt_list_json;
+ use grdr_strings::MessageKey;
+ use grdr_ui_model::{
+-    HookState,
+-    AgentScanState, AgentStatusVm, AppVm, ControlMode, InstallProfile, LiveAgentInput,
++    AgentScanState, AgentStatusVm, AppVm, ControlMode, HookState, InstallProfile, LiveAgentInput,
+     LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel,
+     NotificationCandidate, NotificationKind, OsKind, RuleRowVm, decision_code, degraded_text,
+     grant_expiry_label, grant_scope_label, local_day, resolve_agent_icon_key, rule_effective_note,
+diff --git a/web/packages/i18n/src/generated.ts b/web/packages/i18n/src/generated.ts
+index f8da498d3efb06fc91e605f7aae1d305d3c23764..ac8de4745120356e337cb056e29d10e1c47e4d66 100644
+--- a/web/packages/i18n/src/generated.ts
++++ b/web/packages/i18n/src/generated.ts
+@@ -574,6 +574,7 @@ export const MESSAGES = {
+   "kit.device.fail_open": "allows on bypass",
+   "kit.device.hook_absent": "Hook absent",
+   "kit.device.hook_active": "Hook active",
++  "kit.device.hook_needs_repair": "Hook needs repair",
+   "kit.device.mcp_inventory": "MCP server inventory ({$count})",
+   "kit.device.no_agents": "No local agents reported for this device.",
+   "kit.device.no_mcp": "No MCP servers bound to this endpoint.",
+@@ -1404,6 +1405,7 @@ export const MESSAGES = {
+   "ui.model.banner_unavailable": "This diagnostic view is not available on this host.",
+   "ui.model.banner_unreachable": "The protection service is offline. Showing the last known local state.",
+   "ui.model.hooks_boundary": "Hooks and sandbox active",
++  "ui.model.hooks_needs_repair": ".input {$agent :string}\n{{Hook out of date: run grdr hook install --agent {$agent} --apply}}",
+   "ui.model.hooks_observe": "Hooks not yet verified",
+   "ui.model.hooks_request": "Hooks active (requests checked)",
+   "ui.model.os_host": "Host",

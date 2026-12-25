@@ -1,0 +1,2813 @@
+# worktree: E:/guardrails-wt/issue-233
+# branch: feat/233-workspace-snapshots
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-233.patch
+diff --git a/Cargo.lock b/Cargo.lock
+index c2805605ea29c7a2d66a8692b45b69f7ec4f42dd..f13c46bf2a553e83918c16a155a400ca9ddd51cd 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3262,6 +3262,7 @@ dependencies = [
+  "grdr-os-clock",
+  "grdr-os-service",
+  "grdr-peer-os",
++ "grdr-ports",
+  "grdr-schema",
+  "grdr-strings",
+  "grdr-wire",
+diff --git a/contracts/codes/registry.toml b/contracts/codes/registry.toml
+index 8537d482886920fbb36ca223909b5064d1a6e68f..7f2ba6c33ad565f6c628eee724bd53b8d461f109 100644
+--- a/contracts/codes/registry.toml
++++ b/contracts/codes/registry.toml
+@@ -466,6 +466,18 @@ GRDR-LSTORE-0016 = { owner = "grdr-store-local", file = "crates/grdr-store-local
+ GRDR-LSTORE-0017 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
+ GRDR-LSTORE-0018 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
+ GRDR-LSTORE-0019 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
++GRDR-LSTORE-0020 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0021 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0022 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0023 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0024 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0025 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0026 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0027 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0028 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0029 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0030 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
++GRDR-LSTORE-0031 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+ GRDR-MACSENS-0001 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
+ GRDR-MACSENS-0002 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
+ GRDR-MACSENS-0003 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
+diff --git a/contracts/limits.toml b/contracts/limits.toml
+index 71f7a5bdced7ee9c6156fdc7bed23c96866799e8..270bac162ba29f6ba3e8b7b78ecb7751992c60e9 100644
+--- a/contracts/limits.toml
++++ b/contracts/limits.toml
+@@ -820,3 +820,10 @@ attempt_workload_field_bytes = 512
+ # Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
+ [docs]
+ max_site_versions = 6
++
++# Local workspace snapshot store: copy-on-first-write prior content, freeze and restore (docs/design/16 section 9).
++[workspace_baseline]
++file_max_bytes = 33554432
++files_max = 262144
++snapshot_max_bytes = 1073741824
++manifest_max_bytes = 134217728
+diff --git a/crates/grdr-ports/src/lib.rs b/crates/grdr-ports/src/lib.rs
+index 2fe7117f63f3fdd0b389e71510f5520ed1518aaa..a183caebe749fd30c7d83f416b67b6aa235c3c14 100644
+--- a/crates/grdr-ports/src/lib.rs
++++ b/crates/grdr-ports/src/lib.rs
+@@ -27,6 +27,7 @@ pub mod seal;
+ pub mod server_boot;
+ pub mod tenant;
+ pub mod transport;
++pub mod workspace_capture;
+ 
+ use serde::{Deserialize, Serialize};
+ 
+@@ -78,6 +79,7 @@ pub use jobs::{
+     JobState, JobStepRecord, JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
+     cancellation_refusal,
+ };
++pub use workspace_capture::WorkspaceCapturePort;
+ mod token_use;
+ 
+ pub use keys::{
+diff --git a/crates/grdr-ports/src/workspace_capture.rs b/crates/grdr-ports/src/workspace_capture.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e1fdaedca96dd8072cfb29e1d32b70adac8bce05
+--- /dev/null
++++ b/crates/grdr-ports/src/workspace_capture.rs
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The capability behind the `snapshot` must-obligation (docs/design/12 section 4).
++
++use grdr_model::CodedError;
++
++/// Copies the prior content of the files a session is about to change into its workspace
++/// snapshot, so a control point can honour the `snapshot` obligation before it allows the action.
++pub trait WorkspaceCapturePort: Send + Sync + std::fmt::Debug {
++    /// Captures each of `targets` once: a later call for a path already captured changes nothing.
++    /// An empty `targets` only requires that `session_id` has a snapshot that is still recording.
++    /// An error means the control point must deny the action: the change would not be restorable.
++    fn capture_before_write(&self, session_id: &str, targets: &[String]) -> Result<(), CodedError>;
++}
+diff --git a/crates/grdr-schema/src/lib.rs b/crates/grdr-schema/src/lib.rs
+index e2c57dff6ee0da3611039666a48d217b0d3042bf..2480eac81ded4b8afc6f0454807d60308062942f 100644
+--- a/crates/grdr-schema/src/lib.rs
++++ b/crates/grdr-schema/src/lib.rs
+@@ -49,6 +49,7 @@ mod limits_validate_enrolment;
+ mod limits_validate_outbox;
+ mod limits_validate_seccheck;
+ mod limits_validate_windows;
++mod limits_workspace_baseline;
+ pub mod privacy;
+ pub mod registry;
+ pub mod special_actions;
+diff --git a/crates/grdr-schema/src/limits.rs b/crates/grdr-schema/src/limits.rs
+index b20a7edc89ef05b43527748b9836fc97dad87b3e..5802c256add95d2bd9cecf20235d1b1dda37191e 100644
+--- a/crates/grdr-schema/src/limits.rs
++++ b/crates/grdr-schema/src/limits.rs
+@@ -22,6 +22,7 @@ use crate::limits_server::parse_server;
+ pub use crate::limits_types::*;
+ use crate::limits_updater::parse_updater;
+ pub use crate::limits_validate::validate_limits;
++pub use crate::limits_workspace_baseline::WorkspaceBaselineLimits;
+ 
+ pub const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
+ static CACHED_LIMITS: OnceLock<Result<LimitsConfig, LimitsError>> = OnceLock::new();
+@@ -57,6 +58,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
+         filter: crate::limits_filter::parse_filter_limits(&sections)?,
+         model: parse_model(&sections)?,
+         docs: crate::limits_docs::parse_docs(&sections)?,
++        workspace_baseline: crate::limits_workspace_baseline::parse_workspace_baseline(&sections)?,
+     };
+     validate_limits(&cfg)?;
+     Ok(cfg)
+diff --git a/crates/grdr-schema/src/limits_sections.rs b/crates/grdr-schema/src/limits_sections.rs
+index 2dd2c6862cd1a2041f8a40288c90c256f35f33b6..04214912dfea288b12be597d327ccd555c4c5591 100644
+--- a/crates/grdr-schema/src/limits_sections.rs
++++ b/crates/grdr-schema/src/limits_sections.rs
+@@ -11,6 +11,7 @@ use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
+ use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+ use crate::limits_sections_server::SERVER_SECTIONS;
+ use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
++use crate::limits_workspace_baseline::{WORKSPACE_BASELINE_KEYS, WORKSPACE_BASELINE_SECTION};
+ 
+ const RETRY_KEYS: &[&str] = &[
+     "max_attempts",
+@@ -161,6 +162,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
+     ("cli", &["lineage_query_timeout_ms"]),
+     (ACTIVITY_SECTION, ACTIVITY_KEYS),
+     (FILTER_SECTION, FILTER_KEYS),
++    (WORKSPACE_BASELINE_SECTION, WORKSPACE_BASELINE_KEYS),
+     ("broker", &["max_worker_threads"]),
+     (
+         "broker.circuit_breaker",
+diff --git a/crates/grdr-schema/src/limits_types.rs b/crates/grdr-schema/src/limits_types.rs
+index 7c677e38ae152caa8fc10c8a943232b9e61d4ad9..b9685e6e14a14e5f5badc4a134d8cc8d00b65745 100644
+--- a/crates/grdr-schema/src/limits_types.rs
++++ b/crates/grdr-schema/src/limits_types.rs
+@@ -41,6 +41,7 @@ pub struct LimitsConfig {
+     pub filter: FilterLimits,
+     pub model: ModelLimits,
+     pub docs: crate::limits_docs::DocsLimits,
++    pub workspace_baseline: crate::limits_workspace_baseline::WorkspaceBaselineLimits,
+ }
+ 
+ /// Bounds of the `grdr` command line program.
+diff --git a/crates/grdr-schema/src/limits_validate.rs b/crates/grdr-schema/src/limits_validate.rs
+index 093f18f91ae7bb558f9eb1fec353336a12793d8f..608e32775c071b6a75f6649fde65acdc4f9c3ab0 100644
+--- a/crates/grdr-schema/src/limits_validate.rs
++++ b/crates/grdr-schema/src/limits_validate.rs
+@@ -33,6 +33,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
+     crate::limits_filter::validate_filter_limits(&cfg.filter)?;
+     crate::limits_model::validate_model(&cfg.model)?;
+     crate::limits_docs::validate_docs(&cfg.docs)?;
++    crate::limits_workspace_baseline::validate_workspace_baseline(&cfg.workspace_baseline)?;
+     Ok(())
+ }
+ 
+diff --git a/crates/grdr-schema/src/limits_workspace_baseline.rs b/crates/grdr-schema/src/limits_workspace_baseline.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5918fae798ab3ec3fc2b542450903ef0f11b59a
+--- /dev/null
++++ b/crates/grdr-schema/src/limits_workspace_baseline.rs
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! `[workspace_baseline]`: bounds of the local workspace snapshot store (docs/design/16 section 9).
++
++use serde::{Deserialize, Serialize};
++
++use crate::limits_parse::{SectionMap, req_u32, req_u64};
++use crate::limits_types::LimitsError;
++use crate::limits_validate::ensure_positive_u64;
++
++pub(crate) const WORKSPACE_BASELINE_SECTION: &str = "workspace_baseline";
++pub(crate) const WORKSPACE_BASELINE_KEYS: &[&str] = &[
++    "file_max_bytes",
++    "files_max",
++    "snapshot_max_bytes",
++    "manifest_max_bytes",
++];
++
++/// Bounds of one workspace snapshot.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++pub struct WorkspaceBaselineLimits {
++    /// Largest file whose prior content is copied; a larger file is reported as not restorable.
++    pub file_max_bytes: u64,
++    /// Most files one snapshot records; a larger workspace is refused.
++    pub files_max: u32,
++    /// Most bytes of prior content one snapshot keeps.
++    pub snapshot_max_bytes: u64,
++    /// Largest manifest or lifecycle record read back from disk, in bytes.
++    pub manifest_max_bytes: u64,
++}
++
++pub(crate) fn parse_workspace_baseline(
++    sections: &SectionMap<'_>,
++) -> Result<WorkspaceBaselineLimits, LimitsError> {
++    let s = WORKSPACE_BASELINE_SECTION;
++    Ok(WorkspaceBaselineLimits {
++        file_max_bytes: req_u64(sections, s, "file_max_bytes")?,
++        files_max: req_u32(sections, s, "files_max")?,
++        snapshot_max_bytes: req_u64(sections, s, "snapshot_max_bytes")?,
++        manifest_max_bytes: req_u64(sections, s, "manifest_max_bytes")?,
++    })
++}
++
++pub(crate) fn validate_workspace_baseline(
++    limits: &WorkspaceBaselineLimits,
++) -> Result<(), LimitsError> {
++    ensure_positive_u64("workspace_baseline.file_max_bytes", limits.file_max_bytes)?;
++    ensure_positive_u64("workspace_baseline.files_max", u64::from(limits.files_max))?;
++    ensure_positive_u64(
++        "workspace_baseline.snapshot_max_bytes",
++        limits.snapshot_max_bytes,
++    )?;
++    ensure_positive_u64(
++        "workspace_baseline.manifest_max_bytes",
++        limits.manifest_max_bytes,
++    )?;
++    if limits.file_max_bytes > limits.snapshot_max_bytes {
++        return Err(LimitsError::InvalidBound {
++            key: format!("{WORKSPACE_BASELINE_SECTION}.file_max_bytes"),
++            reason: "must not exceed snapshot_max_bytes".to_owned(),
++        });
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::limits::{EMBEDDED_LIMITS_TOML, load_embedded_limits, parse_limits_toml};
++
++    #[test]
++    fn workspace_baseline_limits_parse_and_reject_missing_or_inverted() {
++        let good = load_embedded_limits().unwrap().workspace_baseline;
++        assert_eq!(good.file_max_bytes, 33_554_432);
++
++        let missing = EMBEDDED_LIMITS_TOML.replace("files_max =", "# removed =");
++        assert!(parse_limits_toml(&missing).is_err());
++
++        let inverted = EMBEDDED_LIMITS_TOML
++            .replace("file_max_bytes = 33554432", "file_max_bytes = 2147483648");
++        assert!(parse_limits_toml(&inverted).is_err());
++    }
++}
+diff --git a/crates/grdr-store-local/README.md b/crates/grdr-store-local/README.md
+index a3d6482a5f31f62162cba4a13a0115a8df1d2eb2..e3aefe4480ec650a0ce7fdf706b32f9f5c6965ea 100644
+--- a/crates/grdr-store-local/README.md
++++ b/crates/grdr-store-local/README.md
+@@ -12,6 +12,7 @@ The endpoint daemon (`grdr-daemon`) and the updater.
+ - **Sealed daemon state** (`LocalStore`, `snapshot_seal`): authenticated AEAD snapshot storage (`state.json`, schema v3) paired with a separate signed monotonic high-water mark (`snapshot-hwm.sig` / `daemon-snapshot-hwm.sig`); an unsealed `state.json` is always refused with `GRDR-LSTORE-0018`, with or without a high-water mark, and a save interrupted between its two writes is finished on the next load. `persisted_snapshot_state` reports whether a directory holds no state, unsealed state or sealed state, so the daemon can tell a first start from deleted state.
+ - **Flight recorder** (`FlightRecorderDb`): a local SQLite history, zstd-compressed, capped in size and deleted after a retention time, with bounded look-back queries.
+ - **Local Activity reads** (`activity_local::read_for_account`): the recorder's receipts of one OS account as an Activity source, read over a read-only connection. The daemon calls it for the local API verb `ReadActivity` with the caller's account, so the local console can answer Activity reads for the person running it, with the same rows and Coverage as the server, and never show another account's agents; `grdr console serve` does not call the verb yet. Every receipt carries its owner (`uid=..;sid=..`) and its Activity event id, so `GetEvent` reads one record from the index. Dropped-record gaps appear as device gaps in Coverage. Comparisons, patterns and saved views need the server and return `unavailable`. `tests/activity_parity.rs` checks the parity on a shared fixture.
++- **Workspace snapshots** (`workspace_baseline::WorkspaceBaselineStore`): a snapshot of a session's workspace that can be put back. Starting one records every file by digest, leaving out the names the caller excludes (such as `.git`). Before the session's first write to a file, `capture` copies the file's prior content into a content-addressed store (`capture_before_write`, the capability behind the `snapshot` obligation that `grdr-proxy` and `grdr-mcp` check). `freeze` stops recording and notes what the session changed. `restore` then puts back only the files still in the frozen state, keeps the content it replaces, and writes a receipt (`restores/<id>.json`) that lists what was restored, what a person changed after the freeze and was left alone, and what could not be restored (a file changed without being captured, for example by a shell command). `restore_snapshot` on the `WorkspaceBaselinePort` fails with `GRDR-LSTORE-0027` when any file was left in place, so an incomplete restore is never reported as success. Bounds are `[workspace_baseline]` in `contracts/limits.toml`; a file over `file_max_bytes` or a symlink is refused, so the write it guards is not allowed. The store is recovery, not a control (docs/design/16 section 9).
+ - **Audit checkpoints** (`SignedAuditCheckpoint`): signed snapshots of the audit log head that can be verified later.
+ - **File safety** (`fs_hardening`): private directory and file permissions, and refusal to follow symlinks.
+ - JSON encoders for Grants, Receipts and check-in messages.
+diff --git a/crates/grdr-store-local/src/lib.rs b/crates/grdr-store-local/src/lib.rs
+index 5847c5f036f4d74c22cb494d9ced805a03062e57..f174d34555f038e32cc0e744a55d69baa9ccf690 100644
+--- a/crates/grdr-store-local/src/lib.rs
++++ b/crates/grdr-store-local/src/lib.rs
+@@ -16,6 +16,7 @@ pub mod snapshot_seal;
+ pub mod spool;
+ pub mod spool_io;
+ mod spool_recover;
++pub mod workspace_baseline;
+ pub mod zstd_frame;
+ 
+ use std::collections::BTreeMap;
+diff --git a/crates/grdr-store-local/src/workspace_baseline/blobs.rs b/crates/grdr-store-local/src/workspace_baseline/blobs.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..318d605fe8e6ca2c8bb45bfe464d135865fbeb14
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/blobs.rs
+@@ -0,0 +1,199 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Content-addressed prior content of one snapshot.
++
++use std::fs::{self, File, OpenOptions};
++use std::io::{self, Read, Write};
++use std::path::{Path, PathBuf};
++
++use grdr_crypto::{Sha256Hasher, fill_random};
++use grdr_ports::is_valid_sha256_lower_hex;
++
++use super::error::BaselineError;
++use crate::fs_hardening::{open_nofollow_read, redact_path_label};
++
++pub(crate) struct StoredBlob {
++    pub sha256: String,
++    pub size: u64,
++}
++
++pub(crate) struct BlobDir {
++    dir: PathBuf,
++}
++
++pub(crate) fn io_error(context: &str, path: &Path, err: &std::io::Error) -> BaselineError {
++    BaselineError::Io(format!("{context} {}: {err}", redact_path_label(path)))
++}
++
++fn temp_name(prefix: &str) -> Result<String, BaselineError> {
++    let mut nonce = [0u8; 8];
++    fill_random(&mut nonce).map_err(|err| BaselineError::Io(format!("entropy failed: {err}")))?;
++    Ok(format!("{prefix}{:016x}.tmp", u64::from_le_bytes(nonce)))
++}
++
++fn create_new_private(path: &Path) -> std::io::Result<File> {
++    let mut opts = OpenOptions::new();
++    opts.create_new(true).write(true);
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::OpenOptionsExt;
++        opts.mode(0o600);
++    }
++    opts.open(path)
++}
++
++#[cfg(unix)]
++fn apply_mode(path: &Path, mode: Option<u32>) -> std::io::Result<()> {
++    use std::os::unix::fs::PermissionsExt;
++    match mode {
++        Some(bits) => fs::set_permissions(path, fs::Permissions::from_mode(bits & 0o7777)),
++        None => Ok(()),
++    }
++}
++
++#[cfg(not(unix))]
++fn apply_mode(_path: &Path, _mode: Option<u32>) -> std::io::Result<()> {
++    Ok(())
++}
++
++impl BlobDir {
++    pub(crate) fn new(dir: PathBuf) -> Self {
++        Self { dir }
++    }
++
++    pub(crate) fn path_of(&self, sha256: &str) -> Result<PathBuf, BaselineError> {
++        if !is_valid_sha256_lower_hex(sha256) {
++            return Err(BaselineError::Record(format!(
++                "bad content digest {sha256}"
++            )));
++        }
++        Ok(self.dir.join(sha256))
++    }
++
++    /// Copies `src` into the store, refusing a file over `max_bytes`.
++    pub(crate) fn put_file(&self, src: &Path, max_bytes: u64) -> Result<StoredBlob, BaselineError> {
++        let mut input = open_nofollow_read(src).map_err(|err| io_error("open", src, &err))?;
++        let tmp_path = self.dir.join(temp_name(".blob-")?);
++        let mut tmp =
++            create_new_private(&tmp_path).map_err(|err| io_error("create", &tmp_path, &err))?;
++        let copied = copy_hashing(&mut input, &mut tmp, max_bytes.saturating_add(1));
++        let finished = copied.and_then(|(sha256, size)| {
++            if size > max_bytes {
++                return Err(BaselineError::FileTooLarge {
++                    path: redact_path_label(src),
++                    max: max_bytes,
++                });
++            }
++            tmp.sync_all()
++                .map_err(|err| io_error("sync", &tmp_path, &err))?;
++            Ok(StoredBlob { sha256, size })
++        });
++        drop(tmp);
++        let blob = match finished {
++            Ok(blob) => blob,
++            Err(err) => {
++                let _ = fs::remove_file(&tmp_path);
++                return Err(err);
++            }
++        };
++        let target = self.path_of(&blob.sha256)?;
++        if target.is_file() {
++            let _ = fs::remove_file(&tmp_path);
++        } else {
++            fs::rename(&tmp_path, &target).map_err(|err| io_error("store", &target, &err))?;
++        }
++        Ok(blob)
++    }
++
++    /// Writes blob `sha256` to `dest` with `mode`, replacing `dest` atomically.
++    pub(crate) fn write_to(
++        &self,
++        sha256: &str,
++        dest: &Path,
++        mode: Option<u32>,
++    ) -> Result<(), BaselineError> {
++        let mut input = File::open(self.path_of(sha256)?)
++            .map_err(|err| BaselineError::Record(format!("prior content {sha256}: {err}")))?;
++        let parent = dest
++            .parent()
++            .ok_or_else(|| BaselineError::BadPath(redact_path_label(dest)))?;
++        fs::create_dir_all(parent).map_err(|err| io_error("create", parent, &err))?;
++        let leaf = dest.file_name().and_then(|n| n.to_str()).unwrap_or("file");
++        let tmp_path = parent.join(temp_name(&format!(".{leaf}.restore-"))?);
++        let mut tmp =
++            create_new_private(&tmp_path).map_err(|err| io_error("create", &tmp_path, &err))?;
++        let result = copy_hashing(&mut input, &mut tmp, u64::MAX)
++            .and_then(|(actual, _)| {
++                if actual == sha256 {
++                    Ok(())
++                } else {
++                    Err(BaselineError::Record(format!(
++                        "prior content {sha256} is corrupt"
++                    )))
++                }
++            })
++            .and_then(|()| {
++                tmp.sync_all()
++                    .map_err(|err| io_error("sync", &tmp_path, &err))
++            })
++            .and_then(|()| {
++                apply_mode(&tmp_path, mode).map_err(|err| io_error("chmod", &tmp_path, &err))
++            })
++            .and_then(|()| {
++                fs::rename(&tmp_path, dest).map_err(|err| io_error("replace", dest, &err))
++            });
++        drop(tmp);
++        if result.is_err() {
++            let _ = fs::remove_file(&tmp_path);
++        }
++        result
++    }
++}
++
++/// Passes bytes to `inner` and keeps their digest and count.
++struct HashingWriter<W: Write> {
++    inner: W,
++    hasher: Sha256Hasher,
++    total: u64,
++}
++
++impl<W: Write> Write for HashingWriter<W> {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        let written = self.inner.write(buf)?;
++        if let Some(accepted) = buf.get(..written) {
++            self.hasher.update(accepted);
++        }
++        self.total = self
++            .total
++            .saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
++        Ok(written)
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        self.inner.flush()
++    }
++}
++
++/// Copies at most `max_bytes` from `input` to `output` and returns what was copied as a digest
++/// and a byte count.
++fn copy_hashing(
++    input: &mut impl Read,
++    output: &mut impl Write,
++    max_bytes: u64,
++) -> Result<(String, u64), BaselineError> {
++    let mut writer = HashingWriter {
++        inner: output,
++        hasher: Sha256Hasher::new(),
++        total: 0,
++    };
++    io::copy(&mut input.take(max_bytes), &mut writer)
++        .map_err(|err| BaselineError::Io(format!("copy failed: {err}")))?;
++    Ok((writer.hasher.finalize_hex(), writer.total))
++}
++
++/// Digest and size of the regular file at `path`, read without keeping its content.
++pub(crate) fn hash_file(path: &Path) -> Result<(String, u64), BaselineError> {
++    let mut input = File::open(path).map_err(|err| io_error("open", path, &err))?;
++    copy_hashing(&mut input, &mut io::sink(), u64::MAX)
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/capture.rs b/crates/grdr-store-local/src/workspace_baseline/capture.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9694076ab510b55692ec3bba0104323adb9903dc
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/capture.rs
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Copy-on-first-write: keeps a file's prior content before a session changes it.
++
++use std::collections::BTreeMap;
++use std::fs;
++use std::path::Path;
++
++use grdr_crypto::sha256_hex;
++
++use super::blobs::io_error;
++use super::error::BaselineError;
++use super::paths::{absolute_of, resolve_target};
++use super::records::{CaptureRecord, Prior};
++use super::scan::mode_of;
++use super::session_index::RecordingSnapshot;
++use super::store::{CAPTURES_DIR, WorkspaceBaselineStore};
++use crate::fs_hardening::{ensure_ancestors_safe, is_symlink_or_reparse, redact_path_label};
++
++impl WorkspaceBaselineStore {
++    /// Copies each of `targets` into the session's recording snapshot unless it already is
++    /// there. A target outside the workspace, a symlink or a file over the size cap is an error,
++    /// so the write it guards is not allowed.
++    pub fn capture(&self, session_id: &str, targets: &[String]) -> Result<(), BaselineError> {
++        let mut index = self.lock_index()?;
++        self.adopt_recording(&mut index, session_id)?;
++        let recording = index
++            .get_mut(session_id)
++            .ok_or(BaselineError::NoRecordingSnapshot)?;
++        let snapshot_dir = self.snapshot_dir(&recording.snapshot_id)?;
++        for target in targets {
++            self.capture_one(recording, &snapshot_dir, target)?;
++        }
++        Ok(())
++    }
++
++    fn capture_one(
++        &self,
++        recording: &mut RecordingSnapshot,
++        snapshot_dir: &Path,
++        target: &str,
++    ) -> Result<(), BaselineError> {
++        let Some(rel) = resolve_target(&recording.root, &self.excluded, target)? else {
++            return Ok(());
++        };
++        let record_path = snapshot_dir
++            .join(CAPTURES_DIR)
++            .join(format!("{}.json", sha256_hex(rel.as_bytes())));
++        if record_path.exists() {
++            return Ok(());
++        }
++        if recording.captured_files >= self.limits.files_max {
++            return Err(BaselineError::TooManyFiles {
++                max: self.limits.files_max,
++            });
++        }
++        let abs = absolute_of(&recording.root, &rel);
++        ensure_ancestors_safe(&abs).map_err(|_| BaselineError::BadPath(redact_path_label(&abs)))?;
++        let prior = match fs::symlink_metadata(&abs) {
++            Ok(meta) if is_symlink_or_reparse(&meta) || !meta.is_file() => {
++                return Err(BaselineError::NotRegular(redact_path_label(&abs)));
++            }
++            Ok(meta) => {
++                if meta.len() > self.limits.file_max_bytes {
++                    return Err(BaselineError::FileTooLarge {
++                        path: redact_path_label(&abs),
++                        max: self.limits.file_max_bytes,
++                    });
++                }
++                if recording.captured_bytes.saturating_add(meta.len())
++                    > self.limits.snapshot_max_bytes
++                {
++                    return Err(BaselineError::SnapshotFull {
++                        max: self.limits.snapshot_max_bytes,
++                    });
++                }
++                let blob = self
++                    .blobs(snapshot_dir)
++                    .put_file(&abs, self.limits.file_max_bytes)?;
++                recording.captured_bytes = recording.captured_bytes.saturating_add(blob.size);
++                Prior::Content {
++                    sha256: blob.sha256,
++                    size: blob.size,
++                    mode: mode_of(&meta),
++                }
++            }
++            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Prior::Absent,
++            Err(err) => return Err(io_error("inspect", &abs, &err)),
++        };
++        self.write_json(&record_path, &CaptureRecord { path: rel, prior })?;
++        recording.captured_files = recording.captured_files.saturating_add(1);
++        Ok(())
++    }
++
++    pub(super) fn load_captures(
++        &self,
++        snapshot_dir: &Path,
++    ) -> Result<BTreeMap<String, Prior>, BaselineError> {
++        let dir = snapshot_dir.join(CAPTURES_DIR);
++        let mut captures = BTreeMap::new();
++        for entry in fs::read_dir(&dir).map_err(|err| io_error("list", &dir, &err))? {
++            let entry = entry.map_err(|err| io_error("list", &dir, &err))?;
++            if entry.path().extension().is_none_or(|ext| ext != "json") {
++                continue;
++            }
++            let record = self.read_json::<CaptureRecord>(&entry.path())?;
++            captures.insert(record.path, record.prior);
++        }
++        Ok(captures)
++    }
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/error.rs b/crates/grdr-store-local/src/workspace_baseline/error.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7c48f10a077bb0673148ea13ae59eb929aefb28f
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/error.rs
+@@ -0,0 +1,87 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use grdr_model::CodedError;
++
++#[derive(Debug, thiserror::Error)]
++pub enum BaselineError {
++    #[error("GRDR-LSTORE-0020: workspace root is not a usable directory: {0}")]
++    Root(String),
++    #[error("GRDR-LSTORE-0021: workspace holds more than {max} files")]
++    TooManyFiles { max: u32 },
++    #[error("GRDR-LSTORE-0022: path is outside the workspace or not representable: {0}")]
++    BadPath(String),
++    #[error("GRDR-LSTORE-0023: file is larger than the {max} byte snapshot cap: {path}")]
++    FileTooLarge { path: String, max: u64 },
++    #[error("GRDR-LSTORE-0024: snapshot already holds {max} bytes of prior content")]
++    SnapshotFull { max: u64 },
++    #[error("GRDR-LSTORE-0025: session has no snapshot that is still recording")]
++    NoRecordingSnapshot,
++    #[error("GRDR-LSTORE-0026: snapshot {id} is {actual}, but this step needs it {needed}")]
++    WrongState {
++        id: String,
++        actual: &'static str,
++        needed: &'static str,
++    },
++    #[error(
++        "GRDR-LSTORE-0027: restore {receipt_id} is incomplete: {restored} restored, {left} left in place"
++    )]
++    RestoreIncomplete {
++        receipt_id: String,
++        restored: u32,
++        left: u32,
++    },
++    #[error("GRDR-LSTORE-0028: snapshot store I/O failed: {0}")]
++    Io(String),
++    #[error("GRDR-LSTORE-0029: snapshot record is unknown or unreadable: {0}")]
++    Record(String),
++    #[error("GRDR-LSTORE-0030: not a regular file: {0}")]
++    NotRegular(String),
++    #[error("GRDR-LSTORE-0031: session already has snapshot {0}")]
++    SessionHasSnapshot(String),
++}
++
++impl BaselineError {
++    #[must_use]
++    pub fn code(&self) -> &'static str {
++        match self {
++            Self::Root(_) => "GRDR-LSTORE-0020",
++            Self::TooManyFiles { .. } => "GRDR-LSTORE-0021",
++            Self::BadPath(_) => "GRDR-LSTORE-0022",
++            Self::FileTooLarge { .. } => "GRDR-LSTORE-0023",
++            Self::SnapshotFull { .. } => "GRDR-LSTORE-0024",
++            Self::NoRecordingSnapshot => "GRDR-LSTORE-0025",
++            Self::WrongState { .. } => "GRDR-LSTORE-0026",
++            Self::RestoreIncomplete { .. } => "GRDR-LSTORE-0027",
++            Self::Io(_) => "GRDR-LSTORE-0028",
++            Self::Record(_) => "GRDR-LSTORE-0029",
++            Self::NotRegular(_) => "GRDR-LSTORE-0030",
++            Self::SessionHasSnapshot(_) => "GRDR-LSTORE-0031",
++        }
++    }
++
++    fn next_step(&self) -> &'static str {
++        match self {
++            Self::Root(_) | Self::BadPath(_) | Self::NotRegular(_) => {
++                "Check the path names a regular file or directory inside the workspace."
++            }
++            Self::TooManyFiles { .. } | Self::FileTooLarge { .. } | Self::SnapshotFull { .. } => {
++                "Exclude the large or generated paths from the snapshot scope."
++            }
++            Self::NoRecordingSnapshot | Self::SessionHasSnapshot(_) => {
++                "Start a snapshot for the session, or freeze and restore the existing one."
++            }
++            Self::WrongState { .. } => "Freeze the snapshot before restoring it.",
++            Self::RestoreIncomplete { .. } => {
++                "Read the restore receipt for the files left in place and why."
++            }
++            Self::Io(_) | Self::Record(_) => "Check the snapshot store directory is intact.",
++        }
++    }
++}
++
++impl From<BaselineError> for CodedError {
++    fn from(err: BaselineError) -> Self {
++        Self::new(err.code(), err.to_string(), err.next_step())
++    }
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/freeze.rs b/crates/grdr-store-local/src/workspace_baseline/freeze.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..45a5e04f7e0264dd50932c646b7a45709259b824
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/freeze.rs
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Freezing: stop recording and note what the session changed.
++
++use std::collections::{BTreeMap, BTreeSet};
++use std::path::PathBuf;
++
++use grdr_ports::WorkspaceSnapshotRef;
++
++use super::error::BaselineError;
++use super::records::{FileRecord, FrozenChanges, Header, Lifecycle, Manifest, Prior};
++use super::scan::{ScanScope, scan_workspace};
++use super::store::{HEADER_FILE, LIFECYCLE_FILE, MANIFEST_FILE, WorkspaceBaselineStore};
++use super::target::wanted_state;
++
++pub(super) fn now_ms() -> i64 {
++    jiff::Timestamp::now().as_millisecond()
++}
++
++fn frozen_changes(
++    manifest: &Manifest,
++    captures: &BTreeMap<String, Prior>,
++    current: &BTreeMap<String, FileRecord>,
++) -> FrozenChanges {
++    let paths: BTreeSet<&String> = manifest
++        .files
++        .keys()
++        .chain(current.keys())
++        .chain(captures.keys())
++        .collect();
++    paths
++        .into_iter()
++        .filter_map(|path| {
++            let now = current.get(path).map(|record| record.sha256.clone());
++            let wanted = wanted_state(path, manifest, captures)
++                .digest()
++                .map(str::to_owned);
++            (now != wanted).then(|| (path.clone(), now))
++        })
++        .collect()
++}
++
++impl WorkspaceBaselineStore {
++    /// Stops recording snapshot `snapshot_id` and records the state of every file the session
++    /// changed, so a later restore can tell the session's changes from a person's.
++    pub fn freeze(&self, snapshot_id: &str) -> Result<WorkspaceSnapshotRef, BaselineError> {
++        let mut index = self.lock_index()?;
++        let dir = self.snapshot_dir(snapshot_id)?;
++        let header = self.read_json::<Header>(&dir.join(HEADER_FILE))?;
++        let lifecycle = self.read_lifecycle(&dir)?;
++        if lifecycle != Lifecycle::Recording {
++            return Err(BaselineError::WrongState {
++                id: header.snapshot_id,
++                actual: lifecycle.name(),
++                needed: "recording",
++            });
++        }
++        let manifest = self.read_json::<Manifest>(&dir.join(MANIFEST_FILE))?;
++        let captures = self.load_captures(&dir)?;
++        let root = PathBuf::from(&header.root);
++        let current = scan_workspace(&ScanScope {
++            root: &root,
++            excluded: &self.excluded,
++            store_dir: &self.dir,
++            files_max: self.limits.files_max,
++        })?;
++        let frozen = Lifecycle::Frozen {
++            frozen_at_ms: now_ms(),
++            changes: frozen_changes(&manifest, &captures, &current),
++        };
++        self.write_json(&dir.join(LIFECYCLE_FILE), &frozen)?;
++        index.remove(&header.session_id);
++        Ok(header.snapshot_ref(&frozen))
++    }
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/mod.rs b/crates/grdr-store-local/src/workspace_baseline/mod.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca997f0f24207e8b74338b06e684acc8d2cbbfb6
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/mod.rs
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Workspace snapshots with copy-on-first-write, freeze and restore (docs/design/16 section 9).
++//!
++//! A snapshot records every file of a workspace by digest when it starts. Before a session's
++//! first write to a file, [`WorkspaceBaselineStore::capture`] copies the file's prior content
++//! into a content-addressed store. Freezing notes what the session changed; restoring puts back
++//! only files still in the frozen state, so a change made by a person afterwards is never
++//! overwritten.
++
++mod blobs;
++mod capture;
++mod error;
++mod freeze;
++mod paths;
++mod port;
++mod records;
++mod restore;
++mod restore_apply;
++mod scan;
++mod session_index;
++mod store;
++mod target;
++
++pub use error::BaselineError;
++pub use records::{
++    NotRestorable, NotRestorableReason, RestoreAction, RestoreReceipt, RestoredPath,
++};
++pub use store::WorkspaceBaselineStore;
+diff --git a/crates/grdr-store-local/src/workspace_baseline/paths.rs b/crates/grdr-store-local/src/workspace_baseline/paths.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..01f37a9d589bd20304918594cdeaf166b6079997
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/paths.rs
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Turns a path a control point names into a path relative to the workspace root.
++
++use std::collections::BTreeSet;
++use std::fs;
++use std::path::{Component, Path, PathBuf};
++
++use grdr_ports::validate_safe_rel_path;
++
++use super::error::BaselineError;
++use crate::fs_hardening::redact_path_label;
++
++/// The absolute path with its deepest existing ancestor resolved, so a path spelled through a
++/// link above the root still compares equal to the root.
++fn resolve_existing_prefix(path: &Path) -> PathBuf {
++    let mut rest: Vec<std::ffi::OsString> = Vec::new();
++    let mut probe = path.to_path_buf();
++    loop {
++        if let Ok(real) = fs::canonicalize(&probe) {
++            return rest.iter().rev().fold(real, |acc, part| acc.join(part));
++        }
++        let Some(name) = probe.file_name().map(std::ffi::OsString::from) else {
++            return path.to_path_buf();
++        };
++        rest.push(name);
++        if !probe.pop() {
++            return path.to_path_buf();
++        }
++    }
++}
++
++fn relative_components(root: &Path, target: &Path) -> Result<PathBuf, BaselineError> {
++    let bad = || BaselineError::BadPath(redact_path_label(target));
++    if target.is_absolute() {
++        let resolved = resolve_existing_prefix(target);
++        let relative = resolved.strip_prefix(root).map_err(|_| bad())?;
++        return Ok(relative.to_path_buf());
++    }
++    Ok(target.to_path_buf())
++}
++
++/// `Ok(None)` means the target lies under an excluded name and is outside the snapshot.
++pub(crate) fn resolve_target(
++    root: &Path,
++    excluded: &BTreeSet<String>,
++    target: &str,
++) -> Result<Option<String>, BaselineError> {
++    let bad = || BaselineError::BadPath(redact_path_label(Path::new(target)));
++    let relative = relative_components(root, Path::new(target))?;
++    let mut parts: Vec<&str> = Vec::new();
++    for component in relative.components() {
++        match component {
++            Component::Normal(part) => parts.push(part.to_str().ok_or_else(bad)?),
++            Component::CurDir => {}
++            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return Err(bad()),
++        }
++    }
++    if parts.is_empty() {
++        return Err(bad());
++    }
++    if parts.iter().any(|part| excluded.contains(*part)) {
++        return Ok(None);
++    }
++    let rel = parts.join("/");
++    validate_safe_rel_path(&rel, false, false, false).map_err(|_| bad())?;
++    Ok(Some(rel))
++}
++
++pub(crate) fn absolute_of(root: &Path, rel: &str) -> PathBuf {
++    rel.split('/')
++        .fold(root.to_path_buf(), |acc, part| acc.join(part))
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/port.rs b/crates/grdr-store-local/src/workspace_baseline/port.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae874de55d93fe772a1e2bb9223d1961076fa16e
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/port.rs
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The adapter of the workspace baseline and capture ports over the local store.
++
++use std::path::Path;
++
++use grdr_model::CodedError;
++use grdr_ports::{
++    RestoreOutcome, SingleCtx, WorkspaceBaselinePort, WorkspaceCapturePort, WorkspaceSnapshotRef,
++};
++
++use super::error::BaselineError;
++use super::store::WorkspaceBaselineStore;
++
++impl WorkspaceBaselinePort for WorkspaceBaselineStore {
++    fn create_snapshot(
++        &self,
++        _ctx: &SingleCtx,
++        session_id: &str,
++        root_path: &str,
++        now_ms: i64,
++    ) -> Result<WorkspaceSnapshotRef, CodedError> {
++        Ok(self.create(session_id, Path::new(root_path), now_ms)?)
++    }
++
++    /// A restore that leaves any file in place is an error that names its receipt, never a
++    /// success.
++    fn restore_snapshot(
++        &self,
++        _ctx: &SingleCtx,
++        snapshot: &WorkspaceSnapshotRef,
++        target_paths: &[String],
++    ) -> Result<RestoreOutcome, CodedError> {
++        let receipt = self.restore(&snapshot.snapshot_id, target_paths)?;
++        if !receipt.is_complete() {
++            return Err(BaselineError::RestoreIncomplete {
++                restored: u32::try_from(receipt.restored.len()).unwrap_or(u32::MAX),
++                left: u32::try_from(receipt.left_in_place()).unwrap_or(u32::MAX),
++                receipt_id: receipt.receipt_id,
++            }
++            .into());
++        }
++        Ok(RestoreOutcome {
++            snapshot_id: receipt.snapshot_id,
++            restored_files: u32::try_from(receipt.restored.len()).unwrap_or(u32::MAX),
++            pre_restore_backup_id: receipt.receipt_id,
++            verified_digest_sha256: receipt.verified_digest_sha256,
++        })
++    }
++}
++
++impl WorkspaceCapturePort for WorkspaceBaselineStore {
++    fn capture_before_write(&self, session_id: &str, targets: &[String]) -> Result<(), CodedError> {
++        Ok(self.capture(session_id, targets)?)
++    }
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/records.rs b/crates/grdr-store-local/src/workspace_baseline/records.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..97e4e71d58229bcdfc4680b442c51c983f94a0c9
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/records.rs
+@@ -0,0 +1,158 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use std::collections::BTreeMap;
++
++use grdr_ports::{BaselineLifecycle, WorkspaceSnapshotRef};
++use serde::{Deserialize, Serialize};
++
++/// What the workspace looked like when the snapshot started, one record per file.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub(crate) struct FileRecord {
++    pub size: u64,
++    pub sha256: String,
++    pub mode: Option<u32>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub(crate) struct Header {
++    pub snapshot_id: String,
++    pub session_id: String,
++    pub root: String,
++    pub created_at_ms: i64,
++    pub file_count: u32,
++    pub root_digest_sha256: String,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub(crate) struct Manifest {
++    pub files: BTreeMap<String, FileRecord>,
++}
++
++/// A file's state just before the session's first write to it.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(tag = "kind", rename_all = "snake_case")]
++pub(crate) enum Prior {
++    Content {
++        sha256: String,
++        size: u64,
++        mode: Option<u32>,
++    },
++    Absent,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub(crate) struct CaptureRecord {
++    pub path: String,
++    pub prior: Prior,
++}
++
++/// Frozen state of each path the session changed: its digest then, or `None` if it was removed.
++pub(crate) type FrozenChanges = BTreeMap<String, Option<String>>;
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(tag = "state", rename_all = "snake_case")]
++pub(crate) enum Lifecycle {
++    Recording,
++    Frozen {
++        frozen_at_ms: i64,
++        changes: FrozenChanges,
++    },
++    Restored {
++        frozen_at_ms: i64,
++        changes: FrozenChanges,
++    },
++}
++
++impl Lifecycle {
++    pub(crate) fn name(&self) -> &'static str {
++        match self {
++            Self::Recording => "recording",
++            Self::Frozen { .. } => "frozen",
++            Self::Restored { .. } => "restored",
++        }
++    }
++
++    pub(crate) fn port_state(&self) -> BaselineLifecycle {
++        match self {
++            Self::Recording => BaselineLifecycle::Active,
++            Self::Frozen { .. } => BaselineLifecycle::CircuitBreakerTripped,
++            Self::Restored { .. } => BaselineLifecycle::Restored,
++        }
++    }
++}
++
++impl Header {
++    pub(crate) fn snapshot_ref(&self, lifecycle: &Lifecycle) -> WorkspaceSnapshotRef {
++        WorkspaceSnapshotRef {
++            snapshot_id: self.snapshot_id.clone(),
++            session_id: self.session_id.clone(),
++            root_path: self.root.clone(),
++            created_at_ms: self.created_at_ms,
++            file_count: self.file_count,
++            root_digest_sha256: self.root_digest_sha256.clone(),
++            lifecycle: lifecycle.port_state(),
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum RestoreAction {
++    Rewritten,
++    Removed,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct RestoredPath {
++    pub path: String,
++    pub action: RestoreAction,
++    /// Digest of the content this restore replaced, kept in the store; `None` if the file was
++    /// already gone.
++    pub replaced_sha256: Option<String>,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum NotRestorableReason {
++    /// The file changed before the session announced its first write, so its prior content was
++    /// never copied.
++    NoPriorContent,
++    /// The content to replace is over the size cap, so it cannot be kept before being replaced.
++    TooLargeToKeep,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct NotRestorable {
++    pub path: String,
++    pub reason: NotRestorableReason,
++}
++
++/// The record of one restore: written to the store whether or not every file was put back.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct RestoreReceipt {
++    pub receipt_id: String,
++    pub snapshot_id: String,
++    pub session_id: String,
++    pub restored_at_ms: i64,
++    pub restored: Vec<RestoredPath>,
++    /// Files already in their snapshot state.
++    pub unchanged: u32,
++    /// Files changed after the freeze, left exactly as they are.
++    pub changed_after_freeze: Vec<String>,
++    pub not_restorable: Vec<NotRestorable>,
++    pub verified_digest_sha256: String,
++}
++
++impl RestoreReceipt {
++    #[must_use]
++    pub fn is_complete(&self) -> bool {
++        self.changed_after_freeze.is_empty() && self.not_restorable.is_empty()
++    }
++
++    pub(crate) fn left_in_place(&self) -> usize {
++        self.changed_after_freeze
++            .len()
++            .saturating_add(self.not_restorable.len())
++    }
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/restore.rs b/crates/grdr-store-local/src/workspace_baseline/restore.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa0311444876f690a783ceb269677c49dc987424
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/restore.rs
+@@ -0,0 +1,167 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Restoring a frozen snapshot, and the receipt that records it.
++
++use std::collections::BTreeMap;
++use std::path::{Path, PathBuf};
++
++use grdr_crypto::{Sha256Hasher, encode_lower_hex, fill_random};
++
++use super::error::BaselineError;
++use super::freeze::now_ms;
++use super::paths::{absolute_of, resolve_target};
++use super::records::{
++    Header, Lifecycle, Manifest, Prior, RestoreAction, RestoreReceipt, RestoredPath,
++};
++use super::restore_apply::PathOutcome;
++use super::store::{
++    HEADER_FILE, LIFECYCLE_FILE, MANIFEST_FILE, RESTORES_DIR, WorkspaceBaselineStore,
++};
++use super::target::{current_digest, wanted_state};
++
++const RECEIPT_ID_PREFIX: &str = "rr_";
++const RECEIPT_ID_RANDOM_BYTES: usize = 8;
++
++fn is_selected(path: &str, selection: Option<&[String]>) -> bool {
++    selection.is_none_or(|prefixes| {
++        prefixes.iter().any(|prefix| {
++            path == prefix
++                || path
++                    .strip_prefix(prefix.as_str())
++                    .is_some_and(|rest| rest.starts_with('/'))
++        })
++    })
++}
++
++fn new_receipt_id() -> Result<String, BaselineError> {
++    let mut random = [0u8; RECEIPT_ID_RANDOM_BYTES];
++    fill_random(&mut random).map_err(|err| BaselineError::Io(format!("entropy failed: {err}")))?;
++    Ok(format!("{RECEIPT_ID_PREFIX}{}", encode_lower_hex(&random)))
++}
++
++impl WorkspaceBaselineStore {
++    /// Puts back every file the frozen session changed whose current state is still the frozen
++    /// one. A file changed after the freeze is left as it is and listed in the receipt; each
++    /// file replaced is first copied into the store. `targets` limits the restore to those paths
++    /// and directories; empty means the whole workspace.
++    pub fn restore(
++        &self,
++        snapshot_id: &str,
++        targets: &[String],
++    ) -> Result<RestoreReceipt, BaselineError> {
++        let _index = self.lock_index()?;
++        let dir = self.snapshot_dir(snapshot_id)?;
++        let header = self.read_json::<Header>(&dir.join(HEADER_FILE))?;
++        let (frozen_at_ms, changes) = match self.read_lifecycle(&dir)? {
++            Lifecycle::Frozen {
++                frozen_at_ms,
++                changes,
++            }
++            | Lifecycle::Restored {
++                frozen_at_ms,
++                changes,
++            } => (frozen_at_ms, changes),
++            other @ Lifecycle::Recording => {
++                return Err(BaselineError::WrongState {
++                    id: header.snapshot_id,
++                    actual: other.name(),
++                    needed: "frozen",
++                });
++            }
++        };
++        let root = PathBuf::from(&header.root);
++        let selection = self.selection(&root, targets)?;
++        let manifest = self.read_json::<Manifest>(&dir.join(MANIFEST_FILE))?;
++        let captures = self.load_captures(&dir)?;
++        let blobs = self.blobs(&dir);
++
++        let mut receipt = RestoreReceipt {
++            receipt_id: new_receipt_id()?,
++            snapshot_id: header.snapshot_id.clone(),
++            session_id: header.session_id.clone(),
++            restored_at_ms: now_ms(),
++            restored: Vec::new(),
++            unchanged: 0,
++            changed_after_freeze: Vec::new(),
++            not_restorable: Vec::new(),
++            verified_digest_sha256: String::new(),
++        };
++        for (path, frozen) in &changes {
++            if !is_selected(path, selection.as_deref()) {
++                continue;
++            }
++            let wanted = wanted_state(path, &manifest, &captures);
++            let abs = absolute_of(&root, path);
++            match self.restore_path(&blobs, path, &abs, frozen, &wanted)? {
++                PathOutcome::Unchanged => receipt.unchanged = receipt.unchanged.saturating_add(1),
++                PathOutcome::Restored(done) => receipt.restored.push(done),
++                PathOutcome::ChangedAfterFreeze => receipt.changed_after_freeze.push(path.clone()),
++                PathOutcome::NotRestorable(entry) => receipt.not_restorable.push(entry),
++            }
++        }
++        receipt.verified_digest_sha256 =
++            verify_restored(&root, &receipt.restored, &manifest, &captures)?;
++        self.write_json(
++            &dir.join(RESTORES_DIR)
++                .join(format!("{}.json", receipt.receipt_id)),
++            &receipt,
++        )?;
++        self.write_json(
++            &dir.join(LIFECYCLE_FILE),
++            &Lifecycle::Restored {
++                frozen_at_ms,
++                changes,
++            },
++        )?;
++        Ok(receipt)
++    }
++
++    fn selection(
++        &self,
++        root: &Path,
++        targets: &[String],
++    ) -> Result<Option<Vec<String>>, BaselineError> {
++        if targets.is_empty() {
++            return Ok(None);
++        }
++        let mut selected = Vec::new();
++        for target in targets {
++            if let Some(rel) = resolve_target(root, &self.excluded, target)? {
++                selected.push(rel);
++            }
++        }
++        Ok(Some(selected))
++    }
++}
++
++/// Re-reads every restored path and returns one digest over what is on disk now.
++fn verify_restored(
++    root: &Path,
++    restored: &[RestoredPath],
++    manifest: &Manifest,
++    captures: &BTreeMap<String, Prior>,
++) -> Result<String, BaselineError> {
++    let mut hasher = Sha256Hasher::new();
++    let mut paths: Vec<&RestoredPath> = restored.iter().collect();
++    paths.sort_by(|a, b| a.path.cmp(&b.path));
++    for done in paths {
++        let on_disk = current_digest(&absolute_of(root, &done.path))?;
++        let wanted = wanted_state(&done.path, manifest, captures);
++        let expected = match done.action {
++            RestoreAction::Rewritten => wanted.digest(),
++            RestoreAction::Removed => None,
++        };
++        if on_disk.as_deref() != expected {
++            return Err(BaselineError::Io(format!(
++                "restored file {} does not match its snapshot state",
++                done.path
++            )));
++        }
++        hasher.update(done.path.as_bytes());
++        hasher.update(&[0]);
++        hasher.update(on_disk.as_deref().unwrap_or("absent").as_bytes());
++        hasher.update(b"\n");
++    }
++    Ok(hasher.finalize_hex())
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/restore_apply.rs b/crates/grdr-store-local/src/workspace_baseline/restore_apply.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4b7886ca42e8b265df7e677680e977fb05fc828d
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/restore_apply.rs
+@@ -0,0 +1,85 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Restoring one file.
++
++use std::fs;
++use std::path::Path;
++
++use super::blobs::{BlobDir, io_error};
++use super::error::BaselineError;
++use super::records::{NotRestorable, NotRestorableReason, Prior, RestoreAction, RestoredPath};
++use super::store::WorkspaceBaselineStore;
++use super::target::{WantedState, current_digest};
++use crate::fs_hardening::ensure_ancestors_safe;
++
++pub(super) enum PathOutcome {
++    Unchanged,
++    Restored(RestoredPath),
++    ChangedAfterFreeze,
++    NotRestorable(NotRestorable),
++}
++
++impl WorkspaceBaselineStore {
++    pub(super) fn restore_path(
++        &self,
++        blobs: &BlobDir,
++        path: &str,
++        abs: &Path,
++        frozen: &Option<String>,
++        wanted: &WantedState<'_>,
++    ) -> Result<PathOutcome, BaselineError> {
++        if ensure_ancestors_safe(abs).is_err() {
++            return Ok(PathOutcome::ChangedAfterFreeze);
++        }
++        let current = match current_digest(abs) {
++            Ok(digest) => digest,
++            Err(BaselineError::NotRegular(_)) => return Ok(PathOutcome::ChangedAfterFreeze),
++            Err(err) => return Err(err),
++        };
++        if current.as_deref() == wanted.digest() {
++            return Ok(PathOutcome::Unchanged);
++        }
++        if &current != frozen {
++            return Ok(PathOutcome::ChangedAfterFreeze);
++        }
++        let not_restorable = |reason| {
++            Ok(PathOutcome::NotRestorable(NotRestorable {
++                path: path.to_owned(),
++                reason,
++            }))
++        };
++        if matches!(wanted, WantedState::BaselineOnly(_)) {
++            return not_restorable(NotRestorableReason::NoPriorContent);
++        }
++        let replaced_sha256 = match &current {
++            Some(digest) => match blobs.put_file(abs, self.limits.file_max_bytes) {
++                Ok(kept) if &kept.sha256 == digest => Some(kept.sha256),
++                Ok(_) => return Ok(PathOutcome::ChangedAfterFreeze),
++                Err(BaselineError::FileTooLarge { .. }) => {
++                    return not_restorable(NotRestorableReason::TooLargeToKeep);
++                }
++                Err(err) => return Err(err),
++            },
++            None => None,
++        };
++        let action = match wanted {
++            WantedState::Captured(Prior::Content { sha256, mode, .. }) => {
++                blobs.write_to(sha256, abs, *mode)?;
++                RestoreAction::Rewritten
++            }
++            WantedState::Captured(Prior::Absent) | WantedState::NeverExisted => {
++                fs::remove_file(abs).map_err(|err| io_error("remove", abs, &err))?;
++                RestoreAction::Removed
++            }
++            WantedState::BaselineOnly(_) => {
++                return not_restorable(NotRestorableReason::NoPriorContent);
++            }
++        };
++        Ok(PathOutcome::Restored(RestoredPath {
++            path: path.to_owned(),
++            action,
++            replaced_sha256,
++        }))
++    }
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/scan.rs b/crates/grdr-store-local/src/workspace_baseline/scan.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d457a21d1080060b421a78b001cc4df00fee4d70
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/scan.rs
+@@ -0,0 +1,98 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Walks a workspace into a digest manifest.
++
++use std::collections::{BTreeMap, BTreeSet};
++use std::fs;
++use std::path::{Path, PathBuf};
++
++use grdr_crypto::Sha256Hasher;
++use grdr_ports::validate_safe_rel_path;
++
++use super::blobs::{hash_file, io_error};
++use super::error::BaselineError;
++use super::records::FileRecord;
++use crate::fs_hardening::{is_symlink_or_reparse, redact_path_label};
++
++pub(crate) struct ScanScope<'a> {
++    pub root: &'a Path,
++    pub excluded: &'a BTreeSet<String>,
++    pub store_dir: &'a Path,
++    pub files_max: u32,
++}
++
++#[cfg(unix)]
++pub(crate) fn mode_of(meta: &fs::Metadata) -> Option<u32> {
++    use std::os::unix::fs::PermissionsExt;
++    Some(meta.permissions().mode() & 0o7777)
++}
++
++#[cfg(not(unix))]
++pub(crate) fn mode_of(_meta: &fs::Metadata) -> Option<u32> {
++    None
++}
++
++/// Records every regular file under the root, skipping symlinks, excluded names and the store.
++pub(crate) fn scan_workspace(
++    scope: &ScanScope<'_>,
++) -> Result<BTreeMap<String, FileRecord>, BaselineError> {
++    let mut files = BTreeMap::new();
++    let mut pending: Vec<(PathBuf, String)> = vec![(scope.root.to_path_buf(), String::new())];
++    while let Some((dir, rel_dir)) = pending.pop() {
++        let entries = fs::read_dir(&dir).map_err(|err| io_error("list", &dir, &err))?;
++        for entry in entries {
++            let entry = entry.map_err(|err| io_error("list", &dir, &err))?;
++            let abs = entry.path();
++            let name = entry
++                .file_name()
++                .into_string()
++                .map_err(|_| BaselineError::BadPath(redact_path_label(&abs)))?;
++            if scope.excluded.contains(&name) || abs == scope.store_dir {
++                continue;
++            }
++            let meta = fs::symlink_metadata(&abs).map_err(|err| io_error("inspect", &abs, &err))?;
++            if is_symlink_or_reparse(&meta) {
++                continue;
++            }
++            let rel = if rel_dir.is_empty() {
++                name
++            } else {
++                format!("{rel_dir}/{name}")
++            };
++            if meta.is_dir() {
++                pending.push((abs, rel));
++            } else if meta.is_file() {
++                validate_safe_rel_path(&rel, false, false, false)
++                    .map_err(|_| BaselineError::BadPath(redact_path_label(&abs)))?;
++                if u32::try_from(files.len()).unwrap_or(u32::MAX) >= scope.files_max {
++                    return Err(BaselineError::TooManyFiles {
++                        max: scope.files_max,
++                    });
++                }
++                let (sha256, size) = hash_file(&abs)?;
++                files.insert(
++                    rel,
++                    FileRecord {
++                        size,
++                        sha256,
++                        mode: mode_of(&meta),
++                    },
++                );
++            }
++        }
++    }
++    Ok(files)
++}
++
++/// One digest over every path and content digest of the manifest, in path order.
++pub(crate) fn root_digest(files: &BTreeMap<String, FileRecord>) -> String {
++    let mut hasher = Sha256Hasher::new();
++    for (path, record) in files {
++        hasher.update(path.as_bytes());
++        hasher.update(&[0]);
++        hasher.update(record.sha256.as_bytes());
++        hasher.update(b"\n");
++    }
++    hasher.finalize_hex()
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/session_index.rs b/crates/grdr-store-local/src/workspace_baseline/session_index.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f12d2c7b0d6ba6e4faa05648823b77a3dbcacb46
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/session_index.rs
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The snapshots still recording, by session, with how much each has captured.
++
++use std::collections::BTreeMap;
++use std::fs;
++use std::path::PathBuf;
++
++use super::error::BaselineError;
++use super::records::{Header, Lifecycle};
++use super::store::{BLOBS_DIR, CAPTURES_DIR, HEADER_FILE, WorkspaceBaselineStore};
++
++pub(crate) struct RecordingSnapshot {
++    pub snapshot_id: String,
++    pub root: PathBuf,
++    pub captured_files: u32,
++    pub captured_bytes: u64,
++}
++
++#[derive(Default)]
++pub(crate) struct SessionIndex {
++    recording: BTreeMap<String, RecordingSnapshot>,
++}
++
++impl SessionIndex {
++    pub(crate) fn insert(&mut self, session_id: &str, snapshot: RecordingSnapshot) {
++        self.recording.insert(session_id.to_owned(), snapshot);
++    }
++
++    pub(crate) fn remove(&mut self, session_id: &str) {
++        self.recording.remove(session_id);
++    }
++
++    pub(crate) fn get_mut(&mut self, session_id: &str) -> Option<&mut RecordingSnapshot> {
++        self.recording.get_mut(session_id)
++    }
++
++    pub(crate) fn contains(&self, session_id: &str) -> bool {
++        self.recording.contains_key(session_id)
++    }
++
++    pub(crate) fn recording_id(&self, session_id: &str) -> Option<&str> {
++        self.recording
++            .get(session_id)
++            .map(|snapshot| snapshot.snapshot_id.as_str())
++    }
++}
++
++impl WorkspaceBaselineStore {
++    /// Loads a session's recording snapshot from disk into the index when this process has not
++    /// seen it yet, as after a restart.
++    pub(super) fn adopt_recording(
++        &self,
++        index: &mut SessionIndex,
++        session_id: &str,
++    ) -> Result<(), BaselineError> {
++        if index.contains(session_id) {
++            return Ok(());
++        }
++        let entries = fs::read_dir(&self.dir)
++            .map_err(|err| super::blobs::io_error("list", &self.dir, &err))?;
++        for entry in entries.flatten() {
++            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
++                continue;
++            };
++            let Ok(dir) = self.snapshot_dir(&id) else {
++                continue;
++            };
++            let (Ok(header), Ok(Lifecycle::Recording)) = (
++                self.read_json::<Header>(&dir.join(HEADER_FILE)),
++                self.read_lifecycle(&dir),
++            ) else {
++                continue;
++            };
++            if header.session_id == session_id {
++                let (captured_files, captured_bytes) = self.captured_tally(&dir)?;
++                index.insert(
++                    session_id,
++                    RecordingSnapshot {
++                        snapshot_id: header.snapshot_id,
++                        root: PathBuf::from(header.root),
++                        captured_files,
++                        captured_bytes,
++                    },
++                );
++                return Ok(());
++            }
++        }
++        Ok(())
++    }
++
++    fn captured_tally(&self, dir: &std::path::Path) -> Result<(u32, u64), BaselineError> {
++        let count = fs::read_dir(dir.join(CAPTURES_DIR))
++            .map_err(|err| super::blobs::io_error("list", dir, &err))?
++            .count();
++        let bytes = fs::read_dir(dir.join(BLOBS_DIR))
++            .map_err(|err| super::blobs::io_error("list", dir, &err))?
++            .flatten()
++            .filter_map(|entry| entry.metadata().ok())
++            .fold(0u64, |acc, meta| acc.saturating_add(meta.len()));
++        Ok((u32::try_from(count).unwrap_or(u32::MAX), bytes))
++    }
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/store.rs b/crates/grdr-store-local/src/workspace_baseline/store.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..68a719fcf8c10c803264aff525d1024461421b6c
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/store.rs
+@@ -0,0 +1,197 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use std::collections::BTreeSet;
++use std::fs;
++use std::path::{Path, PathBuf};
++use std::sync::{Mutex, MutexGuard};
++
++use grdr_crypto::{encode_lower_hex, fill_random};
++use grdr_ports::WorkspaceSnapshotRef;
++use grdr_schema::limits::WorkspaceBaselineLimits;
++use serde::Serialize;
++use serde::de::DeserializeOwned;
++
++use super::blobs::{BlobDir, io_error};
++use super::error::BaselineError;
++use super::records::{Header, Lifecycle, Manifest};
++use super::scan::{ScanScope, root_digest, scan_workspace};
++use super::session_index::{RecordingSnapshot, SessionIndex};
++use crate::fs_hardening::{
++    atomic_write_private_in_verified_dir_with_sync, ensure_private_dir_all, read_bounded_nofollow,
++    redact_path_label,
++};
++
++pub(super) const HEADER_FILE: &str = "header.json";
++pub(super) const MANIFEST_FILE: &str = "manifest.json";
++pub(super) const LIFECYCLE_FILE: &str = "lifecycle.json";
++pub(super) const CAPTURES_DIR: &str = "captures";
++pub(super) const BLOBS_DIR: &str = "blobs";
++pub(super) const RESTORES_DIR: &str = "restores";
++const SNAPSHOT_ID_PREFIX: &str = "wb_";
++const SNAPSHOT_ID_RANDOM_BYTES: usize = 16;
++
++/// The local store of workspace snapshots: one directory per snapshot under `dir`.
++pub struct WorkspaceBaselineStore {
++    pub(super) dir: PathBuf,
++    pub(super) limits: WorkspaceBaselineLimits,
++    pub(super) excluded: BTreeSet<String>,
++    index: Mutex<SessionIndex>,
++}
++
++impl std::fmt::Debug for WorkspaceBaselineStore {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("WorkspaceBaselineStore")
++            .field("dir", &redact_path_label(&self.dir))
++            .finish_non_exhaustive()
++    }
++}
++
++impl WorkspaceBaselineStore {
++    /// Opens (creating it if needed) the store at `dir`. A file or directory whose name is in
++    /// `excluded_components` is outside every snapshot: it is neither recorded nor restored.
++    pub fn open(
++        dir: &Path,
++        limits: WorkspaceBaselineLimits,
++        excluded_components: impl IntoIterator<Item = String>,
++    ) -> Result<Self, BaselineError> {
++        ensure_private_dir_all(dir).map_err(BaselineError::Io)?;
++        let dir = fs::canonicalize(dir).map_err(|err| io_error("resolve", dir, &err))?;
++        Ok(Self {
++            dir,
++            limits,
++            excluded: excluded_components.into_iter().collect(),
++            index: Mutex::new(SessionIndex::default()),
++        })
++    }
++
++    /// Records `root_path` as the snapshot of `session_id`'s workspace and starts recording.
++    pub fn create(
++        &self,
++        session_id: &str,
++        root_path: &Path,
++        now_ms: i64,
++    ) -> Result<WorkspaceSnapshotRef, BaselineError> {
++        let mut index = self.lock_index()?;
++        self.adopt_recording(&mut index, session_id)?;
++        if let Some(existing) = index.recording_id(session_id) {
++            return Err(BaselineError::SessionHasSnapshot(existing.to_owned()));
++        }
++        let root = fs::canonicalize(root_path)
++            .map_err(|_| BaselineError::Root(redact_path_label(root_path)))?;
++        if !root.is_dir() || root.parent().is_none() {
++            return Err(BaselineError::Root(redact_path_label(&root)));
++        }
++        let root_text = root
++            .to_str()
++            .ok_or_else(|| BaselineError::Root(redact_path_label(&root)))?
++            .to_owned();
++        let files = scan_workspace(&ScanScope {
++            root: &root,
++            excluded: &self.excluded,
++            store_dir: &self.dir,
++            files_max: self.limits.files_max,
++        })?;
++        let header = Header {
++            snapshot_id: new_snapshot_id()?,
++            session_id: session_id.to_owned(),
++            root: root_text,
++            created_at_ms: now_ms,
++            file_count: u32::try_from(files.len()).unwrap_or(u32::MAX),
++            root_digest_sha256: root_digest(&files),
++        };
++        let snapshot_dir = self.snapshot_path(&header.snapshot_id)?;
++        for sub in [CAPTURES_DIR, BLOBS_DIR, RESTORES_DIR] {
++            ensure_private_dir_all(&snapshot_dir.join(sub)).map_err(BaselineError::Io)?;
++        }
++        self.write_json(&snapshot_dir.join(MANIFEST_FILE), &Manifest { files })?;
++        self.write_json(&snapshot_dir.join(HEADER_FILE), &header)?;
++        self.write_json(&snapshot_dir.join(LIFECYCLE_FILE), &Lifecycle::Recording)?;
++        index.insert(
++            session_id,
++            RecordingSnapshot {
++                snapshot_id: header.snapshot_id.clone(),
++                root,
++                captured_files: 0,
++                captured_bytes: 0,
++            },
++        );
++        Ok(header.snapshot_ref(&Lifecycle::Recording))
++    }
++
++    /// The current record of snapshot `snapshot_id`.
++    pub fn snapshot_ref(&self, snapshot_id: &str) -> Result<WorkspaceSnapshotRef, BaselineError> {
++        let dir = self.snapshot_dir(snapshot_id)?;
++        let header = self.read_json::<Header>(&dir.join(HEADER_FILE))?;
++        Ok(header.snapshot_ref(&self.read_lifecycle(&dir)?))
++    }
++
++    pub(super) fn lock_index(&self) -> Result<MutexGuard<'_, SessionIndex>, BaselineError> {
++        self.index
++            .lock()
++            .map_err(|_| BaselineError::Io("snapshot index lock poisoned".to_owned()))
++    }
++
++    /// Where a snapshot lives; refuses an id that is not one this store generated.
++    fn snapshot_path(&self, snapshot_id: &str) -> Result<PathBuf, BaselineError> {
++        let random_hex = snapshot_id
++            .strip_prefix(SNAPSHOT_ID_PREFIX)
++            .filter(|rest| rest.len() == SNAPSHOT_ID_RANDOM_BYTES * 2)
++            .filter(|rest| is_lower_hex(rest));
++        if random_hex.is_none() {
++            return Err(BaselineError::Record(format!(
++                "bad snapshot id {snapshot_id}"
++            )));
++        }
++        Ok(self.dir.join(snapshot_id))
++    }
++
++    /// The directory of an existing snapshot.
++    pub(super) fn snapshot_dir(&self, snapshot_id: &str) -> Result<PathBuf, BaselineError> {
++        let dir = self.snapshot_path(snapshot_id)?;
++        if !dir.is_dir() {
++            return Err(BaselineError::Record(format!(
++                "unknown snapshot {snapshot_id}"
++            )));
++        }
++        Ok(dir)
++    }
++
++    pub(super) fn blobs(&self, snapshot_dir: &Path) -> BlobDir {
++        BlobDir::new(snapshot_dir.join(BLOBS_DIR))
++    }
++
++    pub(super) fn read_json<T: DeserializeOwned>(&self, path: &Path) -> Result<T, BaselineError> {
++        let max = usize::try_from(self.limits.manifest_max_bytes).unwrap_or(usize::MAX);
++        let bytes = read_bounded_nofollow(path, max)
++            .map_err(|err| BaselineError::Record(format!("{}: {err}", redact_path_label(path))))?;
++        serde_json::from_slice(&bytes)
++            .map_err(|err| BaselineError::Record(format!("{}: {err}", redact_path_label(path))))
++    }
++
++    pub(super) fn write_json<T: Serialize>(
++        &self,
++        path: &Path,
++        value: &T,
++    ) -> Result<(), BaselineError> {
++        let bytes = serde_json::to_vec(value)
++            .map_err(|err| BaselineError::Record(format!("encode failed: {err}")))?;
++        atomic_write_private_in_verified_dir_with_sync(path, &bytes, true)
++            .map_err(BaselineError::Io)
++    }
++
++    pub(super) fn read_lifecycle(&self, snapshot_dir: &Path) -> Result<Lifecycle, BaselineError> {
++        self.read_json(&snapshot_dir.join(LIFECYCLE_FILE))
++    }
++}
++
++fn is_lower_hex(text: &str) -> bool {
++    text.bytes()
++        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
++}
++
++fn new_snapshot_id() -> Result<String, BaselineError> {
++    let mut random = [0u8; SNAPSHOT_ID_RANDOM_BYTES];
++    fill_random(&mut random).map_err(|err| BaselineError::Io(format!("entropy failed: {err}")))?;
++    Ok(format!("{SNAPSHOT_ID_PREFIX}{}", encode_lower_hex(&random)))
++}
+diff --git a/crates/grdr-store-local/src/workspace_baseline/target.rs b/crates/grdr-store-local/src/workspace_baseline/target.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9f3cf14cdd7bc56353d6a2adb02d4845d3a0da8
+--- /dev/null
++++ b/crates/grdr-store-local/src/workspace_baseline/target.rs
+@@ -0,0 +1,59 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The state a file should be restored to, and the state it is in.
++
++use std::collections::BTreeMap;
++use std::fs;
++use std::path::Path;
++
++use super::blobs::{hash_file, io_error};
++use super::error::BaselineError;
++use super::records::{Manifest, Prior};
++use crate::fs_hardening::{is_symlink_or_reparse, redact_path_label};
++
++/// Where a file's restore state comes from.
++pub(crate) enum WantedState<'a> {
++    /// Copied before the session's first announced write.
++    Captured(&'a Prior),
++    /// Unchanged since the snapshot started, or changed without being captured: only its
++    /// digest is known.
++    BaselineOnly(&'a str),
++    NeverExisted,
++}
++
++impl WantedState<'_> {
++    pub(crate) fn digest(&self) -> Option<&str> {
++        match self {
++            Self::Captured(Prior::Content { sha256, .. }) => Some(sha256),
++            Self::BaselineOnly(sha256) => Some(sha256),
++            Self::Captured(Prior::Absent) | Self::NeverExisted => None,
++        }
++    }
++}
++
++pub(crate) fn wanted_state<'a>(
++    path: &str,
++    manifest: &'a Manifest,
++    captures: &'a BTreeMap<String, Prior>,
++) -> WantedState<'a> {
++    if let Some(prior) = captures.get(path) {
++        return WantedState::Captured(prior);
++    }
++    match manifest.files.get(path) {
++        Some(record) => WantedState::BaselineOnly(&record.sha256),
++        None => WantedState::NeverExisted,
++    }
++}
++
++/// Digest of the regular file at `abs`, or `None` if nothing is there.
++pub(crate) fn current_digest(abs: &Path) -> Result<Option<String>, BaselineError> {
++    match fs::symlink_metadata(abs) {
++        Ok(meta) if is_symlink_or_reparse(&meta) || !meta.is_file() => {
++            Err(BaselineError::NotRegular(redact_path_label(abs)))
++        }
++        Ok(_) => hash_file(abs).map(|(sha256, _)| Some(sha256)),
++        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
++        Err(err) => Err(io_error("inspect", abs, &err)),
++    }
++}
+diff --git a/crates/grdr-store-local/tests/workspace_baseline_tests.rs b/crates/grdr-store-local/tests/workspace_baseline_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b12a11b0c3902ec7981aedded0d434440449b998
+--- /dev/null
++++ b/crates/grdr-store-local/tests/workspace_baseline_tests.rs
+@@ -0,0 +1,400 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++#![allow(
++    clippy::panic_in_result_fn,
++    reason = "a failed assertion is how these tests fail"
++)]
++
++use std::collections::BTreeMap;
++use std::error::Error;
++use std::fs;
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU32, Ordering};
++
++use grdr_ports::{
++    BaselineLifecycle, OrgId, SingleCtx, WorkspaceBaselinePort, WorkspaceCapturePort,
++};
++use grdr_schema::limits::{WorkspaceBaselineLimits, load_embedded_limits};
++use grdr_store_local::workspace_baseline::{
++    BaselineError, NotRestorableReason, RestoreAction, WorkspaceBaselineStore,
++};
++
++type TestResult = Result<(), Box<dyn Error>>;
++
++static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
++
++struct Sandbox {
++    root: PathBuf,
++}
++
++impl Sandbox {
++    fn new() -> Result<Self, Box<dyn Error>> {
++        let root = std::env::temp_dir().join(format!(
++            "grdr-wb-{}-{}",
++            std::process::id(),
++            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
++        ));
++        fs::create_dir_all(root.join("ws"))?;
++        fs::create_dir_all(root.join("store"))?;
++        Ok(Self { root })
++    }
++
++    fn seeded() -> Result<Self, Box<dyn Error>> {
++        let sandbox = Self::new()?;
++        sandbox.write("a.txt", "alpha")?;
++        sandbox.write("sub/b.txt", "bravo")?;
++        sandbox.write("c.txt", "charlie")?;
++        sandbox.write(".git/HEAD", "ref: main")?;
++        Ok(sandbox)
++    }
++
++    fn workspace(&self) -> PathBuf {
++        self.root.join("ws")
++    }
++
++    fn store(&self) -> Result<WorkspaceBaselineStore, Box<dyn Error>> {
++        self.store_with(limits()?)
++    }
++
++    fn store_with(
++        &self,
++        limits: WorkspaceBaselineLimits,
++    ) -> Result<WorkspaceBaselineStore, Box<dyn Error>> {
++        Ok(WorkspaceBaselineStore::open(
++            &self.root.join("store"),
++            limits,
++            [".git".to_owned()],
++        )?)
++    }
++
++    fn write(&self, rel: &str, body: &str) -> TestResult {
++        let path = self.workspace().join(rel);
++        if let Some(parent) = path.parent() {
++            fs::create_dir_all(parent)?;
++        }
++        fs::write(path, body)?;
++        Ok(())
++    }
++
++    fn content(&self, rel: &str) -> Result<Option<String>, Box<dyn Error>> {
++        Ok(self.tree()?.remove(rel))
++    }
++
++    fn tree(&self) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
++        let mut out = BTreeMap::new();
++        collect(&self.workspace(), "", &mut out)?;
++        Ok(out)
++    }
++}
++
++impl Drop for Sandbox {
++    fn drop(&mut self) {
++        let _ = fs::remove_dir_all(&self.root);
++    }
++}
++
++fn collect(dir: &Path, prefix: &str, out: &mut BTreeMap<String, String>) -> TestResult {
++    for entry in fs::read_dir(dir)? {
++        let entry = entry?;
++        let file_name = entry.file_name();
++        let name = format!("{prefix}{}", file_name.to_str().ok_or("non-utf8 name")?);
++        if entry.file_type()?.is_dir() {
++            collect(&entry.path(), &format!("{name}/"), out)?;
++        } else {
++            out.insert(name, fs::read_to_string(entry.path())?);
++        }
++    }
++    Ok(())
++}
++
++fn limits() -> Result<WorkspaceBaselineLimits, Box<dyn Error>> {
++    Ok(load_embedded_limits()?.workspace_baseline)
++}
++
++fn ctx() -> Result<SingleCtx, Box<dyn Error>> {
++    Ok(SingleCtx::new(OrgId::new("org_local_standalone")?))
++}
++
++fn names(paths: &[&str]) -> Vec<String> {
++    paths.iter().map(|p| (*p).to_owned()).collect()
++}
++
++fn root_str(sandbox: &Sandbox) -> Result<String, Box<dyn Error>> {
++    Ok(sandbox
++        .workspace()
++        .to_str()
++        .ok_or("non-utf8 root")?
++        .to_owned())
++}
++
++#[test]
++fn restore_puts_the_workspace_back_to_the_snapshot() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let before = sandbox.tree()?;
++    let store = sandbox.store()?;
++    let snapshot = store.create_snapshot(&ctx()?, "sess-1", &root_str(&sandbox)?, 10)?;
++    assert_eq!(snapshot.lifecycle, BaselineLifecycle::Active);
++    assert_eq!(snapshot.file_count, 3);
++
++    store.capture_before_write("sess-1", &names(&["a.txt", "sub/b.txt", "new.txt"]))?;
++    sandbox.write("a.txt", "agent edit")?;
++    fs::remove_file(sandbox.workspace().join("sub/b.txt"))?;
++    sandbox.write("new.txt", "agent file")?;
++    sandbox.write(".git/HEAD", "ref: agent")?;
++
++    let frozen = store.freeze(&snapshot.snapshot_id)?;
++    assert_eq!(frozen.lifecycle, BaselineLifecycle::CircuitBreakerTripped);
++
++    let receipt = store.restore(&snapshot.snapshot_id, &[])?;
++    assert!(receipt.is_complete());
++    assert_eq!(receipt.restored.len(), 3);
++    let removed: Vec<_> = receipt
++        .restored
++        .iter()
++        .filter(|r| r.action == RestoreAction::Removed)
++        .map(|r| r.path.as_str())
++        .collect();
++    assert_eq!(removed, ["new.txt"]);
++
++    let mut expected = before;
++    expected.insert(".git/HEAD".to_owned(), "ref: agent".to_owned());
++    assert_eq!(sandbox.tree()?, expected);
++    assert_eq!(
++        store.snapshot_ref(&snapshot.snapshot_id)?.lifecycle,
++        BaselineLifecycle::Restored
++    );
++    Ok(())
++}
++
++#[test]
++fn restore_through_the_port_reports_the_receipt() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let store = sandbox.store()?;
++    let snapshot = store.create_snapshot(&ctx()?, "sess-1", &root_str(&sandbox)?, 10)?;
++    store.capture_before_write("sess-1", &names(&["a.txt"]))?;
++    sandbox.write("a.txt", "agent edit")?;
++    store.freeze(&snapshot.snapshot_id)?;
++
++    let outcome = store.restore_snapshot(&ctx()?, &snapshot, &[])?;
++    assert_eq!(outcome.restored_files, 1);
++    assert_eq!(outcome.snapshot_id, snapshot.snapshot_id);
++    assert!(outcome.pre_restore_backup_id.starts_with("rr_"));
++    assert_eq!(outcome.verified_digest_sha256.len(), 64);
++    assert_eq!(sandbox.content("a.txt")?.as_deref(), Some("alpha"));
++    Ok(())
++}
++
++#[test]
++fn a_change_made_after_the_freeze_is_never_overwritten() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let store = sandbox.store()?;
++    let snapshot = store.create_snapshot(&ctx()?, "sess-1", &root_str(&sandbox)?, 10)?;
++    store.capture_before_write("sess-1", &names(&["a.txt", "c.txt"]))?;
++    sandbox.write("a.txt", "agent edit")?;
++    sandbox.write("c.txt", "agent edit")?;
++    store.freeze(&snapshot.snapshot_id)?;
++    sandbox.write("a.txt", "person edit after freeze")?;
++
++    let receipt = store.restore(&snapshot.snapshot_id, &[])?;
++    assert_eq!(receipt.changed_after_freeze, ["a.txt"]);
++    assert!(!receipt.is_complete());
++    assert_eq!(
++        sandbox.content("a.txt")?.as_deref(),
++        Some("person edit after freeze")
++    );
++    assert_eq!(sandbox.content("c.txt")?.as_deref(), Some("charlie"));
++
++    let incomplete = store.restore_snapshot(&ctx()?, &snapshot, &[]);
++    assert_eq!(
++        incomplete.err().map(|err| err.code),
++        Some("GRDR-LSTORE-0027".to_owned())
++    );
++    Ok(())
++}
++
++#[test]
++fn replaced_content_is_kept_before_a_restore_overwrites_it() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let store = sandbox.store()?;
++    let snapshot = store.create_snapshot(&ctx()?, "sess-1", &root_str(&sandbox)?, 10)?;
++    store.capture_before_write("sess-1", &names(&["a.txt"]))?;
++    sandbox.write("a.txt", "agent edit")?;
++    store.freeze(&snapshot.snapshot_id)?;
++
++    let receipt = store.restore(&snapshot.snapshot_id, &[])?;
++    let kept = receipt
++        .restored
++        .first()
++        .and_then(|done| done.replaced_sha256.as_deref())
++        .ok_or("restore kept nothing")?;
++    let blob = sandbox
++        .root
++        .join("store")
++        .join(&snapshot.snapshot_id)
++        .join("blobs")
++        .join(kept);
++    assert_eq!(fs::read_to_string(blob)?, "agent edit");
++    Ok(())
++}
++
++#[test]
++fn only_the_first_write_is_copied() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let store = sandbox.store()?;
++    let snapshot = store.create("sess-1", &sandbox.workspace(), 10)?;
++    store.capture("sess-1", &names(&["a.txt"]))?;
++    sandbox.write("a.txt", "first edit")?;
++    store.capture("sess-1", &names(&["a.txt"]))?;
++    sandbox.write("a.txt", "second edit")?;
++    store.freeze(&snapshot.snapshot_id)?;
++    store.restore(&snapshot.snapshot_id, &[])?;
++    assert_eq!(sandbox.content("a.txt")?.as_deref(), Some("alpha"));
++    Ok(())
++}
++
++#[test]
++fn a_file_changed_without_capture_is_reported_not_restored() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let store = sandbox.store()?;
++    let snapshot = store.create("sess-1", &sandbox.workspace(), 10)?;
++    sandbox.write("c.txt", "shell edit")?;
++    store.freeze(&snapshot.snapshot_id)?;
++
++    let receipt = store.restore(&snapshot.snapshot_id, &[])?;
++    let entry = receipt.not_restorable.first().ok_or("nothing reported")?;
++    assert_eq!(receipt.not_restorable.len(), 1);
++    assert_eq!(entry.path, "c.txt");
++    assert_eq!(entry.reason, NotRestorableReason::NoPriorContent);
++    assert_eq!(sandbox.content("c.txt")?.as_deref(), Some("shell edit"));
++    Ok(())
++}
++
++#[test]
++fn restore_can_be_limited_to_named_paths() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let store = sandbox.store()?;
++    let snapshot = store.create("sess-1", &sandbox.workspace(), 10)?;
++    store.capture("sess-1", &names(&["a.txt", "sub/b.txt"]))?;
++    sandbox.write("a.txt", "agent edit")?;
++    sandbox.write("sub/b.txt", "agent edit")?;
++    store.freeze(&snapshot.snapshot_id)?;
++
++    let receipt = store.restore(&snapshot.snapshot_id, &names(&["sub"]))?;
++    assert_eq!(receipt.restored.len(), 1);
++    assert_eq!(sandbox.content("sub/b.txt")?.as_deref(), Some("bravo"));
++    assert_eq!(sandbox.content("a.txt")?.as_deref(), Some("agent edit"));
++
++    let rest = store.restore(&snapshot.snapshot_id, &[])?;
++    assert_eq!(rest.restored.len(), 1);
++    assert_eq!(rest.unchanged, 1);
++    assert_eq!(sandbox.content("a.txt")?.as_deref(), Some("alpha"));
++    Ok(())
++}
++
++#[test]
++fn restore_needs_a_frozen_snapshot_and_a_frozen_snapshot_stops_recording() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let store = sandbox.store()?;
++    let snapshot = store.create("sess-1", &sandbox.workspace(), 10)?;
++    let early = store.restore(&snapshot.snapshot_id, &[]).err();
++    assert!(matches!(early, Some(BaselineError::WrongState { .. })));
++
++    store.freeze(&snapshot.snapshot_id)?;
++    let twice = store.freeze(&snapshot.snapshot_id).err();
++    assert!(matches!(twice, Some(BaselineError::WrongState { .. })));
++    let late = store.capture("sess-1", &names(&["a.txt"])).err();
++    assert!(matches!(late, Some(BaselineError::NoRecordingSnapshot)));
++    Ok(())
++}
++
++#[test]
++fn capture_refuses_what_it_cannot_keep() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    sandbox.write("big.bin", &"x".repeat(64))?;
++    let mut small = limits()?;
++    small.file_max_bytes = 32;
++    let store = sandbox.store_with(small)?;
++    store.create("sess-1", &sandbox.workspace(), 10)?;
++
++    let too_large = store.capture("sess-1", &names(&["big.bin"])).err();
++    assert!(matches!(
++        too_large,
++        Some(BaselineError::FileTooLarge { .. })
++    ));
++    for outside in ["../ws2/x", "/etc/passwd", "sub/../../x"] {
++        let err = store.capture("sess-1", &names(&[outside])).err();
++        assert!(matches!(err, Some(BaselineError::BadPath(_))), "{outside}");
++    }
++    let nothing = store.capture("sess-unknown", &names(&["a.txt"])).err();
++    assert!(matches!(nothing, Some(BaselineError::NoRecordingSnapshot)));
++    Ok(())
++}
++
++#[cfg(unix)]
++#[test]
++fn capture_refuses_a_symlink() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    std::os::unix::fs::symlink(
++        sandbox.workspace().join("a.txt"),
++        sandbox.workspace().join("link"),
++    )?;
++    let store = sandbox.store()?;
++    store.create("sess-1", &sandbox.workspace(), 10)?;
++    let err = store.capture("sess-1", &names(&["link"])).err();
++    assert!(matches!(err, Some(BaselineError::NotRegular(_))));
++    Ok(())
++}
++
++#[test]
++fn excluded_names_are_outside_the_snapshot() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let store = sandbox.store()?;
++    let snapshot = store.create("sess-1", &sandbox.workspace(), 10)?;
++    assert_eq!(snapshot.file_count, 3);
++    store.capture("sess-1", &names(&[".git/HEAD"]))?;
++    sandbox.write(".git/HEAD", "ref: agent")?;
++    store.freeze(&snapshot.snapshot_id)?;
++    let receipt = store.restore(&snapshot.snapshot_id, &[])?;
++    assert!(receipt.restored.is_empty());
++    assert_eq!(sandbox.content(".git/HEAD")?.as_deref(), Some("ref: agent"));
++    Ok(())
++}
++
++#[test]
++fn a_session_has_one_recording_snapshot_and_it_survives_a_restart() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let first = sandbox.store()?;
++    let snapshot = first.create("sess-1", &sandbox.workspace(), 10)?;
++    let again = first.create("sess-1", &sandbox.workspace(), 11).err();
++    assert!(matches!(again, Some(BaselineError::SessionHasSnapshot(_))));
++
++    let restarted = sandbox.store()?;
++    let duplicate = restarted.create("sess-1", &sandbox.workspace(), 12).err();
++    assert!(matches!(
++        duplicate,
++        Some(BaselineError::SessionHasSnapshot(_))
++    ));
++    restarted.capture("sess-1", &names(&["a.txt"]))?;
++    sandbox.write("a.txt", "agent edit")?;
++    restarted.freeze(&snapshot.snapshot_id)?;
++    restarted.restore(&snapshot.snapshot_id, &[])?;
++    assert_eq!(sandbox.content("a.txt")?.as_deref(), Some("alpha"));
++    Ok(())
++}
++
++#[test]
++fn a_snapshot_id_that_is_not_ours_is_refused() -> TestResult {
++    let sandbox = Sandbox::seeded()?;
++    let store = sandbox.store()?;
++    for id in [
++        "../store",
++        "wb_zz",
++        "",
++        "wb_0123456789abcdef0123456789abcdef",
++    ] {
++        let refused = store.restore(id, &[]).err();
++        assert!(matches!(refused, Some(BaselineError::Record(_))), "{id}");
++    }
++    Ok(())
++}
+diff --git a/docs/product/reference/_generated/error-codes.md b/docs/product/reference/_generated/error-codes.md
+index e0640822888016729deb6da64cd3383ec8473ade..66c89cad04f45b6aa08b4c0fbe0f5eab40644379 100644
+--- a/docs/product/reference/_generated/error-codes.md
++++ b/docs/product/reference/_generated/error-codes.md
+@@ -19,7 +19,7 @@ title: Registered Error Codes
+ 
+ # Registered Error Codes (`contracts/codes/registry.toml`)
+ 
+-Generated automatically from `contracts/codes/registry.toml` (748 registered codes).
++Generated automatically from `contracts/codes/registry.toml` (760 registered codes).
+ 
+ | Code | Owner Crate | Source File |
+ | --- | --- | --- |
+@@ -486,6 +486,18 @@ Generated automatically from `contracts/codes/registry.toml` (748 registered cod
+ | `GRDR-LSTORE-0017` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
+ | `GRDR-LSTORE-0018` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
+ | `GRDR-LSTORE-0019` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
++| `GRDR-LSTORE-0020` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0021` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0022` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0023` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0024` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0025` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0026` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0027` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0028` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0029` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0030` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
++| `GRDR-LSTORE-0031` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+ | `GRDR-MACSENS-0001` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
+ | `GRDR-MACSENS-0002` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
+ | `GRDR-MACSENS-0003` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
+diff --git a/programs/grdr-mcp/src/decision.rs b/programs/grdr-mcp/src/decision.rs
+index 92c08592e41bdba8dcacda9f58d3771271d90f09..a82cca1d7f7ac8eb269e6e8d7e49e8928b4f5663 100644
+--- a/programs/grdr-mcp/src/decision.rs
++++ b/programs/grdr-mcp/src/decision.rs
+@@ -181,8 +181,15 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
+     if let Some(ctrl) = controls
+         && receipt.verdict == Verdict::Allow
+         && (req_needs_snapshot || receipt_needs_snapshot)
+-        && let Err((rule_code, detail)) =
+-            ctrl.enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], receipt.verdict)
++        && let Err((rule_code, detail)) = ctrl.enforce_cow_snapshot_obligation(
++            &[ObligationKind::Snapshot],
++            receipt.verdict,
++            &ctx.session_id,
++            &[req
++                .target_hint
++                .clone()
++                .unwrap_or_else(|| attempt.target.clone())],
++        )
+     {
+         receipt.verdict = Verdict::Deny;
+         receipt.rule_id = Some(rule_code.to_owned());
+diff --git a/programs/grdr-mcp/src/egress_controls.rs b/programs/grdr-mcp/src/egress_controls.rs
+index 277021d6beb3a1dc8674a144f7c6d33f9a034cfd..24a7b0185d5a82c688dd896dbd3eaaaacd38dd0a 100644
+--- a/programs/grdr-mcp/src/egress_controls.rs
++++ b/programs/grdr-mcp/src/egress_controls.rs
+@@ -13,6 +13,7 @@ use grdr_llm_proto::egress_controls::{
+ };
+ use grdr_model::eval::ObligationKind;
+ use grdr_model::{ControlPointCaps, ObligationSupport, Verdict};
++use grdr_ports::WorkspaceCapturePort;
+ use serde_json::Value;
+ use zeroize::Zeroizing;
+ 
+@@ -20,6 +21,8 @@ use crate::McpBrokerError;
+ 
+ const HONEYTOKEN_HMAC_DOMAIN: &str = "grdr.mcp.decoy.honeytoken.v1";
+ const CLIPBOARD_HMAC_DOMAIN: &str = "grdr.mcp.clipboard.ui_act.v1";
++const SNAPSHOT_UNMET_REASON: &str =
++    "GRDR-MCP-0007: policy requires CoW snapshot obligation that MCP broker cannot enforce";
+ 
+ #[derive(Clone)]
+ struct ZeroizedHmacKey(Zeroizing<[u8; 32]>);
+@@ -29,6 +32,7 @@ pub struct McpRuntimeControls {
+     honeytokens: DecoyRegistry,
+     clipboard_hmac_key: ZeroizedHmacKey,
+     egress: EgressControls,
++    snapshot_capture: Option<Arc<dyn WorkspaceCapturePort>>,
+     pub control_point_caps: ControlPointCaps,
+ }
+ 
+@@ -64,6 +68,7 @@ impl McpRuntimeControls {
+             honeytokens,
+             clipboard_hmac_key: ZeroizedHmacKey(raw_key),
+             egress,
++            snapshot_capture: None,
+             control_point_caps,
+         })
+     }
+@@ -124,16 +129,39 @@ impl McpRuntimeControls {
+         self.control_point_caps.snapshot = support;
+     }
+ 
++    /// Makes the `snapshot` obligation satisfiable: from now on it is met only after `capture`
++    /// has copied the files the action is about to change (an empty target list needs only a
++    /// recording snapshot for the session).
++    pub fn attach_snapshot_capture(&mut self, capture: Arc<dyn WorkspaceCapturePort>) {
++        self.control_point_caps.snapshot = ObligationSupport::Supported;
++        self.snapshot_capture = Some(capture);
++    }
++
+     pub fn enforce_cow_snapshot_obligation(
+         &self,
+         obligations: &[ObligationKind],
+         verdict: Verdict,
++        session_id: &str,
++        targets: &[String],
+     ) -> Result<Verdict, (&'static str, String)> {
+-        enforce_snapshot_obligation(
++        let verdict = enforce_snapshot_obligation(
+             self.control_point_caps.snapshot,
+             obligations,
+             verdict,
+-            "GRDR-MCP-0007: policy requires CoW snapshot obligation that MCP broker cannot enforce",
+-        )
++            SNAPSHOT_UNMET_REASON,
++        )?;
++        if let Some(capture) = &self.snapshot_capture
++            && obligations.contains(&ObligationKind::Snapshot)
++        {
++            capture
++                .capture_before_write(session_id, targets)
++                .map_err(|err| {
++                    (
++                        "policy.obligation-unmet",
++                        format!("{SNAPSHOT_UNMET_REASON} ({})", err.code),
++                    )
++                })?;
++        }
++        Ok(verdict)
+     }
+ }
+diff --git a/programs/grdr-mcp/tests/snapshot_capture.rs b/programs/grdr-mcp/tests/snapshot_capture.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e7543f67f2c591c350100c6292eddc14daf9f8c
+--- /dev/null
++++ b/programs/grdr-mcp/tests/snapshot_capture.rs
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++#![allow(
++    clippy::panic_in_result_fn,
++    reason = "a failed assertion is how these tests fail"
++)]
++
++use std::error::Error;
++use std::sync::{Arc, Mutex};
++
++use grdr_core::policy::control_point_caps_without_hold;
++use grdr_mcp::egress_controls::McpRuntimeControls;
++use grdr_model::error::CODE_STORE_IO;
++use grdr_model::eval::ObligationKind;
++use grdr_model::{CodedError, ControlPoint, ObligationSupport, Verdict};
++use grdr_ports::WorkspaceCapturePort;
++
++#[derive(Debug, Default)]
++struct RecordingCapture {
++    calls: Mutex<Vec<(String, Vec<String>)>>,
++    refuse: bool,
++}
++
++impl WorkspaceCapturePort for RecordingCapture {
++    fn capture_before_write(&self, session_id: &str, targets: &[String]) -> Result<(), CodedError> {
++        self.calls
++            .lock()
++            .map_err(|_| CodedError::new(CODE_STORE_IO, "calls lock poisoned", "none"))?
++            .push((session_id.to_owned(), targets.to_vec()));
++        if self.refuse {
++            return Err(CodedError::new(CODE_STORE_IO, "no snapshot", "start one"));
++        }
++        Ok(())
++    }
++}
++
++fn controls() -> Result<McpRuntimeControls, Box<dyn Error>> {
++    let mut controls =
++        McpRuntimeControls::try_new(control_point_caps_without_hold(ControlPoint::McpBroker))?;
++    controls.set_snapshot_support(ObligationSupport::Unsupported);
++    Ok(controls)
++}
++
++fn enforce(controls: &McpRuntimeControls) -> Result<Verdict, (&'static str, String)> {
++    controls.enforce_cow_snapshot_obligation(
++        &[ObligationKind::Snapshot],
++        Verdict::Allow,
++        "sess-1",
++        &["src/lib.rs".to_owned()],
++    )
++}
++
++#[test]
++fn snapshot_obligation_is_unmet_until_a_capture_capability_is_attached()
++-> Result<(), Box<dyn Error>> {
++    let mut controls = controls()?;
++    let (rule, _) = enforce(&controls).unwrap_err();
++    assert_eq!(rule, "policy.obligation-unmet");
++
++    let capture = Arc::new(RecordingCapture::default());
++    controls.attach_snapshot_capture(capture.clone());
++    assert_eq!(enforce(&controls), Ok(Verdict::Allow));
++    assert_eq!(
++        *capture.calls.lock().unwrap(),
++        [("sess-1".to_owned(), vec!["src/lib.rs".to_owned()])]
++    );
++    Ok(())
++}
++
++#[test]
++fn a_refused_capture_keeps_the_obligation_unmet() -> Result<(), Box<dyn Error>> {
++    let mut controls = controls()?;
++    let capture = Arc::new(RecordingCapture {
++        refuse: true,
++        ..RecordingCapture::default()
++    });
++    controls.attach_snapshot_capture(capture);
++    let (rule, detail) = enforce(&controls).unwrap_err();
++    assert_eq!(rule, "policy.obligation-unmet");
++    assert!(detail.contains(CODE_STORE_IO));
++    Ok(())
++}
++
++#[test]
++fn nothing_is_captured_when_the_action_carries_no_snapshot_obligation() -> Result<(), Box<dyn Error>>
++{
++    let mut controls = controls()?;
++    let capture = Arc::new(RecordingCapture::default());
++    controls.attach_snapshot_capture(capture.clone());
++    let verdict = controls.enforce_cow_snapshot_obligation(&[], Verdict::Allow, "sess-1", &[]);
++    assert_eq!(verdict, Ok(Verdict::Allow));
++    assert!(capture.calls.lock().unwrap().is_empty());
++    Ok(())
++}
+diff --git a/programs/grdr-proxy/Cargo.toml b/programs/grdr-proxy/Cargo.toml
+index 8ae3fd43921e058f93e1ee047585835a11747069..ba7c8884eb0a164e93e3fb23649a3c3cfb69c454 100644
+--- a/programs/grdr-proxy/Cargo.toml
++++ b/programs/grdr-proxy/Cargo.toml
+@@ -27,6 +27,7 @@ grdr-model = { workspace = true }
+ grdr-os-clock = { workspace = true }
+ grdr-os-service = { workspace = true }
+ grdr-peer-os = { workspace = true }
++grdr-ports = { workspace = true }
+ grdr-schema = { workspace = true }
+ grdr-strings = { workspace = true }
+ grdr-wire = { workspace = true }
+diff --git a/programs/grdr-proxy/src/egress_controls.rs b/programs/grdr-proxy/src/egress_controls.rs
+index cc570548e3d0d1e22bbffe047f3f376cd6062dc7..63c3d78ff1eadff4fea09ba1a9e1a4ffbfda1241 100644
+--- a/programs/grdr-proxy/src/egress_controls.rs
++++ b/programs/grdr-proxy/src/egress_controls.rs
+@@ -14,6 +14,7 @@ use grdr_llm_proto::egress_controls::{
+ };
+ use grdr_model::eval::ObligationKind;
+ use grdr_model::{ControlPointCaps, ObligationSupport, SessionLabel, Verdict};
++use grdr_ports::WorkspaceCapturePort;
+ use serde::{Deserialize, Serialize};
+ use zeroize::Zeroizing;
+ 
+@@ -22,6 +23,8 @@ use crate::honeytoken::{HoneytokenMatcher, new_honeytoken_matcher, register_hone
+ 
+ const MAX_RETAINED_FINDINGS: usize = 1_024;
+ const CLIPBOARD_HMAC_DOMAIN: &str = "grdr.clipboard.ui_act.v1";
++const SNAPSHOT_UNMET_REASON: &str =
++    "GRDR-PROXY-0003: policy requires CoW snapshot obligation that control point cannot enforce";
+ 
+ #[derive(Clone)]
+ struct ZeroizedHmacKey(Zeroizing<[u8; 32]>);
+@@ -50,6 +53,7 @@ pub struct ProxyRuntimeControls {
+     honeytokens: Arc<HoneytokenMatcher>,
+     clipboard_hmac_key: ZeroizedHmacKey,
+     egress: EgressControls,
++    snapshot_capture: Option<Arc<dyn WorkspaceCapturePort>>,
+     pub control_point_caps: ControlPointCaps,
+     pub findings: Vec<ThreatFindingEvent>,
+ }
+@@ -74,6 +78,7 @@ impl ProxyRuntimeControls {
+             honeytokens: Arc::new(new_honeytoken_matcher()?),
+             clipboard_hmac_key: ZeroizedHmacKey(raw_key),
+             egress,
++            snapshot_capture: None,
+             control_point_caps,
+             findings: Vec::new(),
+         })
+@@ -176,17 +181,40 @@ impl ProxyRuntimeControls {
+         self.control_point_caps.snapshot = support;
+     }
+ 
++    /// Makes the `snapshot` obligation satisfiable: from now on it is met only after `capture`
++    /// has copied the files the action is about to change (an empty target list needs only a
++    /// recording snapshot for the session).
++    pub fn attach_snapshot_capture(&mut self, capture: Arc<dyn WorkspaceCapturePort>) {
++        self.control_point_caps.snapshot = ObligationSupport::Supported;
++        self.snapshot_capture = Some(capture);
++    }
++
+     pub fn enforce_cow_snapshot_obligation(
+         &self,
+         obligations: &[ObligationKind],
+         verdict: Verdict,
++        session_id: &str,
++        targets: &[String],
+     ) -> Result<Verdict, (&'static str, String)> {
+-        enforce_snapshot_obligation(
++        let verdict = enforce_snapshot_obligation(
+             self.control_point_caps.snapshot,
+             obligations,
+             verdict,
+-            "GRDR-PROXY-0003: policy requires CoW snapshot obligation that control point cannot enforce",
+-        )
++            SNAPSHOT_UNMET_REASON,
++        )?;
++        if let Some(capture) = &self.snapshot_capture
++            && obligations.contains(&ObligationKind::Snapshot)
++        {
++            capture
++                .capture_before_write(session_id, targets)
++                .map_err(|err| {
++                    (
++                        "policy.obligation-unmet",
++                        format!("{SNAPSHOT_UNMET_REASON} ({})", err.code),
++                    )
++                })?;
++        }
++        Ok(verdict)
+     }
+ 
+     pub fn record_phantom_misuse(
+diff --git a/programs/grdr-proxy/src/gateway.rs b/programs/grdr-proxy/src/gateway.rs
+index 6989933ffe4b66fa504f4e5f3dda83d610159891..7674a8e2b18c580370deed518e4f9cf00b99a8ba 100644
+--- a/programs/grdr-proxy/src/gateway.rs
++++ b/programs/grdr-proxy/src/gateway.rs
+@@ -274,8 +274,12 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
+             );
+         }
+         if req.requires_cow_snapshot
+-            && let Err((rule_code, detail)) =
+-                ctrl.enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
++            && let Err((rule_code, detail)) = ctrl.enforce_cow_snapshot_obligation(
++                &[ObligationKind::Snapshot],
++                Verdict::Allow,
++                &req.session_id,
++                std::slice::from_ref(&req.target),
++            )
+         {
+             drop(ctrl);
+             record_assurance(&state, &adapter_id, on_failure, true, false).await;
+@@ -380,11 +384,13 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
+             if final_verdict == Verdict::Allow
+                 && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
+                     || receipt.reason.contains("obligation:snapshot"))
+-                && let Err((rule_code, detail)) = state
+-                    .controls
+-                    .lock()
+-                    .await
+-                    .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
++                && let Err((rule_code, detail)) =
++                    state.controls.lock().await.enforce_cow_snapshot_obligation(
++                        &[ObligationKind::Snapshot],
++                        Verdict::Allow,
++                        &attempt.session_id,
++                        std::slice::from_ref(&attempt.target),
++                    )
+             {
+                 final_verdict = Verdict::Deny;
+                 reason = format!("{rule_code}: {detail}");
+diff --git a/programs/grdr-proxy/src/mcp_relay.rs b/programs/grdr-proxy/src/mcp_relay.rs
+index f63f6b5156d1f011ecab8ba5ae290f50c98eb1a2..f81526653d4a4d982b455336d086e01cc00df34d 100644
+--- a/programs/grdr-proxy/src/mcp_relay.rs
++++ b/programs/grdr-proxy/src/mcp_relay.rs
+@@ -198,11 +198,13 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
+     if final_verdict == Verdict::Allow
+         && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
+             || receipt.reason.contains("obligation:snapshot"))
+-        && let Err((rule_code, detail)) = state
+-            .controls
+-            .lock()
+-            .await
+-            .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
++        && let Err((rule_code, detail)) =
++            state.controls.lock().await.enforce_cow_snapshot_obligation(
++                &[ObligationKind::Snapshot],
++                Verdict::Allow,
++                &reg.session_id,
++                &[],
++            )
+     {
+         final_verdict = Verdict::Deny;
+         denial_reason = format!("{rule_code}: {detail}");
+diff --git a/programs/grdr-proxy/src/mitm_policy.rs b/programs/grdr-proxy/src/mitm_policy.rs
+index fb982f3df6a356f2e00dc7702ff28df339450a1f..8dbda8616b5a08963a3e16606a931240c86ba05e 100644
+--- a/programs/grdr-proxy/src/mitm_policy.rs
++++ b/programs/grdr-proxy/src/mitm_policy.rs
+@@ -225,11 +225,13 @@ pub(crate) async fn evaluate_and_prepare_mitm_request<C: ProxyDecisionClient + '
+     if final_verdict == Verdict::Allow
+         && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
+             || receipt.reason.contains("obligation:snapshot"))
+-        && let Err((rule_code, detail)) = state
+-            .controls
+-            .lock()
+-            .await
+-            .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
++        && let Err((rule_code, detail)) =
++            state.controls.lock().await.enforce_cow_snapshot_obligation(
++                &[ObligationKind::Snapshot],
++                Verdict::Allow,
++                &live_reg.session_id,
++                &[],
++            )
+     {
+         return Err(ProxyError::PolicyDenied(format!("{rule_code}: {detail}")));
+     }
+diff --git a/programs/grdr-proxy/src/router_forward.rs b/programs/grdr-proxy/src/router_forward.rs
+index 5b1234e0f70ca7072e6234499038d135b2e5e370..6b44112af36874b7eba29ce5962369f79e1dbe91 100644
+--- a/programs/grdr-proxy/src/router_forward.rs
++++ b/programs/grdr-proxy/src/router_forward.rs
+@@ -198,11 +198,13 @@ async fn handle_base_url<C: ProxyDecisionClient + 'static>(
+     if final_verdict == Verdict::Allow
+         && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
+             || receipt.reason.contains("obligation:snapshot"))
+-        && let Err((rule_code, detail)) = state
+-            .controls
+-            .lock()
+-            .await
+-            .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
++        && let Err((rule_code, detail)) =
++            state.controls.lock().await.enforce_cow_snapshot_obligation(
++                &[ObligationKind::Snapshot],
++                Verdict::Allow,
++                &reg.session_id,
++                &[],
++            )
+     {
+         final_verdict = Verdict::Deny;
+         denial_reason = format!("{rule_code}: {detail}");
+diff --git a/programs/grdr-proxy/tests/snapshot_capture.rs b/programs/grdr-proxy/tests/snapshot_capture.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9120a6cb5fc6c5fe9d7413b6d4e7852e0644c5a
+--- /dev/null
++++ b/programs/grdr-proxy/tests/snapshot_capture.rs
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++#![allow(
++    clippy::panic_in_result_fn,
++    reason = "a failed assertion is how these tests fail"
++)]
++
++use std::error::Error;
++use std::sync::{Arc, Mutex};
++
++use grdr_core::policy::control_point_caps_without_hold;
++use grdr_model::error::CODE_STORE_IO;
++use grdr_model::eval::ObligationKind;
++use grdr_model::{CodedError, ControlPoint, ObligationSupport, Verdict};
++use grdr_ports::WorkspaceCapturePort;
++use grdr_proxy::egress_controls::ProxyRuntimeControls;
++
++#[derive(Debug, Default)]
++struct RecordingCapture {
++    calls: Mutex<Vec<(String, Vec<String>)>>,
++    refuse: bool,
++}
++
++impl WorkspaceCapturePort for RecordingCapture {
++    fn capture_before_write(&self, session_id: &str, targets: &[String]) -> Result<(), CodedError> {
++        self.calls
++            .lock()
++            .map_err(|_| CodedError::new(CODE_STORE_IO, "calls lock poisoned", "none"))?
++            .push((session_id.to_owned(), targets.to_vec()));
++        if self.refuse {
++            return Err(CodedError::new(CODE_STORE_IO, "no snapshot", "start one"));
++        }
++        Ok(())
++    }
++}
++
++fn controls() -> Result<ProxyRuntimeControls, Box<dyn Error>> {
++    let mut controls =
++        ProxyRuntimeControls::try_new(control_point_caps_without_hold(ControlPoint::Proxy))?;
++    controls.set_snapshot_support(ObligationSupport::Unsupported);
++    Ok(controls)
++}
++
++fn enforce(controls: &ProxyRuntimeControls) -> Result<Verdict, (&'static str, String)> {
++    controls.enforce_cow_snapshot_obligation(
++        &[ObligationKind::Snapshot],
++        Verdict::Allow,
++        "sess-1",
++        &["src/lib.rs".to_owned()],
++    )
++}
++
++#[test]
++fn snapshot_obligation_is_unmet_until_a_capture_capability_is_attached()
++-> Result<(), Box<dyn Error>> {
++    let mut controls = controls()?;
++    let (rule, _) = enforce(&controls).unwrap_err();
++    assert_eq!(rule, "policy.obligation-unmet");
++
++    let capture = Arc::new(RecordingCapture::default());
++    controls.attach_snapshot_capture(capture.clone());
++    assert_eq!(enforce(&controls), Ok(Verdict::Allow));
++    assert_eq!(
++        *capture.calls.lock().unwrap(),
++        [("sess-1".to_owned(), vec!["src/lib.rs".to_owned()])]
++    );
++    Ok(())
++}
++
++#[test]
++fn a_refused_capture_keeps_the_obligation_unmet() -> Result<(), Box<dyn Error>> {
++    let mut controls = controls()?;
++    let capture = Arc::new(RecordingCapture {
++        refuse: true,
++        ..RecordingCapture::default()
++    });
++    controls.attach_snapshot_capture(capture);
++    let (rule, detail) = enforce(&controls).unwrap_err();
++    assert_eq!(rule, "policy.obligation-unmet");
++    assert!(detail.contains(CODE_STORE_IO));
++    Ok(())
++}
++
++#[test]
++fn nothing_is_captured_when_the_action_carries_no_snapshot_obligation() -> Result<(), Box<dyn Error>>
++{
++    let mut controls = controls()?;
++    let capture = Arc::new(RecordingCapture::default());
++    controls.attach_snapshot_capture(capture.clone());
++    let verdict = controls.enforce_cow_snapshot_obligation(&[], Verdict::Allow, "sess-1", &[]);
++    assert_eq!(verdict, Ok(Verdict::Allow));
++    assert!(capture.calls.lock().unwrap().is_empty());
++    Ok(())
++}

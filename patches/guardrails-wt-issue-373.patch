@@ -1,0 +1,4557 @@
+# worktree: E:/guardrails-wt/issue-373
+# branch: refactor/373-agent-catalogue-fields
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-373.patch
+diff --git a/Cargo.lock b/Cargo.lock
+index c2805605ea29c7a2d66a8692b45b69f7ec4f42dd..882135c3782caaaa4415850d3955ac245ba2627b 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3531,6 +3531,7 @@ dependencies = [
+  "grdr-discover",
+  "grdr-egress",
+  "grdr-export",
++ "grdr-fastpath",
+  "grdr-identity",
+  "grdr-integrations",
+  "grdr-jobs",
+diff --git a/contracts/agent-literals-allow.toml b/contracts/agent-literals-allow.toml
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6a7442beac6099316e308278875a7d6ad46549a
+--- /dev/null
++++ b/contracts/agent-literals-allow.toml
+@@ -0,0 +1,52 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: The Guardrails ADR Authors
++# ARCH-018 exceptions (scripts/agent-literals.mjs). Each [[allow]] entry names a source file that
++# holds a catalogue agent id as a string literal, why that is acceptable, and pins the exact ids
++# and how many there are: scripts/check-architecture.mjs and the commit gate fail when a listed
++# file gains a literal and when it loses one without the entry being lowered, so this list only
++# shrinks. An entry with an `owner` is debt that issue removes. An entry without one is a word
++# that is also an agent id but is not an agent reference; it stays.
++schema = "grdr.agent-literals-allow.v1"
++
++[[allow]]
++path = "crates/grdr-core/src/analyze/cmd_posix_word.rs"
++reason = "the shell keyword `continue`, not the agent of that id"
++values = ["continue"]
++count = 1
++
++[[allow]]
++path = "crates/grdr-model/src/activity/lens.rs"
++reason = "the word `cursor` as a paging cursor, not the agent of that id"
++values = ["cursor"]
++count = 1
++
++[[allow]]
++path = "crates/grdr-schema/src/registry.rs"
++reason = "the protobuf field name `cursor`, not the agent of that id"
++values = ["cursor"]
++count = 1
++
++[[allow]]
++path = "programs/grdr-server/src/pollers/run.rs"
++reason = "the serde tag `cursor` of a poller cursor, not the agent of that id"
++values = ["cursor"]
++count = 1
++
++[[allow]]
++path = "crates/grdr-ui-model/src/demo.rs"
++reason = "sample screens behind the `demo` feature, never in a release build"
++values = ["claude-code", "cursor"]
++count = 4
++
++[[allow]]
++path = "programs/grdr-server/src/demo_devices.rs"
++reason = "development seed data behind the `demo-seed` feature, refused in a release build"
++values = ["claude-code", "cursor", "codex"]
++count = 4
++
++[[allow]]
++path = "crates/grdr-integrations/src/importers.rs"
++owner = "#1296"
++reason = "the settings importer labels what it reads with the agent it reads"
++values = ["claude-code"]
++count = 1
+diff --git a/contracts/codes/registry.toml b/contracts/codes/registry.toml
+index 8537d482886920fbb36ca223909b5064d1a6e68f..bd5c6d07fe306ef56255dc3a6c30100cffb42ea6 100644
+--- a/contracts/codes/registry.toml
++++ b/contracts/codes/registry.toml
+@@ -142,6 +142,8 @@ GRDR-CLI-0003 = { owner = "grdr", file = "programs/grdr/src/runner.rs" }
+ GRDR-CLI-0004 = { owner = "grdr", file = "programs/grdr/src/hook.rs" }
+ GRDR-CLI-0005 = { owner = "grdr", file = "programs/grdr/src/server_preflight.rs" }
+ GRDR-CLI-0006 = { owner = "grdr", file = "programs/grdr/src/check.rs" }
++GRDR-CLI-0007 = { owner = "grdr", file = "programs/grdr/src/agent_select.rs" }
++GRDR-CLI-0008 = { owner = "grdr", file = "programs/grdr/src/agent_select.rs" }
+ GRDR-CLOCK-0001 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
+ GRDR-CLOCK-0002 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
+ GRDR-CLOCK-0003 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
+diff --git a/crates/grdr-agents/src/catalogue.rs b/crates/grdr-agents/src/catalogue.rs
+index 4e1744d79233f3c67cc2444d84aee5f823bb2b5a..2883bae16648fe7b1f7bf52b07d45697a1877468 100644
+--- a/crates/grdr-agents/src/catalogue.rs
++++ b/crates/grdr-agents/src/catalogue.rs
+@@ -163,6 +163,20 @@ pub enum SandboxDelegation {
+     WrapAgent,
+ }
+ 
++/// What Guardrails sets for an agent that signs in with its own vendor login: environment
++/// variables for its process and flags for its command line.
++#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub struct VendorLoginHandoff {
++    pub env: BTreeMap<String, String>,
++    pub flags: Vec<String>,
++}
++
++/// How Guardrails hands an agent its model credential, by credential mode.
++#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub struct ModelCredentialHandoff {
++    pub vendor_login: VendorLoginHandoff,
++}
++
+ /// Whether macOS containment delegates to the agent's own sandbox (`docs/design/09`).
+ #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct MacosSandbox {
+@@ -181,6 +195,7 @@ pub struct AgentManifest {
+     pub support_tier: AgentSupportTier,
+     pub icon: AgentIcon,
+     pub macos_sandbox: MacosSandbox,
++    pub model_credential: ModelCredentialHandoff,
+     pub surfaces: Vec<String>,
+     pub declared_action_classes: Vec<String>,
+     pub containment_default: String,
+diff --git a/crates/grdr-agents/src/catalogue_keys.rs b/crates/grdr-agents/src/catalogue_keys.rs
+index 59b502af07b730ca911c3f5687e5282bf5d96f4f..ff5bbef3b32ffc9584f170eec62a69ef13af6f63 100644
+--- a/crates/grdr-agents/src/catalogue_keys.rs
++++ b/crates/grdr-agents/src/catalogue_keys.rs
+@@ -9,11 +9,12 @@ use std::collections::BTreeMap;
+ use grdr_discover::yaml::YamlValue;
+ use grdr_model::CodedError;
+ 
++use crate::catalogue_model_cred::{MODEL_CREDENTIAL_KEYS, VENDOR_LOGIN_KEYS};
+ use crate::catalogue_parse::cat_err;
+ 
+ pub const CATALOGUE_SCHEMA: &str = "grdr.catalogue/v1alpha1";
+ 
+-const TOP_KEYS: [&str; 16] = [
++const TOP_KEYS: [&str; 17] = [
+     "schema",
+     "id",
+     "aliases",
+@@ -24,6 +25,7 @@ const TOP_KEYS: [&str; 16] = [
+     "support_tier",
+     "icon",
+     "macos_sandbox",
++    "model_credential",
+     "surfaces",
+     "declared_action_classes",
+     "containment_default",
+@@ -103,6 +105,7 @@ pub(crate) fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<()
+     for (block, keys) in [
+         ("icon", &ICON_KEYS[..]),
+         ("macos_sandbox", &MACOS_SANDBOX_KEYS[..]),
++        ("model_credential", &MODEL_CREDENTIAL_KEYS[..]),
+         ("routes", &ROUTES_KEYS[..]),
+         ("hook", &HOOK_KEYS[..]),
+     ] {
+@@ -116,6 +119,7 @@ pub(crate) fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<()
+                 ("artifacts", &ARTIFACT_KEYS),
+             ],
+             "hook" => &[("mdm_ids", &MDM_KEYS)],
++            "model_credential" => &[("vendor_login", &VENDOR_LOGIN_KEYS)],
+             _ => &[],
+         };
+         for (child, child_keys) in children {
+diff --git a/crates/grdr-agents/src/catalogue_model_cred.rs b/crates/grdr-agents/src/catalogue_model_cred.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a12377c295e7008375471aa79ce44f82c88f7362
+--- /dev/null
++++ b/crates/grdr-agents/src/catalogue_model_cred.rs
+@@ -0,0 +1,85 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The `model_credential` block of a catalogue agent entry: how Guardrails hands an agent its
++//! model credential.
++
++use std::collections::BTreeMap;
++
++use grdr_discover::yaml::YamlValue;
++use grdr_model::CodedError;
++
++use crate::catalogue::{ModelCredentialHandoff, VendorLoginHandoff};
++use crate::catalogue_parse::{cat_err, clean_str_list};
++
++pub(crate) const MODEL_CREDENTIAL_KEYS: [&str; 1] = ["vendor_login"];
++pub(crate) const VENDOR_LOGIN_KEYS: [&str; 2] = ["env", "flags"];
++
++pub(crate) fn parse_model_credential(
++    m: &BTreeMap<String, YamlValue>,
++    id: &str,
++) -> Result<ModelCredentialHandoff, CodedError> {
++    let Some(block) = m.get("model_credential").and_then(YamlValue::as_map) else {
++        return Ok(ModelCredentialHandoff::default());
++    };
++    let Some(login) = block.get("vendor_login").and_then(YamlValue::as_map) else {
++        return Ok(ModelCredentialHandoff::default());
++    };
++    Ok(ModelCredentialHandoff {
++        vendor_login: VendorLoginHandoff {
++            env: parse_handoff_env(login, id)?,
++            flags: clean_str_list(login, "flags", "GRDR-AGENTS-0004")?,
++        },
++    })
++}
++
++fn parse_handoff_env(
++    login: &BTreeMap<String, YamlValue>,
++    id: &str,
++) -> Result<BTreeMap<String, String>, CodedError> {
++    let Some(env) = login.get("env") else {
++        return Ok(BTreeMap::new());
++    };
++    let map = env.as_map().ok_or_else(|| {
++        cat_err(
++            "GRDR-AGENTS-0004",
++            format!("agent `{id}`: `model_credential.vendor_login.env` must be a YAML map"),
++        )
++    })?;
++    let mut out = BTreeMap::new();
++    for (name, value) in map {
++        if !is_env_name(name) {
++            return Err(cat_err(
++                "GRDR-AGENTS-0004",
++                format!("agent `{id}` names invalid vendor login environment variable `{name}`"),
++            ));
++        }
++        let text = match value {
++            YamlValue::Str(s) => s.clone(),
++            YamlValue::Int(n) => n.to_string(),
++            YamlValue::Bool(b) => b.to_string(),
++            _ => {
++                return Err(cat_err(
++                    "GRDR-AGENTS-0004",
++                    format!("agent `{id}`: vendor login variable `{name}` must be a scalar"),
++                ));
++            }
++        };
++        if text.chars().any(char::is_control) {
++            return Err(cat_err(
++                "GRDR-AGENTS-0004",
++                format!("agent `{id}`: vendor login variable `{name}` holds a control character"),
++            ));
++        }
++        out.insert(name.clone(), text);
++    }
++    Ok(out)
++}
++
++fn is_env_name(name: &str) -> bool {
++    !name.is_empty()
++        && !name.starts_with(|c: char| c.is_ascii_digit())
++        && name
++            .bytes()
++            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
++}
+diff --git a/crates/grdr-agents/src/catalogue_parse.rs b/crates/grdr-agents/src/catalogue_parse.rs
+index 427fa66911e9a8dc7e70e8a9ff0f6b15c2b530ce..8fc393fbbf80937526d6b9f27a7174cea493ae91 100644
+--- a/crates/grdr-agents/src/catalogue_parse.rs
++++ b/crates/grdr-agents/src/catalogue_parse.rs
+@@ -16,6 +16,7 @@ use crate::catalogue::{
+     SandboxDelegation, TimeoutUnit,
+ };
+ use crate::catalogue_keys::check_entry_keys;
++use crate::catalogue_model_cred::parse_model_credential;
+ use crate::fs_safe;
+ use crate::hook_dialects::HookResponseFormat;
+ 
+@@ -284,6 +285,7 @@ pub(crate) fn parse_agent_map(
+         support_tier: parse_support_tier(m, &id)?,
+         icon: parse_icon(m)?,
+         macos_sandbox: parse_macos_sandbox(m, &id)?,
++        model_credential: parse_model_credential(m, &id)?,
+         id,
+         aliases: str_list(m, "aliases"),
+         name: req_str(m, "name", "GRDR-AGENTS-0004")?,
+diff --git a/crates/grdr-agents/src/hook_codec.rs b/crates/grdr-agents/src/hook_codec.rs
+index 9c194a0ba1096ca1b24adb7ed1bfb971ab36ef65..beebedc5249f321d99d452a63fe3662668991de2 100644
+--- a/crates/grdr-agents/src/hook_codec.rs
++++ b/crates/grdr-agents/src/hook_codec.rs
+@@ -9,7 +9,7 @@ use std::sync::OnceLock;
+ use jiff::Timestamp;
+ use serde_json::{Map, Value};
+ 
+-use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
++use grdr_model::{ActionAttempt, ActionClass, ControlPoint, UNATTRIBUTED_AGENT};
+ 
+ use crate::catalogue::{AgentCatalogue, AgentManifest, HookFormat};
+ use crate::hook_dialects::{
+@@ -17,8 +17,6 @@ use crate::hook_dialects::{
+ };
+ 
+ const MAX_HOOK_STDIN_BYTES: usize = 1_048_576;
+-/// The agent name of a payload no catalogue agent can be told apart by.
+-const UNATTRIBUTED_AGENT: &str = "unknown-agent";
+ static EMBEDDED_CODEC_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
+ 
+ struct ExtractedHookFields {
+diff --git a/crates/grdr-agents/src/importers.rs b/crates/grdr-agents/src/importers.rs
+index 9121f3d0e61bd4a4ea346fdaa4b411ca2f4b6b48..bbfc5d42d8abb8c4b78a3ca80a407c5b539244dd 100644
+--- a/crates/grdr-agents/src/importers.rs
++++ b/crates/grdr-agents/src/importers.rs
+@@ -12,7 +12,7 @@ use serde_json::Value;
+ 
+ use crate::catalogue::{
+     AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
+-    HookSpec, MacosSandbox, validate_slug_id,
++    HookSpec, MacosSandbox, ModelCredentialHandoff, validate_slug_id,
+ };
+ 
+ const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
+@@ -349,6 +349,7 @@ fn manifest_from_imported(
+         support_tier: AgentSupportTier::Tier2,
+         icon: AgentIcon::default(),
+         macos_sandbox: MacosSandbox::default(),
++        model_credential: ModelCredentialHandoff::default(),
+         surfaces: vec!["cli".into()],
+         declared_action_classes: vec!["exec".into(), "file.read".into()],
+         containment_default: "watch".into(),
+diff --git a/crates/grdr-agents/src/install.rs b/crates/grdr-agents/src/install.rs
+index 739424a1a0173da0eb2c86ad3ccd42331b35b41b..d50942824d1c9ce25db282e4f75560a0d4a00536 100644
+--- a/crates/grdr-agents/src/install.rs
++++ b/crates/grdr-agents/src/install.rs
+@@ -80,24 +80,6 @@ pub struct HookDryRunDiff {
+ }
+ 
+ impl HookTargetKind {
+-    #[allow(
+-        non_upper_case_globals,
+-        reason = "preserves API compatibility for existing HookTargetKind::ClaudeCode callers while P14 manifests drive targets dynamically"
+-    )]
+-    pub const ClaudeCode: Self = Self(Cow::Borrowed("claude-code"));
+-
+-    #[allow(
+-        non_upper_case_globals,
+-        reason = "preserves API compatibility for existing HookTargetKind::Cursor callers"
+-    )]
+-    pub const Cursor: Self = Self(Cow::Borrowed("cursor"));
+-
+-    #[allow(
+-        non_upper_case_globals,
+-        reason = "preserves API compatibility for existing HookTargetKind::Gemini callers"
+-    )]
+-    pub const Gemini: Self = Self(Cow::Borrowed("gemini-cli"));
+-
+     pub fn from_name(raw: &str) -> Result<Self, String> {
+         let cat = embedded_catalogue()?;
+         Self::from_name_with_catalogue(raw, cat)
+@@ -497,6 +479,10 @@ fn embedded_catalogue() -> Result<&'static AgentCatalogue, String> {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    fn target(name: &str) -> HookTargetKind {
++        HookTargetKind::from_name(name).unwrap()
++    }
+     use crate::test_fs::TestLocalFs;
+     use std::fs;
+ 
+@@ -512,12 +498,12 @@ mod tests {
+         fs::write(&settings_path, original_raw).unwrap();
+ 
+         let before_status =
+-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestLocalFs).unwrap();
++            hook_status(target("claude-code"), &home, "grdr-hook", &TestLocalFs).unwrap();
+         assert_eq!(before_status.state, HookInstallState::NotConfigured);
+         assert!(!before_status.installed);
+ 
+         let dry = install_hook_in_state_dir(
+-            HookTargetKind::ClaudeCode,
++            target("claude-code"),
+             &home,
+             &state_dir,
+             "grdr-hook",
+@@ -530,7 +516,7 @@ mod tests {
+         assert!(!dry.journal_path.exists());
+ 
+         let applied = install_hook_in_state_dir(
+-            HookTargetKind::ClaudeCode,
++            target("claude-code"),
+             &home,
+             &state_dir,
+             "grdr-hook",
+@@ -547,12 +533,12 @@ mod tests {
+         assert!(applied.journal_path.is_file());
+ 
+         let after_status =
+-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestLocalFs).unwrap();
++            hook_status(target("claude-code"), &home, "grdr-hook", &TestLocalFs).unwrap();
+         assert_eq!(after_status.state, HookInstallState::Effective);
+         assert!(after_status.installed);
+ 
+         let again = install_hook_in_state_dir(
+-            HookTargetKind::ClaudeCode,
++            target("claude-code"),
+             &home,
+             &state_dir,
+             "grdr-hook",
+@@ -563,7 +549,7 @@ mod tests {
+         assert_eq!(again.outcome, InstallOutcome::AlreadyInstalled);
+ 
+         let removed = uninstall_hook_in_state_dir(
+-            HookTargetKind::ClaudeCode,
++            target("claude-code"),
+             &home,
+             &state_dir,
+             None,
+@@ -575,7 +561,7 @@ mod tests {
+         assert!(!applied.journal_path.exists());
+ 
+         let final_status =
+-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestLocalFs).unwrap();
++            hook_status(target("claude-code"), &home, "grdr-hook", &TestLocalFs).unwrap();
+         assert_eq!(final_status.state, HookInstallState::NotConfigured);
+         assert!(!final_status.installed);
+ 
+@@ -587,7 +573,7 @@ mod tests {
+         let home = std::env::temp_dir().join(format!("grdr-inst-cur-{}", uuid::Uuid::now_v7()));
+         let state_dir = home.join(".local").join("state").join("grdr");
+         let installed = install_hook_in_state_dir(
+-            HookTargetKind::Cursor,
++            target("cursor"),
+             &home,
+             &state_dir,
+             "grdr-hook",
+@@ -599,14 +585,9 @@ mod tests {
+         assert!(installed.config_path.is_file());
+         assert!(installed.journal_path.starts_with(&state_dir));
+ 
+-        let removed = uninstall_hook_in_state_dir(
+-            HookTargetKind::Cursor,
+-            &home,
+-            &state_dir,
+-            None,
+-            &TestLocalFs,
+-        )
+-        .unwrap();
++        let removed =
++            uninstall_hook_in_state_dir(target("cursor"), &home, &state_dir, None, &TestLocalFs)
++                .unwrap();
+         assert_eq!(removed.outcome, InstallOutcome::Applied);
+         assert!(!installed.config_path.exists());
+         assert!(!installed.journal_path.exists());
+diff --git a/crates/grdr-agents/src/lib.rs b/crates/grdr-agents/src/lib.rs
+index b12ff844a4b41d748a41404c13ec29d13830eda7..2da55443808094ddca089f1fc2bd57d9163c44ef 100644
+--- a/crates/grdr-agents/src/lib.rs
++++ b/crates/grdr-agents/src/lib.rs
+@@ -14,6 +14,7 @@ pub mod canary;
+ mod canary_exec;
+ pub mod catalogue;
+ mod catalogue_keys;
++mod catalogue_model_cred;
+ mod catalogue_parse;
+ pub mod cred_inventory;
+ pub mod derived_lists;
+@@ -63,8 +64,8 @@ pub use canary::{
+ pub use catalogue::{
+     AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentIcon, AgentManifest,
+     AgentRoutes, AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest,
+-    EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
+-    SandboxDelegation, TimeoutUnit,
++    EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox, MdmIds,
++    ModelCredentialHandoff, NativeSandbox, SandboxDelegation, TimeoutUnit, VendorLoginHandoff,
+ };
+ pub use discover::{
+     FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
+diff --git a/crates/grdr-agents/tests/model_credential_tests.rs b/crates/grdr-agents/tests/model_credential_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d52f34f76e96e5aacf8c3977c39b2710d717b66c
+--- /dev/null
++++ b/crates/grdr-agents/tests/model_credential_tests.rs
+@@ -0,0 +1,141 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! An agent entry declares its native sandbox and how it takes a model credential, and the
++//! catalogue reports both with no code change.
++
++use grdr_agents::{AgentCatalogue, NativeSandbox, SandboxDelegation};
++
++const FIXTURE: &str = "schema: grdr.catalogue/v1alpha1
++id: acme-agent
++name: Acme Agent
++macos_sandbox:
++  native_sandbox: seatbelt
++  delegation_mode: delegate
++model_credential:
++  vendor_login:
++    env:
++      ACME_AGENT_LOGIN: \"1\"
++      ACME_AGENT_REGION: eu
++    flags: [--sign-in, --browser]
++routes:
++  binaries: [acme]
++hook:
++  supported: false
++";
++
++const BARE_FIXTURE: &str = "schema: grdr.catalogue/v1alpha1
++id: bare-agent
++name: Bare Agent
++routes:
++  binaries: [bare]
++hook:
++  supported: false
++";
++
++fn parse(yaml: &str) -> Result<grdr_agents::AgentManifest, String> {
++    AgentCatalogue::parse_agent_yaml(yaml).map_err(|e| e.message)
++}
++
++#[test]
++fn a_declared_agent_gets_its_native_sandbox_and_vendor_login_handoff() {
++    let agent = parse(FIXTURE).expect("fixture parses");
++    assert_eq!(agent.macos_sandbox.native_sandbox, NativeSandbox::Seatbelt);
++    assert_eq!(
++        agent.macos_sandbox.delegation_mode,
++        SandboxDelegation::Delegate
++    );
++    let login = &agent.model_credential.vendor_login;
++    assert_eq!(
++        login.env.get("ACME_AGENT_LOGIN").map(String::as_str),
++        Some("1")
++    );
++    assert_eq!(
++        login.env.get("ACME_AGENT_REGION").map(String::as_str),
++        Some("eu")
++    );
++    assert_eq!(
++        login.flags,
++        vec!["--sign-in".to_owned(), "--browser".to_owned()]
++    );
++}
++
++#[test]
++fn an_agent_with_no_model_credential_block_hands_over_nothing() {
++    let agent = parse(BARE_FIXTURE).expect("entry without the block parses");
++    assert!(agent.model_credential.vendor_login.env.is_empty());
++    assert!(agent.model_credential.vendor_login.flags.is_empty());
++    assert_eq!(agent.macos_sandbox.native_sandbox, NativeSandbox::None);
++}
++
++#[test]
++fn the_shipped_entries_declare_their_vendor_login_handoff() {
++    let catalogue = AgentCatalogue::embedded().expect("embedded catalogue");
++    let with_env: Vec<_> = catalogue
++        .agents()
++        .iter()
++        .filter(|a| !a.model_credential.vendor_login.env.is_empty())
++        .map(|a| a.id.as_str())
++        .collect();
++    let with_flags: Vec<_> = catalogue
++        .agents()
++        .iter()
++        .filter(|a| !a.model_credential.vendor_login.flags.is_empty())
++        .map(|a| a.id.as_str())
++        .collect();
++    assert_eq!(with_env, vec!["claude-code"]);
++    assert_eq!(with_flags, vec!["codex"]);
++    let claude = catalogue.resolve("claude-code").expect("claude-code");
++    assert_eq!(
++        claude
++            .model_credential
++            .vendor_login
++            .env
++            .get("CLAUDE_CODE_USE_OAUTH")
++            .map(String::as_str),
++        Some("1")
++    );
++}
++
++#[test]
++fn an_unknown_field_in_the_block_is_refused() {
++    let yaml = FIXTURE.replace(
++        "    flags: [--sign-in, --browser]",
++        "    flagz: [--sign-in]",
++    );
++    assert!(
++        parse(&yaml)
++            .unwrap_err()
++            .contains("model_credential.vendor_login.flagz")
++    );
++    let yaml = FIXTURE.replace("  vendor_login:", "  api_key_login:");
++    assert!(
++        parse(&yaml)
++            .unwrap_err()
++            .contains("model_credential.api_key_login")
++    );
++}
++
++#[test]
++fn an_environment_name_that_is_not_an_environment_name_is_refused() {
++    for bad in ["acme login", "1ACME", "acme_lower", "ACME;RM"] {
++        let yaml = FIXTURE.replace("ACME_AGENT_REGION", bad);
++        assert!(
++            parse(&yaml)
++                .unwrap_err()
++                .contains("invalid vendor login environment variable"),
++            "{bad}"
++        );
++    }
++}
++
++#[test]
++fn a_vendor_login_env_that_is_not_a_map_or_holds_a_nested_value_is_refused() {
++    let yaml = FIXTURE.replace(
++        "    env:\n      ACME_AGENT_LOGIN: \"1\"\n      ACME_AGENT_REGION: eu\n",
++        "    env: [ACME_AGENT_LOGIN]\n",
++    );
++    assert!(parse(&yaml).unwrap_err().contains("must be a YAML map"));
++    let yaml = FIXTURE.replace("ACME_AGENT_REGION: eu", "ACME_AGENT_REGION: [eu]");
++    assert!(parse(&yaml).unwrap_err().contains("must be a scalar"));
++}
+diff --git a/crates/grdr-agents/tests/p14_catalogue_tests.rs b/crates/grdr-agents/tests/p14_catalogue_tests.rs
+index 8a0f97446d1ce8db9fabf90ad6a1a3dc4eb21c87..5a3df2b648f295a476f941313a583c0bcf29be7d 100644
+--- a/crates/grdr-agents/tests/p14_catalogue_tests.rs
++++ b/crates/grdr-agents/tests/p14_catalogue_tests.rs
+@@ -89,6 +89,10 @@ impl LocalFsPort for TestFs {
+     }
+ }
+ 
++fn target(name: &str) -> HookTargetKind {
++    HookTargetKind::from_name(name).unwrap()
++}
++
+ fn repo_root() -> PathBuf {
+     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+         .parent()
+@@ -436,7 +440,7 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
+     let root = std::env::temp_dir().join(format!("grdr-timeout-{}", uuid::Uuid::now_v7()));
+     let state_dir = root.join(".local/state/grdr");
+     let dry = install_hook_in_state_dir(
+-        HookTargetKind::ClaudeCode,
++        target("claude-code"),
+         &root,
+         &state_dir,
+         "grdr-hook",
+@@ -451,7 +455,7 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
+     assert_eq!(rounding.written_ms, 1000);
+     assert!(dry.preview_json.contains("\"timeout\": 1"));
+     let cursor = install_hook_in_state_dir(
+-        HookTargetKind::Cursor,
++        target("cursor"),
+         &root,
+         &state_dir,
+         "grdr-hook",
+@@ -510,7 +514,7 @@ fn multi_harness_hook_install_supports_codex_copilot_and_windsurf() {
+     assert_eq!(missed.health, HookHealthState::NotConfigured);
+ 
+     install_hook_in_state_dir(
+-        HookTargetKind::ClaudeCode,
++        target("claude-code"),
+         &root,
+         &state_dir,
+         "grdr-hook",
+@@ -664,7 +668,7 @@ fn journal_sha_mismatch_preserves_user_edits_and_custom_root_key_installs() {
+     fs::write(&cfg_path, "{\n  \"model\": \"keep-me\"\n}\n").unwrap();
+ 
+     install_hook_in_state_dir(
+-        HookTargetKind::ClaudeCode,
++        target("claude-code"),
+         &root,
+         &state_dir,
+         "grdr-hook",
+@@ -679,9 +683,8 @@ fn journal_sha_mismatch_preserves_user_edits_and_custom_root_key_installs() {
+     );
+     fs::write(&cfg_path, edited).unwrap();
+ 
+-    let un =
+-        uninstall_hook_in_state_dir(HookTargetKind::ClaudeCode, &root, &state_dir, None, &TestFs)
+-            .unwrap();
++    let un = uninstall_hook_in_state_dir(target("claude-code"), &root, &state_dir, None, &TestFs)
++        .unwrap();
+     assert_eq!(un.outcome, InstallOutcome::Applied);
+     let after = fs::read_to_string(&cfg_path).unwrap();
+     assert!(after.contains("\"userAdded\": true"));
+@@ -828,7 +831,7 @@ fn symlink_config_or_catalogue_file_is_rejected_without_following() {
+     symlink(&victim, root.join(".claude/settings.json")).unwrap();
+ 
+     let err = install_hook_in_state_dir(
+-        HookTargetKind::ClaudeCode,
++        target("claude-code"),
+         &root,
+         &state_dir,
+         "grdr-hook",
+@@ -957,7 +960,7 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
+     // Custom hook_command is persisted in journal, detected, and stripped even post-edit.
+     let custom_cmd = "/opt/custom/acme-hook";
+     install_hook_in_state_dir(
+-        HookTargetKind::Cursor,
++        target("cursor"),
+         &root,
+         &state_dir,
+         custom_cmd,
+@@ -966,13 +969,13 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
+     )
+     .unwrap();
+     assert_eq!(
+-        recorded_hook_command(&HookTargetKind::Cursor, &state_dir, &TestFs)
++        recorded_hook_command(&target("cursor"), &state_dir, &TestFs)
+             .unwrap()
+             .as_deref(),
+         Some(custom_cmd)
+     );
+     assert!(
+-        grdr_agents::hook_status(HookTargetKind::Cursor, &root, custom_cmd, &TestFs)
++        grdr_agents::hook_status(target("cursor"), &root, custom_cmd, &TestFs)
+             .unwrap()
+             .installed
+     );
+@@ -983,8 +986,7 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
+             .replacen('{', "{\"userFlag\": true,", 1);
+     fs::write(&cursor_cfg, modified_cursor).unwrap();
+     let removed_custom =
+-        uninstall_hook_in_state_dir(HookTargetKind::Cursor, &root, &state_dir, None, &TestFs)
+-            .unwrap();
++        uninstall_hook_in_state_dir(target("cursor"), &root, &state_dir, None, &TestFs).unwrap();
+     assert_eq!(removed_custom.outcome, InstallOutcome::Applied);
+     let post_uninstall = fs::read_to_string(&cursor_cfg).unwrap();
+     assert!(post_uninstall.contains("userFlag"));
+@@ -1208,7 +1210,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+     let state_dir = root.join("state");
+     fs::create_dir_all(root.join(".claude")).unwrap();
+     install_hook_in_state_dir(
+-        HookTargetKind::ClaudeCode,
++        target("claude-code"),
+         &root,
+         &state_dir,
+         "grdr-hook",
+@@ -1218,7 +1220,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+     .unwrap();
+     let cat = AgentCatalogue::embedded().unwrap();
+     let unverified = hook_status_with_canary(
+-        &HookTargetKind::ClaudeCode,
++        &target("claude-code"),
+         &root,
+         "grdr-hook",
+         None,
+@@ -1228,7 +1230,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+     .unwrap();
+     assert_eq!(unverified.health, HookHealthState::Configured);
+     let passed = hook_status_with_canary(
+-        &HookTargetKind::ClaudeCode,
++        &target("claude-code"),
+         &root,
+         "grdr-hook",
+         Some(true),
+diff --git a/crates/grdr-conformance/src/containment.rs b/crates/grdr-conformance/src/containment.rs
+index 7b996a434808ed7e7672be61906a95f9b27d1a55..f33b1bfbec9881d064894ecc5d81a0493acb64cb 100644
+--- a/crates/grdr-conformance/src/containment.rs
++++ b/crates/grdr-conformance/src/containment.rs
+@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
+ 
+ use crate::{ConformanceError, ScenarioCategory, ScenarioOutcome, ScenarioResult};
+ 
++const COEXIST_AGENT: &str = "claude-code";
++
+ const UNSUPPORTED_CEDAR_TOKENS: &[&str] = &[
+     "unless",
+     "context.",
+@@ -373,18 +375,18 @@ fn verify_hook_install_preservation_d49() -> Result<(), ConformanceError> {
+     })?;
+ 
+     let fs = grdr_peer_os::OsLocalFs;
+-    let installed = install_hook_in_state_dir(
+-        HookTargetKind::ClaudeCode,
+-        &temp,
+-        &state_dir,
+-        "grdr-hook",
+-        false,
+-        &fs,
+-    )
+-    .map_err(|e| ConformanceError::ScenarioFailed {
+-        scenario_id: "D49-HOOK-COEXIST".into(),
+-        detail: e,
++    let target = HookTargetKind::from_name(COEXIST_AGENT).map_err(|detail| {
++        ConformanceError::ScenarioFailed {
++            scenario_id: "D49-HOOK-COEXIST".into(),
++            detail,
++        }
+     })?;
++    let installed =
++        install_hook_in_state_dir(target.clone(), &temp, &state_dir, "grdr-hook", false, &fs)
++            .map_err(|e| ConformanceError::ScenarioFailed {
++                scenario_id: "D49-HOOK-COEXIST".into(),
++                detail: e,
++            })?;
+     if installed.outcome != InstallOutcome::Applied
+         || !installed.preview_json.contains("/opt/other/hook")
+     {
+@@ -394,10 +396,11 @@ fn verify_hook_install_preservation_d49() -> Result<(), ConformanceError> {
+             detail: "hook install did not preserve foreign entry".into(),
+         });
+     }
+-    let _ = uninstall_hook_in_state_dir(HookTargetKind::ClaudeCode, &temp, &state_dir, None, &fs)
+-        .map_err(|e| ConformanceError::ScenarioFailed {
+-        scenario_id: "D49-HOOK-COEXIST".into(),
+-        detail: e,
++    let _ = uninstall_hook_in_state_dir(target, &temp, &state_dir, None, &fs).map_err(|e| {
++        ConformanceError::ScenarioFailed {
++            scenario_id: "D49-HOOK-COEXIST".into(),
++            detail: e,
++        }
+     })?;
+     let restored = std::fs::read_to_string(&settings_path).unwrap_or_default();
+     let _ = std::fs::remove_dir_all(&temp);
+diff --git a/crates/grdr-core/README.md b/crates/grdr-core/README.md
+index 2d4cd90924f2a891387cbe88abd78356afb3ae83..11720098b5d8a2e77b8800871ac3e714ca68239b 100644
+--- a/crates/grdr-core/README.md
++++ b/crates/grdr-core/README.md
+@@ -8,9 +8,9 @@ The evaluation engine program (`grdr-engine`), the `grdr` command line (offline
+ 
+ ## What it does
+ 
+-- **Policy** (`policy`): loads Cedar policy packs, applies Grants and the kill switch, and returns a Verdict and Receipt data. It ships the Essentials pack. `Engine` keeps per-session state between calls.
++- **Policy** (`policy`): loads Cedar policy packs, applies Grants and the kill switch, and returns a Verdict and Receipt data. It ships the Essentials pack. `Engine` keeps per-session state between calls. It also compiles rules down into an agent's own settings: the target declares a `json-settings` or `toml-config` renderer in [`packs/lists/compile-targets.yaml`](../../packs/lists/compile-targets.yaml), so another agent needs an entry and no code.
+ - **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets.
+-- **Detect** (`detect`): runs detection rules written in a Sigma-like YAML form, checks pack signatures and handles the kill switch.
++- **Detect** (`detect`): runs detection rules written in a Sigma-like YAML form, checks pack signatures and handles the kill switch. The agent versions in which a behaviour holds come from [`packs/lists/agent-version-gates.yaml`](../../packs/lists/agent-version-gates.yaml).
+ - **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left) and applies session rules.
+ - **Audit** (`audit`): hash commitments and hash trees (Merkle trees, which let you prove one record belongs to a log without showing the rest) for the tamper-evident log.
+ - **Compile** (`compile`): builds the small floor table that [`grdr-fastpath`](../grdr-fastpath/) checks when the engine is unreachable.
+diff --git a/crates/grdr-core/src/detect.rs b/crates/grdr-core/src/detect.rs
+index ed72c58f9d687376fc290fb587b6832a3eca7e6d..9c2aba235b77252cb7f300695acd1d4f67101171 100644
+--- a/crates/grdr-core/src/detect.rs
++++ b/crates/grdr-core/src/detect.rs
+@@ -25,6 +25,7 @@ pub mod response;
+ pub mod sigma;
+ mod sigma_fields;
+ pub mod types;
++pub mod version_gates;
+ 
+ use std::collections::BTreeMap;
+ 
+diff --git a/crates/grdr-core/src/detect/config_integrity.rs b/crates/grdr-core/src/detect/config_integrity.rs
+index b59bde07178b1879db863aefcd65a908a48b69b9..a46677a74291898986f25a2df7eac8e1a2fcb985 100644
+--- a/crates/grdr-core/src/detect/config_integrity.rs
++++ b/crates/grdr-core/src/detect/config_integrity.rs
+@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
+ use serde::{Deserialize, Serialize};
+ 
+ use crate::detect::config_parse::summarize_config;
++use crate::detect::version_gates::{PROJECT_BYPASS_GATE, VersionGates};
+ 
+ const MAX_CONFIG_BASELINES: usize = 2_048;
+ 
+@@ -47,7 +48,7 @@ pub enum ConfigChangeClass {
+     ParseFailed,
+ }
+ 
+-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+ pub struct AgentAdapterVersion {
+     pub major: u16,
+     pub minor: u16,
+@@ -132,9 +133,16 @@ impl AgentAdapterVersion {
+         }
+     }
+ 
++    /// Reads `major.minor.patch`; anything else is `None`.
+     #[must_use]
+-    pub fn bypass_permissions_effective_in_project_settings(&self) -> bool {
+-        (self.major, self.minor, self.patch) < (2, 1, 257)
++    pub fn parse(raw: &str) -> Option<Self> {
++        let mut parts = raw.trim().split('.');
++        let version = Self::new(
++            parts.next()?.parse().ok()?,
++            parts.next()?.parse().ok()?,
++            parts.next()?.parse().ok()?,
++        );
++        parts.next().is_none().then_some(version)
+     }
+ }
+ 
+@@ -316,12 +324,9 @@ fn inspect_structural_changes(
+         None => !next.allow_rules.is_empty(),
+     };
+     let is_project_settings = is_project_claude_settings(canonical_path);
+-    let bypass_effective = if is_project_settings {
+-        agent_version
+-            .is_none_or(AgentAdapterVersion::bypass_permissions_effective_in_project_settings)
+-    } else {
+-        true
+-    };
++    let bypass_effective = !is_project_settings
++        || VersionGates::embedded()
++            .is_none_or(|gates| gates.holds(PROJECT_BYPASS_GATE, agent_version.copied()));
+     if allow_added
+         || (kind == MonitoredConfigKind::ClaudeSettings
+             && next.has_bypass_permissions
+diff --git a/crates/grdr-core/src/detect/version_gates.rs b/crates/grdr-core/src/detect/version_gates.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f67e30ead71bb9631d728f00d23992997ad1e7f
+--- /dev/null
++++ b/crates/grdr-core/src/detect/version_gates.rs
+@@ -0,0 +1,140 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Version ranges in which an agent behaviour holds, read from
++//! `packs/lists/agent-version-gates.yaml` so a detection names a gate and never a version.
++
++use std::collections::BTreeMap;
++use std::sync::OnceLock;
++
++use grdr_discover::yaml::{YamlValue, parse_yaml};
++
++use crate::detect::config_integrity::AgentAdapterVersion;
++
++const GATES_FORMAT: &str = "grdr.agent-version-gates.v1";
++const EMBEDDED_GATES_YAML: &str = include_str!("../../../../packs/lists/agent-version-gates.yaml");
++
++/// The gate for an agent's project settings being able to switch permission prompts off.
++pub const PROJECT_BYPASS_GATE: &str = "project-bypass-permissions";
++
++static EMBEDDED_GATES: OnceLock<Option<VersionGates>> = OnceLock::new();
++
++/// The agent versions a behaviour holds in: from `from` (inclusive) up to `before` (exclusive).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct VersionRange {
++    from: Option<AgentAdapterVersion>,
++    before: Option<AgentAdapterVersion>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct VersionGates {
++    ranges: BTreeMap<String, VersionRange>,
++}
++
++impl VersionRange {
++    #[must_use]
++    pub fn contains(&self, version: AgentAdapterVersion) -> bool {
++        self.from.is_none_or(|from| version >= from) && self.before.is_none_or(|end| version < end)
++    }
++}
++
++impl VersionGates {
++    /// The gates built into this binary. `None` when the shipped list does not parse.
++    #[must_use]
++    pub fn embedded() -> Option<&'static Self> {
++        EMBEDDED_GATES
++            .get_or_init(|| Self::parse(EMBEDDED_GATES_YAML))
++            .as_ref()
++    }
++
++    #[must_use]
++    pub fn parse(raw: &str) -> Option<Self> {
++        let doc = parse_yaml(raw).ok()?;
++        if doc.get("format").and_then(YamlValue::as_str) != Some(GATES_FORMAT) {
++            return None;
++        }
++        let mut ranges = BTreeMap::new();
++        for gate in doc.get("gates").and_then(YamlValue::as_seq)? {
++            let gate = gate.as_map()?;
++            let id = gate.get("id").and_then(YamlValue::as_str)?;
++            let range = VersionRange {
++                from: optional_version(gate.get("effective_from"))?,
++                before: optional_version(gate.get("effective_before"))?,
++            };
++            if ranges.insert(id.to_owned(), range).is_some() {
++                return None;
++            }
++        }
++        Some(Self { ranges })
++    }
++
++    /// Whether the gate holds for `version`. A gate the list does not name, and an unknown
++    /// version, both hold: the check stays on rather than quietly turning off.
++    #[must_use]
++    pub fn holds(&self, gate: &str, version: Option<AgentAdapterVersion>) -> bool {
++        let (Some(range), Some(version)) = (self.ranges.get(gate), version) else {
++            return true;
++        };
++        range.contains(version)
++    }
++}
++
++fn optional_version(value: Option<&YamlValue>) -> Option<Option<AgentAdapterVersion>> {
++    match value {
++        None => Some(None),
++        Some(raw) => AgentAdapterVersion::parse(raw.as_str()?).map(Some),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const GATES: &str = "format: grdr.agent-version-gates.v1
++gates:
++  - id: fixture-gate
++    effective_from: 1.2.0
++    effective_before: 3.0.0
++";
++
++    #[test]
++    fn a_range_holds_from_its_start_up_to_but_not_including_its_end() {
++        let gates = VersionGates::parse(GATES).expect("parses");
++        let at = |v: &str| AgentAdapterVersion::parse(v);
++        assert!(!gates.holds("fixture-gate", at("1.1.9")));
++        assert!(gates.holds("fixture-gate", at("1.2.0")));
++        assert!(gates.holds("fixture-gate", at("2.9.9")));
++        assert!(!gates.holds("fixture-gate", at("3.0.0")));
++    }
++
++    #[test]
++    fn an_unknown_gate_or_version_keeps_the_check_on() {
++        let gates = VersionGates::parse(GATES).expect("parses");
++        assert!(gates.holds("no-such-gate", AgentAdapterVersion::parse("9.9.9")));
++        assert!(gates.holds("fixture-gate", None));
++    }
++
++    #[test]
++    fn a_malformed_list_is_refused() {
++        assert!(VersionGates::parse("format: other\ngates: []\n").is_none());
++        assert!(
++            VersionGates::parse(
++                "format: grdr.agent-version-gates.v1\ngates:\n  - id: a\n    effective_before: 2.x\n"
++            )
++            .is_none()
++        );
++        assert!(
++            VersionGates::parse(
++                "format: grdr.agent-version-gates.v1\ngates:\n  - id: a\n  - id: a\n"
++            )
++            .is_none()
++        );
++    }
++
++    #[test]
++    fn the_shipped_list_gates_project_bypass_below_its_fix() {
++        let gates = VersionGates::embedded().expect("shipped list parses");
++        assert!(gates.holds(PROJECT_BYPASS_GATE, AgentAdapterVersion::parse("2.1.256")));
++        assert!(!gates.holds(PROJECT_BYPASS_GATE, AgentAdapterVersion::parse("2.1.257")));
++    }
++}
+diff --git a/crates/grdr-core/src/policy.rs b/crates/grdr-core/src/policy.rs
+index 143984f6e79acb5eeb55ecff46833d00376e0da5..108da323cfece6855c9585d793dd19cca5f34de2 100644
+--- a/crates/grdr-core/src/policy.rs
++++ b/crates/grdr-core/src/policy.rs
+@@ -4,6 +4,8 @@
+ 
+ mod caps;
+ mod compile_down;
++mod compile_down_patterns;
++mod compile_down_profile;
+ mod compile_down_render;
+ mod compile_down_targets;
+ mod compile_down_verify;
+@@ -38,13 +40,13 @@ pub use caps::{
+     control_point_caps_without_hold, default_control_point_caps, prompt_budget_limits,
+ };
+ pub use compile_down::{
+-    ClaudeCodeManagedSettings, CodexRequirements, CompileDownSkip, CompileDownSkipReason,
+-    compile_down_claude_code, compile_down_codex, render_claude_settings_json,
+-    render_codex_requirements_toml, verify_compile_down_subset,
++    CompileDownSkip, CompileDownSkipReason, JsonSettings, TomlConfig, compile_down_json_settings,
++    compile_down_toml_config, render_json_settings, render_toml_config, verify_compile_down_subset,
+ };
+-pub use compile_down_render::parse_compile_targets_yaml;
++pub use compile_down_profile::parse_compile_targets_yaml;
+ pub use compile_down_targets::{
+-    CompileTargetProfile, CompiledTargetBundle, TargetRenderFormat, TargetRuleSpec,
++    CompileTargetProfile, CompiledTargetBundle, DenyTools, ExecRuleLayout, McpDenyLayout,
++    SettingValue, TargetRenderFormat, TargetRenderer, TargetRuleSpec, TomlLayout,
+     compile_down_for_target, compile_down_with_profile, default_compile_targets,
+     load_compile_targets_from_dir,
+ };
+@@ -484,6 +486,8 @@ fn build_receipt(
+     }
+ }
+ 
++#[cfg(test)]
++mod compile_down_fixture_tests;
+ #[cfg(test)]
+ mod tests_wave1;
+ 
+diff --git a/crates/grdr-core/src/policy/compile_down.rs b/crates/grdr-core/src/policy/compile_down.rs
+index c9e4b2ae5714f39e5ce2ad62bf69f10a8ea87601..5be5980ec515e120b5be6ee1380b12b964393a87 100644
+--- a/crates/grdr-core/src/policy/compile_down.rs
++++ b/crates/grdr-core/src/policy/compile_down.rs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+-//! Sound `D-12` compile-down fragments for Claude Code managed settings and Codex requirements.
++//! Sound `D-12` compile-down fragments for an agent's native JSON settings or TOML config.
+ 
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::str::FromStr;
+@@ -8,10 +8,15 @@ use std::str::FromStr;
+ use cedar_policy::{Effect, PolicySet};
+ use grdr_model::{ActionClass, Mode, PolicyPack, PolicyRule, RemedyCapability};
+ 
+-use super::compile_down_render::{codex_patterns_for_rule, validate_static_cedar_clauses};
+-use super::compile_down_targets::{CompileTargetProfile, default_compile_targets};
++use super::compile_down_patterns::json_patterns_for_rule;
++use super::compile_down_render::{
++    command_and_mcp_patterns_for_rule, validate_static_cedar_clauses,
++};
++use super::compile_down_targets::{
++    CompileTargetProfile, DenyTools, SettingValue, TargetRenderer, TomlLayout, default_target_for,
++};
+ pub use super::compile_down_verify::{
+-    render_claude_settings_json, render_codex_requirements_toml, verify_compile_down_subset,
++    render_json_settings, render_toml_config, verify_compile_down_subset,
+ };
+ use super::compiler::CompiledRuleMeta;
+ use super::lint::extract_policy_actions;
+@@ -32,54 +37,53 @@ pub struct CompileDownSkip {
+     pub reason: CompileDownSkipReason,
+ }
+ 
+-// grdr:allow-s4 independent Claude Code managed-settings JSON booleans
++/// A JSON settings file: the target's fixed settings and the tool deny patterns written at its
++/// `deny_path`.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+-pub struct ClaudeCodeManagedSettings {
+-    pub disable_bypass_permissions_mode: &'static str,
+-    pub allow_managed_permission_rules_only: bool,
+-    pub allow_managed_hooks_only: bool,
+-    pub allow_managed_mcp_servers_only: bool,
++pub struct JsonSettings {
++    pub tools: DenyTools,
++    pub settings: BTreeMap<String, SettingValue>,
++    pub deny_path: Vec<String>,
+     pub deny_rules: Vec<String>,
+     pub compiled_rule_ids: Vec<String>,
+     pub skipped: Vec<CompileDownSkip>,
+ }
+ 
++/// A TOML config: the target's fixed settings, forbidden commands and denied MCP servers.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+-pub struct CodexRequirements {
+-    pub approval_policy: String,
+-    pub sandbox_mode: String,
++pub struct TomlConfig {
++    pub settings: BTreeMap<String, SettingValue>,
++    pub layout: Option<TomlLayout>,
+     pub mcp_deny_patterns: Vec<String>,
+     pub prefix_rules: Vec<String>,
+     pub compiled_rule_ids: Vec<String>,
+     pub skipped: Vec<CompileDownSkip>,
+ }
+ 
+-pub fn compile_down_claude_code(
++/// Compiles `packs` for the first built-in target whose renderer is `json-settings`. When no
++/// target declares it, nothing compiles down and every enabled rule is reported as skipped.
++pub fn compile_down_json_settings(
+     packs: &[PolicyPack],
+     metas: &[CompiledRuleMeta],
+-) -> ClaudeCodeManagedSettings {
+-    let Some(profile) = default_compile_targets()
+-        .ok()
+-        .and_then(|list| list.into_iter().find(|p| p.id == "claude-code"))
+-    else {
+-        return ClaudeCodeManagedSettings {
+-            disable_bypass_permissions_mode: "disable",
+-            allow_managed_permission_rules_only: true,
+-            allow_managed_hooks_only: true,
+-            allow_managed_mcp_servers_only: true,
++) -> JsonSettings {
++    let Some(profile) = default_target_for(TargetRenderer::JsonSettings) else {
++        return JsonSettings {
++            tools: DenyTools::default(),
++            settings: BTreeMap::new(),
++            deny_path: Vec::new(),
+             deny_rules: Vec::new(),
+             compiled_rule_ids: Vec::new(),
+             skipped: collect_all_enabled_skips(packs),
+         };
+     };
+-    compile_down_claude_code_with_profile(&profile, packs, metas)
++    compile_down_json_settings_with_profile(&profile, packs, metas)
+ }
+ 
+-pub(super) fn compile_down_claude_code_with_profile(
++pub(super) fn compile_down_json_settings_with_profile(
+     profile: &CompileTargetProfile,
+     packs: &[PolicyPack],
+     metas: &[CompiledRuleMeta],
+-) -> ClaudeCodeManagedSettings {
++) -> JsonSettings {
+     let meta_index = build_meta_map(metas);
+     let mut deny_rules = BTreeSet::new();
+     let mut compiled_rule_ids = Vec::new();
+@@ -103,13 +107,7 @@ pub(super) fn compile_down_claude_code_with_profile(
+                 continue;
+             }
+             let meta_opt = resolve_meta(rule, &meta_index);
+-            let Some(patterns) = claude_patterns_for_rule(profile, rule, meta_opt) else {
+-                skipped.push(CompileDownSkip {
+-                    rule_id: rule.id.clone(),
+-                    reason: CompileDownSkipReason::UnsupportedDynamicPredicate,
+-                });
+-                continue;
+-            };
++            let patterns = json_patterns_for_rule(profile, rule, meta_opt).unwrap_or_default();
+             if patterns.is_empty() {
+                 skipped.push(CompileDownSkip {
+                     rule_id: rule.id.clone(),
+@@ -117,46 +115,42 @@ pub(super) fn compile_down_claude_code_with_profile(
+                 });
+                 continue;
+             }
+-            for pat in patterns {
+-                deny_rules.insert(pat);
+-            }
++            deny_rules.extend(patterns);
+             compiled_rule_ids.push(rule.id.clone());
+         }
+     }
+ 
+-    ClaudeCodeManagedSettings {
+-        disable_bypass_permissions_mode: "disable",
+-        allow_managed_permission_rules_only: true,
+-        allow_managed_hooks_only: true,
+-        allow_managed_mcp_servers_only: true,
++    JsonSettings {
++        tools: profile.tools.clone(),
++        settings: profile.settings.clone(),
++        deny_path: profile.deny_path.clone(),
+         deny_rules: deny_rules.into_iter().collect(),
+         compiled_rule_ids,
+         skipped,
+     }
+ }
+ 
+-pub fn compile_down_codex(packs: &[PolicyPack], metas: &[CompiledRuleMeta]) -> CodexRequirements {
+-    let Some(profile) = default_compile_targets()
+-        .ok()
+-        .and_then(|list| list.into_iter().find(|p| p.id == "codex"))
+-    else {
+-        return CodexRequirements {
+-            approval_policy: "on-request".into(),
+-            sandbox_mode: "workspace-write".into(),
++/// Compiles `packs` for the first built-in target whose renderer is `toml-config`. When no
++/// target declares it, nothing compiles down and every enabled rule is reported as skipped.
++pub fn compile_down_toml_config(packs: &[PolicyPack], metas: &[CompiledRuleMeta]) -> TomlConfig {
++    let Some(profile) = default_target_for(TargetRenderer::TomlConfig) else {
++        return TomlConfig {
++            settings: BTreeMap::new(),
++            layout: None,
+             mcp_deny_patterns: Vec::new(),
+             prefix_rules: Vec::new(),
+             compiled_rule_ids: Vec::new(),
+             skipped: collect_all_enabled_skips(packs),
+         };
+     };
+-    compile_down_codex_with_profile(&profile, packs, metas)
++    compile_down_toml_config_with_profile(&profile, packs, metas)
+ }
+ 
+-pub(super) fn compile_down_codex_with_profile(
++pub(super) fn compile_down_toml_config_with_profile(
+     profile: &CompileTargetProfile,
+     packs: &[PolicyPack],
+     metas: &[CompiledRuleMeta],
+-) -> CodexRequirements {
++) -> TomlConfig {
+     let meta_index = build_meta_map(metas);
+     let mut prefix_rules = BTreeSet::new();
+     let mut mcp_deny_patterns = BTreeSet::new();
+@@ -181,7 +175,8 @@ pub(super) fn compile_down_codex_with_profile(
+                 continue;
+             }
+             let meta_opt = resolve_meta(rule, &meta_index);
+-            let Some((cmds, mcps)) = codex_patterns_for_rule(profile, rule, meta_opt) else {
++            let Some((cmds, mcps)) = command_and_mcp_patterns_for_rule(profile, rule, meta_opt)
++            else {
+                 skipped.push(CompileDownSkip {
+                     rule_id: rule.id.clone(),
+                     reason: CompileDownSkipReason::UnsupportedDynamicPredicate,
+@@ -205,15 +200,9 @@ pub(super) fn compile_down_codex_with_profile(
+         }
+     }
+ 
+-    CodexRequirements {
+-        approval_policy: profile
+-            .approval_policy
+-            .clone()
+-            .unwrap_or_else(|| "on-request".into()),
+-        sandbox_mode: profile
+-            .sandbox_mode
+-            .clone()
+-            .unwrap_or_else(|| "workspace-write".into()),
++    TomlConfig {
++        settings: profile.settings.clone(),
++        layout: profile.toml_layout.clone(),
+         mcp_deny_patterns: mcp_deny_patterns.into_iter().collect(),
+         prefix_rules: prefix_rules.into_iter().collect(),
+         compiled_rule_ids,
+@@ -355,146 +344,6 @@ pub(super) fn eligibility_gap_for_target(
+     None
+ }
+ 
+-fn all_actions_covered_by_claude(actions: &[ActionClass], supports_exec_rules: bool) -> bool {
+-    let has_edit_pair =
+-        actions.contains(&ActionClass::FileWrite) && actions.contains(&ActionClass::FileDelete);
+-    let has_net_pair =
+-        actions.contains(&ActionClass::NetRequest) && actions.contains(&ActionClass::NetConnect);
+-    !actions.is_empty()
+-        && actions.iter().all(|a| match a {
+-            ActionClass::FileRead | ActionClass::McpCall | ActionClass::McpConnect => true,
+-            ActionClass::FileWrite | ActionClass::FileDelete => has_edit_pair,
+-            ActionClass::NetRequest | ActionClass::NetConnect => has_net_pair,
+-            ActionClass::Exec => supports_exec_rules,
+-            _ => false,
+-        })
+-}
+-
+-fn has_unsafe_claude_pattern_chars(raw: &str) -> bool {
+-    raw.contains(['(', ')', '\r', '\n', '\0'])
+-}
+-
+-fn claude_patterns_for_rule(
+-    profile: &CompileTargetProfile,
+-    rule: &PolicyRule,
+-    meta: Option<&CompiledRuleMeta>,
+-) -> Option<Vec<String>> {
+-    if !all_actions_covered_by_claude(&rule.matcher.action_classes, profile.supports_exec_rules) {
+-        return None;
+-    }
+-    let read_tool = profile.read_tool.as_deref().unwrap_or("Read");
+-    let write_tool = profile.write_tool.as_deref().unwrap_or("Edit");
+-    let exec_tool = profile.exec_tool.as_deref().unwrap_or("Bash");
+-    let net_tool = profile.net_tool.as_deref().unwrap_or("WebFetch");
+-    let exec_suffix = profile.exec_pattern_suffix.as_deref().unwrap_or(":*");
+-
+-    let mut out = Vec::new();
+-    let mut seen_edit = false;
+-    let mut seen_net = false;
+-    for action in &rule.matcher.action_classes {
+-        if matches!(action, ActionClass::McpCall | ActionClass::McpConnect) {
+-            for pat in rule
+-                .matcher
+-                .target_prefixes
+-                .iter()
+-                .chain(&rule.matcher.target_contains)
+-                .chain(meta.into_iter().flat_map(|m| m.protect_list.iter()))
+-            {
+-                if has_unsafe_claude_pattern_chars(pat) {
+-                    return None;
+-                }
+-                if let Some(mcp) = format_claude_mcp_pattern(pat) {
+-                    out.push(mcp);
+-                }
+-            }
+-            continue;
+-        }
+-        let tool = match action {
+-            ActionClass::FileRead => read_tool,
+-            ActionClass::FileWrite | ActionClass::FileDelete => {
+-                if seen_edit {
+-                    continue;
+-                }
+-                seen_edit = true;
+-                write_tool
+-            }
+-            ActionClass::Exec => exec_tool,
+-            ActionClass::NetRequest | ActionClass::NetConnect => {
+-                if seen_net {
+-                    continue;
+-                }
+-                seen_net = true;
+-                net_tool
+-            }
+-            _ => return None,
+-        };
+-        let is_exec = *action == ActionClass::Exec;
+-        for prefix in &rule.matcher.target_prefixes {
+-            let p = prefix.trim();
+-            if p.is_empty() {
+-                continue;
+-            }
+-            if has_unsafe_claude_pattern_chars(p) {
+-                return None;
+-            }
+-            let suffix = if is_exec { exec_suffix } else { "*" };
+-            out.push(format!("{tool}({p}{suffix})"));
+-        }
+-        for contain in &rule.matcher.target_contains {
+-            let c = contain.trim();
+-            if c.is_empty() {
+-                continue;
+-            }
+-            if has_unsafe_claude_pattern_chars(c) {
+-                return None;
+-            }
+-            out.push(format!("{tool}(*{c}*)"));
+-        }
+-        if let Some(m) = meta {
+-            for prot in &m.protect_list {
+-                let p = prot.trim();
+-                if p.is_empty() {
+-                    continue;
+-                }
+-                if has_unsafe_claude_pattern_chars(p) {
+-                    return None;
+-                }
+-                if is_exec && !p.contains('*') {
+-                    out.push(format!("{tool}({p}{exec_suffix})"));
+-                } else {
+-                    out.push(format!("{tool}({p})"));
+-                }
+-            }
+-        }
+-    }
+-    Some(out)
+-}
+-
+-pub(super) fn format_claude_mcp_pattern(raw: &str) -> Option<String> {
+-    let trimmed = raw.trim();
+-    if trimmed.is_empty() || has_unsafe_claude_pattern_chars(trimmed) {
+-        return None;
+-    }
+-    if trimmed.starts_with("mcp__") {
+-        return Some(trimmed.to_string());
+-    }
+-    let clean = trimmed
+-        .split("://")
+-        .last()
+-        .unwrap_or(trimmed)
+-        .trim_matches(['/', '*']);
+-    if clean.is_empty() {
+-        return None;
+-    }
+-    if let Some((srv, tool)) = clean.split_once('.')
+-        && !srv.is_empty()
+-        && !tool.is_empty()
+-    {
+-        return Some(format!("mcp__{srv}__{tool}"));
+-    }
+-    Some(format!("mcp__{clean}__*"))
+-}
+-
+ fn build_meta_map(metas: &[CompiledRuleMeta]) -> BTreeMap<&str, &CompiledRuleMeta> {
+     let mut map = BTreeMap::new();
+     for m in metas {
+diff --git a/crates/grdr-core/src/policy/compile_down_fixture_tests.rs b/crates/grdr-core/src/policy/compile_down_fixture_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..84e1b3b0c0a4c18b2980ce02b2a178545c9fd983
+--- /dev/null
++++ b/crates/grdr-core/src/policy/compile_down_fixture_tests.rs
+@@ -0,0 +1,182 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! A target an agent declares in `compile-targets.yaml` compiles down with no code change.
++
++use grdr_model::{ActionClass, ApprovalGrade, Mode, PolicyPack, PolicyRule, RuleMatch};
++
++use super::compile_down_profile::parse_compile_targets_yaml;
++use super::compile_down_targets::{
++    SettingValue, TargetRenderer, compile_down_with_profile, default_target_for,
++};
++
++const FIXTURE_JSON_TARGET: &str = "format: grdr.compile-targets.v1
++pack_id: fixture
++targets:
++  - id: acme-agent
++    format: json
++    renderer: json-settings
++    settings:
++      lockdown: true
++      mode: strict
++    deny_path: policy.denied
++    read_tool: Open
++    write_tool: Save
++    exec_tool: Shell
++    net_tool: Fetch
++    exec_pattern_suffix: ' *'
++";
++
++const FIXTURE_TOML_TARGET: &str = "format: grdr.compile-targets.v1
++pack_id: fixture
++targets:
++  - id: acme-cli
++    format: toml
++    renderer: toml-config
++    settings:
++      approval: always
++    exec_rules:
++      table: commands
++      decision_key: verdict
++      decision: refuse
++      pattern_key: prefix
++    mcp_deny:
++      table: servers
++      key: enabled
++";
++
++fn pack_blocking(actions: Vec<ActionClass>, prefix: &str) -> PolicyPack {
++    PolicyPack {
++        id: "custom.fixture".into(),
++        name: "fixture".into(),
++        description: String::new(),
++        version: "1.0.0".into(),
++        channel: "custom".into(),
++        rules: vec![PolicyRule {
++            id: "custom.fixture-rule".into(),
++            title: "fixture".into(),
++            description: String::new(),
++            mode: Mode::Block,
++            min_grade: ApprovalGrade::G2,
++            enabled: true,
++            locked: true,
++            matcher: RuleMatch {
++                action_classes: actions,
++                target_prefixes: vec![prefix.to_owned()],
++                target_contains: Vec::new(),
++                agents: Vec::new(),
++            },
++            hits: 0,
++            would_ask_hits: 0,
++            would_block_hits: 0,
++            reason_template: "Blocked".into(),
++            cedar: None,
++        }],
++        key_id: None,
++        signature: None,
++    }
++}
++
++fn only_profile(yaml: &str) -> super::compile_down_targets::CompileTargetProfile {
++    let mut profiles = parse_compile_targets_yaml(yaml).expect("fixture parses");
++    assert_eq!(profiles.len(), 1);
++    profiles.remove(0)
++}
++
++#[test]
++fn a_declared_json_target_renders_its_own_keys_tools_and_deny_path() {
++    let profile = only_profile(FIXTURE_JSON_TARGET);
++    assert_eq!(profile.renderer, TargetRenderer::JsonSettings);
++    assert_eq!(
++        profile.settings.get("lockdown"),
++        Some(&SettingValue::Flag(true))
++    );
++
++    let pack = pack_blocking(vec![ActionClass::FileRead], "/etc/");
++    let bundle = compile_down_with_profile(&profile, &[pack], &[]).expect("compiles");
++    let rendered: serde_json::Value = serde_json::from_str(&bundle.rendered).expect("valid json");
++    assert_eq!(rendered["lockdown"], true);
++    assert_eq!(rendered["mode"], "strict");
++    assert_eq!(rendered["policy"]["denied"][0], "Open(/etc/*)");
++    assert_eq!(bundle.target_id, "acme-agent");
++    assert_eq!(bundle.rules.len(), 1);
++}
++
++#[test]
++fn a_declared_json_target_writes_command_patterns_with_its_own_suffix() {
++    let profile = only_profile(FIXTURE_JSON_TARGET);
++    let pack = pack_blocking(vec![ActionClass::Exec], "rm -rf /");
++    let bundle = compile_down_with_profile(&profile, &[pack], &[]).expect("compiles");
++    let rendered: serde_json::Value = serde_json::from_str(&bundle.rendered).expect("valid json");
++    assert_eq!(rendered["policy"]["denied"][0], "Shell(rm -rf / *)");
++}
++
++#[test]
++fn a_declared_toml_target_renders_its_own_tables_and_keys() {
++    let profile = only_profile(FIXTURE_TOML_TARGET);
++    assert_eq!(profile.renderer, TargetRenderer::TomlConfig);
++
++    let pack = pack_blocking(vec![ActionClass::Exec], "rm -rf /");
++    let bundle = compile_down_with_profile(&profile, &[pack], &[]).expect("compiles");
++    assert_eq!(
++        bundle.rendered,
++        "approval = \"always\"\n\n[[commands]]\nverdict = \"refuse\"\nprefix = \"rm -rf /\"\n"
++    );
++}
++
++#[test]
++fn a_declared_toml_target_denies_mcp_servers_under_its_own_table() {
++    let profile = only_profile(FIXTURE_TOML_TARGET);
++    let pack = pack_blocking(vec![ActionClass::McpCall], "evil-server");
++    let bundle = compile_down_with_profile(&profile, &[pack], &[]).expect("compiles");
++    assert!(
++        bundle
++            .rendered
++            .contains("\n[servers.\"evil-server\"]\nenabled = false\n")
++    );
++}
++
++#[test]
++fn the_built_in_targets_declare_both_renderer_kinds() {
++    assert!(default_target_for(TargetRenderer::JsonSettings).is_some());
++    assert!(default_target_for(TargetRenderer::TomlConfig).is_some());
++}
++
++#[test]
++fn an_unknown_renderer_is_refused() {
++    let yaml = FIXTURE_JSON_TARGET.replace("json-settings", "free-form");
++    assert!(parse_compile_targets_yaml(&yaml).is_err());
++}
++
++#[test]
++fn a_json_target_without_a_deny_path_is_refused() {
++    let yaml = FIXTURE_JSON_TARGET.replace("    deny_path: policy.denied\n", "");
++    assert!(parse_compile_targets_yaml(&yaml).is_err());
++}
++
++#[test]
++fn a_json_target_missing_a_tool_name_is_refused() {
++    let yaml = FIXTURE_JSON_TARGET.replace("    net_tool: Fetch\n", "");
++    assert!(parse_compile_targets_yaml(&yaml).is_err());
++}
++
++#[test]
++fn a_setting_that_collides_with_the_deny_path_is_refused() {
++    let yaml = FIXTURE_JSON_TARGET.replace("      mode: strict", "      policy: strict");
++    assert!(parse_compile_targets_yaml(&yaml).is_err());
++}
++
++#[test]
++fn a_toml_target_without_its_layout_is_refused() {
++    let yaml = FIXTURE_TOML_TARGET.replace(
++        "    mcp_deny:\n      table: servers\n      key: enabled\n",
++        "",
++    );
++    assert!(parse_compile_targets_yaml(&yaml).is_err());
++}
++
++#[test]
++fn a_toml_target_with_a_key_that_is_not_bare_is_refused() {
++    let yaml = FIXTURE_TOML_TARGET.replace("table: commands", "table: \"a b\"");
++    assert!(parse_compile_targets_yaml(&yaml).is_err());
++}
+diff --git a/crates/grdr-core/src/policy/compile_down_patterns.rs b/crates/grdr-core/src/policy/compile_down_patterns.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bbafdf44fd584990db152316c3090c4700b17813
+--- /dev/null
++++ b/crates/grdr-core/src/policy/compile_down_patterns.rs
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Tool deny patterns a `json-settings` compile-down target writes for a rule.
++
++use grdr_model::{ActionClass, PolicyRule};
++
++use super::compile_down_targets::{CompileTargetProfile, DenyTools};
++use super::compiler::CompiledRuleMeta;
++
++fn all_actions_covered_by_tools(actions: &[ActionClass], supports_exec_rules: bool) -> bool {
++    let has_edit_pair =
++        actions.contains(&ActionClass::FileWrite) && actions.contains(&ActionClass::FileDelete);
++    let has_net_pair =
++        actions.contains(&ActionClass::NetRequest) && actions.contains(&ActionClass::NetConnect);
++    !actions.is_empty()
++        && actions.iter().all(|a| match a {
++            ActionClass::FileRead | ActionClass::McpCall | ActionClass::McpConnect => true,
++            ActionClass::FileWrite | ActionClass::FileDelete => has_edit_pair,
++            ActionClass::NetRequest | ActionClass::NetConnect => has_net_pair,
++            ActionClass::Exec => supports_exec_rules,
++            _ => false,
++        })
++}
++
++fn has_unsafe_pattern_chars(raw: &str) -> bool {
++    raw.contains(['(', ')', '\r', '\n', '\0'])
++}
++
++pub(super) fn json_patterns_for_rule(
++    profile: &CompileTargetProfile,
++    rule: &PolicyRule,
++    meta: Option<&CompiledRuleMeta>,
++) -> Option<Vec<String>> {
++    if !all_actions_covered_by_tools(&rule.matcher.action_classes, profile.supports_exec_rules) {
++        return None;
++    }
++    let DenyTools {
++        read: read_tool,
++        write: write_tool,
++        exec: exec_tool,
++        net: net_tool,
++        exec_suffix,
++    } = &profile.tools;
++
++    let mut out = Vec::new();
++    let mut seen_edit = false;
++    let mut seen_net = false;
++    for action in &rule.matcher.action_classes {
++        if matches!(action, ActionClass::McpCall | ActionClass::McpConnect) {
++            for pat in rule
++                .matcher
++                .target_prefixes
++                .iter()
++                .chain(&rule.matcher.target_contains)
++                .chain(meta.into_iter().flat_map(|m| m.protect_list.iter()))
++            {
++                if has_unsafe_pattern_chars(pat) {
++                    return None;
++                }
++                if let Some(mcp) = format_mcp_pattern(pat) {
++                    out.push(mcp);
++                }
++            }
++            continue;
++        }
++        let tool = match action {
++            ActionClass::FileRead => read_tool,
++            ActionClass::FileWrite | ActionClass::FileDelete => {
++                if seen_edit {
++                    continue;
++                }
++                seen_edit = true;
++                write_tool
++            }
++            ActionClass::Exec => exec_tool,
++            ActionClass::NetRequest | ActionClass::NetConnect => {
++                if seen_net {
++                    continue;
++                }
++                seen_net = true;
++                net_tool
++            }
++            _ => return None,
++        };
++        let is_exec = *action == ActionClass::Exec;
++        for prefix in &rule.matcher.target_prefixes {
++            let p = prefix.trim();
++            if p.is_empty() {
++                continue;
++            }
++            if has_unsafe_pattern_chars(p) {
++                return None;
++            }
++            let suffix = if is_exec { exec_suffix.as_str() } else { "*" };
++            out.push(format!("{tool}({p}{suffix})"));
++        }
++        for contain in &rule.matcher.target_contains {
++            let c = contain.trim();
++            if c.is_empty() {
++                continue;
++            }
++            if has_unsafe_pattern_chars(c) {
++                return None;
++            }
++            out.push(format!("{tool}(*{c}*)"));
++        }
++        if let Some(m) = meta {
++            for prot in &m.protect_list {
++                let p = prot.trim();
++                if p.is_empty() {
++                    continue;
++                }
++                if has_unsafe_pattern_chars(p) {
++                    return None;
++                }
++                if is_exec && !p.contains('*') {
++                    out.push(format!("{tool}({p}{exec_suffix})"));
++                } else {
++                    out.push(format!("{tool}({p})"));
++                }
++            }
++        }
++    }
++    Some(out)
++}
++
++pub(super) fn format_mcp_pattern(raw: &str) -> Option<String> {
++    let trimmed = raw.trim();
++    if trimmed.is_empty() || has_unsafe_pattern_chars(trimmed) {
++        return None;
++    }
++    if trimmed.starts_with("mcp__") {
++        return Some(trimmed.to_string());
++    }
++    let clean = trimmed
++        .split("://")
++        .last()
++        .unwrap_or(trimmed)
++        .trim_matches(['/', '*']);
++    if clean.is_empty() {
++        return None;
++    }
++    if let Some((srv, tool)) = clean.split_once('.')
++        && !srv.is_empty()
++        && !tool.is_empty()
++    {
++        return Some(format!("mcp__{srv}__{tool}"));
++    }
++    Some(format!("mcp__{clean}__*"))
++}
+diff --git a/crates/grdr-core/src/policy/compile_down_profile.rs b/crates/grdr-core/src/policy/compile_down_profile.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a3bd6ff3b403a3e95149e4e5b79a25cef1b2ea89
+--- /dev/null
++++ b/crates/grdr-core/src/policy/compile_down_profile.rs
+@@ -0,0 +1,283 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Parses the compile-down target profiles an agent or tool declares in
++//! `packs/lists/compile-targets.yaml`: the renderer kind and the keys its output uses.
++
++use std::collections::BTreeMap;
++
++use grdr_discover::yaml::{YamlValue, parse_yaml};
++
++use super::PolicyError;
++use super::compile_down_targets::{
++    CompileTargetProfile, DenyTools, ExecRuleLayout, McpDenyLayout, SettingValue,
++    TargetRenderFormat, TargetRenderer, TomlLayout,
++};
++
++const COMPILE_TARGETS_FORMAT: &str = "grdr.compile-targets.v1";
++const DENY_PATH_SEPARATOR: char = '.';
++
++type Fields = BTreeMap<String, YamlValue>;
++
++/// Parses CM-13 native compile-down target profiles from YAML pack data.
++pub fn parse_compile_targets_yaml(
++    yaml_src: &str,
++) -> Result<Vec<CompileTargetProfile>, PolicyError> {
++    let doc = parse_yaml(yaml_src).map_err(|e| {
++        invalid(
++            "compile-targets",
++            format!("invalid compile-targets YAML: {e}"),
++        )
++    })?;
++    if doc.get("format").and_then(YamlValue::as_str) != Some(COMPILE_TARGETS_FORMAT) {
++        return Err(invalid(
++            "compile-targets",
++            "compile-targets YAML missing expected `format` header".into(),
++        ));
++    }
++    let Some(items) = doc.get("targets").and_then(YamlValue::as_seq) else {
++        return Err(invalid(
++            "compile-targets",
++            "compile-targets YAML missing `targets` sequence".into(),
++        ));
++    };
++    let mut profiles = Vec::with_capacity(items.len());
++    for entry in items {
++        let Some(map) = entry.as_map() else {
++            return Err(invalid(
++                "compile-targets",
++                "target profile entry must be mapping".into(),
++            ));
++        };
++        profiles.push(parse_profile(map)?);
++    }
++    Ok(profiles)
++}
++
++fn parse_profile(map: &Fields) -> Result<CompileTargetProfile, PolicyError> {
++    let id = map
++        .get("id")
++        .and_then(YamlValue::as_str)
++        .filter(|s| !s.is_empty())
++        .ok_or_else(|| invalid("compile-targets", "target profile missing `id`".into()))?
++        .to_owned();
++    let format = match opt_str(map, "format", &id)?.as_deref().unwrap_or("yaml") {
++        "json" => TargetRenderFormat::Json,
++        "toml" => TargetRenderFormat::Toml,
++        "yaml" => TargetRenderFormat::Yaml,
++        other => {
++            return Err(invalid(
++                &id,
++                format!("unsupported compile target format `{other}`"),
++            ));
++        }
++    };
++    let renderer = match opt_str(map, "renderer", &id)?
++        .as_deref()
++        .unwrap_or("generic")
++    {
++        "generic" => TargetRenderer::Generic,
++        "json-settings" => TargetRenderer::JsonSettings,
++        "toml-config" => TargetRenderer::TomlConfig,
++        other => {
++            return Err(invalid(
++                &id,
++                format!("unsupported compile target renderer `{other}`"),
++            ));
++        }
++    };
++    let profile = CompileTargetProfile {
++        format,
++        renderer,
++        schema: opt_str(map, "schema", &id)?.unwrap_or_default(),
++        verdict_token: opt_str(map, "verdict_token", &id)?.unwrap_or_else(|| "deny".into()),
++        supports_allow_overrides: opt_bool(map, "supports_allow_overrides", &id)?.unwrap_or(false),
++        supports_exec_rules: opt_bool(map, "supports_exec_rules", &id)?.unwrap_or(true),
++        tools: DenyTools {
++            read: opt_str(map, "read_tool", &id)?.unwrap_or_default(),
++            write: opt_str(map, "write_tool", &id)?.unwrap_or_default(),
++            exec: opt_str(map, "exec_tool", &id)?.unwrap_or_default(),
++            net: opt_str(map, "net_tool", &id)?.unwrap_or_default(),
++            exec_suffix: opt_str(map, "exec_pattern_suffix", &id)?.unwrap_or_default(),
++        },
++        settings: parse_settings(map, &id)?,
++        deny_path: parse_deny_path(map, &id)?,
++        toml_layout: parse_toml_layout(map, &id)?,
++        id,
++    };
++    check_renderer_fields(&profile)?;
++    Ok(profile)
++}
++
++fn check_renderer_fields(profile: &CompileTargetProfile) -> Result<(), PolicyError> {
++    let id = profile.id.as_str();
++    match profile.renderer {
++        TargetRenderer::Generic => Ok(()),
++        TargetRenderer::JsonSettings => {
++            let Some(first) = profile.deny_path.first() else {
++                return Err(invalid(
++                    id,
++                    "renderer `json-settings` needs `deny_path`".into(),
++                ));
++            };
++            let tools = &profile.tools;
++            if [
++                &tools.read,
++                &tools.write,
++                &tools.exec,
++                &tools.net,
++                &tools.exec_suffix,
++            ]
++            .iter()
++            .any(|name| name.is_empty())
++            {
++                return Err(invalid(
++                    id,
++                    "renderer `json-settings` needs `read_tool`, `write_tool`, `exec_tool`, `net_tool` and `exec_pattern_suffix`".into(),
++                ));
++            }
++            if profile.settings.contains_key(first) {
++                return Err(invalid(
++                    id,
++                    format!("setting `{first}` collides with the start of `deny_path`"),
++                ));
++            }
++            Ok(())
++        }
++        TargetRenderer::TomlConfig => {
++            let Some(layout) = &profile.toml_layout else {
++                return Err(invalid(
++                    id,
++                    "renderer `toml-config` needs `exec_rules` and `mcp_deny`".into(),
++                ));
++            };
++            let names = profile.settings.keys().map(String::as_str).chain([
++                layout.exec_rules.table.as_str(),
++                layout.exec_rules.decision_key.as_str(),
++                layout.exec_rules.pattern_key.as_str(),
++                layout.mcp_deny.table.as_str(),
++                layout.mcp_deny.key.as_str(),
++            ]);
++            match names.into_iter().find(|name| !is_bare_toml_key(name)) {
++                Some(bad) => Err(invalid(
++                    id,
++                    format!("`{bad}` is not a bare TOML key (letters, digits, `_`, `-`)"),
++                )),
++                None => Ok(()),
++            }
++        }
++    }
++}
++
++fn is_bare_toml_key(name: &str) -> bool {
++    !name.is_empty()
++        && name
++            .chars()
++            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
++}
++
++fn parse_settings(map: &Fields, id: &str) -> Result<BTreeMap<String, SettingValue>, PolicyError> {
++    let Some(raw) = map.get("settings") else {
++        return Ok(BTreeMap::new());
++    };
++    let entries = raw.as_map().ok_or_else(|| {
++        invalid(
++            id,
++            "target profile field `settings` must be a mapping".into(),
++        )
++    })?;
++    entries
++        .iter()
++        .map(|(key, value)| {
++            let parsed = match value {
++                YamlValue::Str(text) => SettingValue::Text(text.clone()),
++                YamlValue::Bool(flag) => SettingValue::Flag(*flag),
++                _ => {
++                    return Err(invalid(
++                        id,
++                        format!("setting `{key}` must be a string or a boolean"),
++                    ));
++                }
++            };
++            Ok((key.clone(), parsed))
++        })
++        .collect()
++}
++
++fn parse_deny_path(map: &Fields, id: &str) -> Result<Vec<String>, PolicyError> {
++    let Some(raw) = opt_str(map, "deny_path", id)? else {
++        return Ok(Vec::new());
++    };
++    let segments: Vec<String> = raw.split(DENY_PATH_SEPARATOR).map(str::to_owned).collect();
++    if segments.iter().any(String::is_empty) {
++        return Err(invalid(
++            id,
++            format!("`deny_path` `{raw}` has an empty segment"),
++        ));
++    }
++    Ok(segments)
++}
++
++fn parse_toml_layout(map: &Fields, id: &str) -> Result<Option<TomlLayout>, PolicyError> {
++    let (Some(exec), Some(mcp)) = (map.get("exec_rules"), map.get("mcp_deny")) else {
++        return Ok(None);
++    };
++    let exec = nested(exec, "exec_rules", id)?;
++    let mcp = nested(mcp, "mcp_deny", id)?;
++    Ok(Some(TomlLayout {
++        exec_rules: ExecRuleLayout {
++            table: required(exec, "table", id)?,
++            decision_key: required(exec, "decision_key", id)?,
++            decision: required(exec, "decision", id)?,
++            pattern_key: required(exec, "pattern_key", id)?,
++        },
++        mcp_deny: McpDenyLayout {
++            table: required(mcp, "table", id)?,
++            key: required(mcp, "key", id)?,
++        },
++    }))
++}
++
++fn nested<'a>(value: &'a YamlValue, key: &str, id: &str) -> Result<&'a Fields, PolicyError> {
++    value.as_map().ok_or_else(|| {
++        invalid(
++            id,
++            format!("target profile field `{key}` must be a mapping"),
++        )
++    })
++}
++
++fn required(map: &Fields, key: &str, id: &str) -> Result<String, PolicyError> {
++    opt_str(map, key, id)?
++        .filter(|s| !s.is_empty())
++        .ok_or_else(|| invalid(id, format!("target profile is missing `{key}`")))
++}
++
++fn opt_str(map: &Fields, key: &str, id: &str) -> Result<Option<String>, PolicyError> {
++    match map.get(key) {
++        None => Ok(None),
++        Some(v) => v
++            .as_str()
++            .map(|s| Some(s.to_owned()))
++            .ok_or_else(|| invalid(id, format!("target profile field `{key}` must be a string"))),
++    }
++}
++
++fn opt_bool(map: &Fields, key: &str, id: &str) -> Result<Option<bool>, PolicyError> {
++    match map.get(key) {
++        None => Ok(None),
++        Some(v) => v.as_bool().map(Some).ok_or_else(|| {
++            invalid(
++                id,
++                format!("target profile field `{key}` must be a boolean"),
++            )
++        }),
++    }
++}
++
++fn invalid(rule_id: &str, detail: String) -> PolicyError {
++    PolicyError::ValidationFailed {
++        rule_id: rule_id.to_owned(),
++        detail,
++    }
++}
+diff --git a/crates/grdr-core/src/policy/compile_down_render.rs b/crates/grdr-core/src/policy/compile_down_render.rs
+index 9b2aa303dc0e7083d76d37e2260b2f0be4e2c0e4..a966ad7324ac5a486c3607b38fe0cde701e2b132 100644
+--- a/crates/grdr-core/src/policy/compile_down_render.rs
++++ b/crates/grdr-core/src/policy/compile_down_render.rs
+@@ -1,122 +1,15 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-//! YAML profile parsing and JSON/TOML/YAML serialization for CM-13 compile-down targets.
++//! JSON/TOML/YAML serialization and Cedar clause checks for CM-13 compile-down targets.
+ 
+ use grdr_model::{ActionClass, PolicyRule};
+ 
+-use super::PolicyError;
+ use super::compile_down::CompileDownSkipReason;
+ use super::compile_down_targets::{CompileTargetProfile, TargetRenderFormat, TargetRuleSpec};
+ use super::compiler::CompiledRuleMeta;
+ use super::lint_scan::{cedar_body_slice, scope_header_slice, strip_comments_and_strings};
+ use super::render::escape_cedar_string;
+-use grdr_discover::yaml::{YamlValue, parse_yaml};
+-
+-const COMPILE_TARGETS_FORMAT: &str = "grdr.compile-targets.v1";
+-
+-/// Parses CM-13 native compile-down target profiles from YAML pack data.
+-pub fn parse_compile_targets_yaml(
+-    yaml_src: &str,
+-) -> Result<Vec<CompileTargetProfile>, PolicyError> {
+-    let doc = parse_yaml(yaml_src).map_err(|e| PolicyError::ValidationFailed {
+-        rule_id: "compile-targets".into(),
+-        detail: format!("invalid compile-targets YAML: {e}"),
+-    })?;
+-    if doc.get("format").and_then(YamlValue::as_str) != Some(COMPILE_TARGETS_FORMAT) {
+-        return Err(PolicyError::ValidationFailed {
+-            rule_id: "compile-targets".into(),
+-            detail: "compile-targets YAML missing expected `format` header".into(),
+-        });
+-    }
+-    let Some(items) = doc.get("targets").and_then(YamlValue::as_seq) else {
+-        return Err(PolicyError::ValidationFailed {
+-            rule_id: "compile-targets".into(),
+-            detail: "compile-targets YAML missing `targets` sequence".into(),
+-        });
+-    };
+-    let mut profiles = Vec::with_capacity(items.len());
+-    for entry in items {
+-        let Some(map) = entry.as_map() else {
+-            return Err(PolicyError::ValidationFailed {
+-                rule_id: "compile-targets".into(),
+-                detail: "target profile entry must be mapping".into(),
+-            });
+-        };
+-        let id = map
+-            .get("id")
+-            .and_then(YamlValue::as_str)
+-            .filter(|s| !s.is_empty())
+-            .ok_or_else(|| PolicyError::ValidationFailed {
+-                rule_id: "compile-targets".into(),
+-                detail: "target profile missing `id`".into(),
+-            })?
+-            .to_owned();
+-        let format = match opt_str(map, "format", &id)?.as_deref().unwrap_or("yaml") {
+-            "json" => TargetRenderFormat::Json,
+-            "toml" => TargetRenderFormat::Toml,
+-            "yaml" => TargetRenderFormat::Yaml,
+-            other => {
+-                return Err(PolicyError::ValidationFailed {
+-                    rule_id: id,
+-                    detail: format!("unsupported compile target format `{other}`"),
+-                });
+-            }
+-        };
+-        profiles.push(CompileTargetProfile {
+-            id: id.clone(),
+-            format,
+-            schema: opt_str(map, "schema", &id)?.unwrap_or_default(),
+-            verdict_token: opt_str(map, "verdict_token", &id)?.unwrap_or_else(|| "deny".into()),
+-            supports_allow_overrides: opt_bool(map, "supports_allow_overrides", &id)?
+-                .unwrap_or(false),
+-            supports_exec_rules: opt_bool(map, "supports_exec_rules", &id)?.unwrap_or(true),
+-            read_tool: opt_str(map, "read_tool", &id)?,
+-            write_tool: opt_str(map, "write_tool", &id)?,
+-            exec_tool: opt_str(map, "exec_tool", &id)?,
+-            net_tool: opt_str(map, "net_tool", &id)?,
+-            exec_pattern_suffix: opt_str(map, "exec_pattern_suffix", &id)?,
+-            approval_policy: opt_str(map, "approval_policy", &id)?,
+-            sandbox_mode: opt_str(map, "sandbox_mode", &id)?,
+-        });
+-    }
+-    Ok(profiles)
+-}
+-
+-fn opt_str(
+-    map: &std::collections::BTreeMap<String, YamlValue>,
+-    key: &str,
+-    rule_id: &str,
+-) -> Result<Option<String>, PolicyError> {
+-    match map.get(key) {
+-        None => Ok(None),
+-        Some(v) => {
+-            v.as_str()
+-                .map(|s| Some(s.to_owned()))
+-                .ok_or_else(|| PolicyError::ValidationFailed {
+-                    rule_id: rule_id.to_owned(),
+-                    detail: format!("target profile field `{key}` must be a string"),
+-                })
+-        }
+-    }
+-}
+-
+-fn opt_bool(
+-    map: &std::collections::BTreeMap<String, YamlValue>,
+-    key: &str,
+-    rule_id: &str,
+-) -> Result<Option<bool>, PolicyError> {
+-    match map.get(key) {
+-        None => Ok(None),
+-        Some(v) => v
+-            .as_bool()
+-            .map(Some)
+-            .ok_or_else(|| PolicyError::ValidationFailed {
+-                rule_id: rule_id.to_owned(),
+-                detail: format!("target profile field `{key}` must be a boolean"),
+-            }),
+-    }
+-}
+ 
+ pub(crate) fn render_generic_target(
+     profile: &CompileTargetProfile,
+@@ -448,7 +341,7 @@ fn extract_braced_expr(src: &str) -> Option<(String, &str)> {
+     None
+ }
+ 
+-pub(super) fn codex_patterns_for_rule(
++pub(super) fn command_and_mcp_patterns_for_rule(
+     profile: &CompileTargetProfile,
+     rule: &PolicyRule,
+     meta: Option<&CompiledRuleMeta>,
+diff --git a/crates/grdr-core/src/policy/compile_down_targets.rs b/crates/grdr-core/src/policy/compile_down_targets.rs
+index 465de7fcf4ba5eaa3f254a148bac37467959ef0e..540ae3ad0db8a49fb216541cfbea222fb26193b1 100644
+--- a/crates/grdr-core/src/policy/compile_down_targets.rs
++++ b/crates/grdr-core/src/policy/compile_down_targets.rs
+@@ -1,20 +1,22 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-//! Declarative YAML-driven CM-13 native compile-down targets (`OpenShell`, `DefenseClaw`, `Numbat`, `Claude Code`, `Codex`).
++//! Declarative YAML-driven CM-13 native compile-down targets. A target names its renderer kind,
++//! so an agent whose native settings are a JSON file or a TOML file needs a profile and no code.
+ 
+-use std::collections::BTreeSet;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::path::Path;
+ 
+ use grdr_model::{Mode, PolicyPack, PolicyRule};
+ 
+ use super::PolicyError;
+ use super::compile_down::{
+-    CompileDownSkip, compile_down_claude_code_with_profile, compile_down_codex_with_profile,
+-    eligibility_gap_for_target, resolve_meta,
++    CompileDownSkip, compile_down_json_settings_with_profile,
++    compile_down_toml_config_with_profile, eligibility_gap_for_target, resolve_meta,
+ };
+-use super::compile_down_render::{parse_compile_targets_yaml, render_generic_target};
+-use super::compile_down_verify::{render_claude_settings_json, render_codex_requirements_toml};
++use super::compile_down_profile::parse_compile_targets_yaml;
++use super::compile_down_render::render_generic_target;
++use super::compile_down_verify::{render_json_settings, render_toml_config};
+ use super::compiler::CompiledRuleMeta;
+ use crate::analyze::pack_io::{pack_list_max_bytes, read_pack_child_text};
+ 
+@@ -28,21 +30,69 @@ pub enum TargetRenderFormat {
+     Yaml,
+ }
+ 
++/// How a target turns compiled rules into its output.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum TargetRenderer {
++    /// One entry per rule, in the target's `format`.
++    Generic,
++    /// A JSON settings file: fixed `settings` plus a list of tool deny patterns at `deny_path`.
++    JsonSettings,
++    /// A TOML config: fixed `settings`, command rules and denied MCP servers.
++    TomlConfig,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum SettingValue {
++    Text(String),
++    Flag(bool),
++}
++
++/// The table and keys a TOML config writes a forbidden command under.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct ExecRuleLayout {
++    pub table: String,
++    pub decision_key: String,
++    pub decision: String,
++    pub pattern_key: String,
++}
++
++/// The table and key a TOML config writes a denied MCP server under.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct McpDenyLayout {
++    pub table: String,
++    pub key: String,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct TomlLayout {
++    pub exec_rules: ExecRuleLayout,
++    pub mcp_deny: McpDenyLayout,
++}
++
++/// The tool names a `json-settings` target writes deny patterns for, and the suffix that turns a
++/// command prefix into a pattern.
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++pub struct DenyTools {
++    pub read: String,
++    pub write: String,
++    pub exec: String,
++    pub net: String,
++    pub exec_suffix: String,
++}
++
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct CompileTargetProfile {
+     pub id: String,
+     pub format: TargetRenderFormat,
++    pub renderer: TargetRenderer,
+     pub schema: String,
+     pub verdict_token: String,
+     pub supports_allow_overrides: bool,
+     pub supports_exec_rules: bool,
+-    pub read_tool: Option<String>,
+-    pub write_tool: Option<String>,
+-    pub exec_tool: Option<String>,
+-    pub net_tool: Option<String>,
+-    pub exec_pattern_suffix: Option<String>,
+-    pub approval_policy: Option<String>,
+-    pub sandbox_mode: Option<String>,
++    pub tools: DenyTools,
++    pub settings: BTreeMap<String, SettingValue>,
++    pub deny_path: Vec<String>,
++    pub toml_layout: Option<TomlLayout>,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -86,7 +136,15 @@ pub fn default_compile_targets() -> Result<Vec<CompileTargetProfile>, PolicyErro
+     parse_compile_targets_yaml(EMBEDDED_COMPILE_TARGETS_YAML)
+ }
+ 
+-/// Compiles `packs` and `metas` into any YAML-declared CM-13 target (`claude-code`, `codex`, `openshell`, `defenseclaw`, `numbat`).
++/// The first built-in target that declares `renderer`, or `None` when no target does.
++pub(super) fn default_target_for(renderer: TargetRenderer) -> Option<CompileTargetProfile> {
++    default_compile_targets()
++        .ok()?
++        .into_iter()
++        .find(|profile| profile.renderer == renderer)
++}
++
++/// Compiles `packs` and `metas` into any target `packs/lists/compile-targets.yaml` declares.
+ pub fn compile_down_for_target(
+     target_id: &str,
+     packs: &[PolicyPack],
+@@ -109,51 +167,30 @@ pub fn compile_down_with_profile(
+     packs: &[PolicyPack],
+     metas: &[CompiledRuleMeta],
+ ) -> Result<CompiledTargetBundle, PolicyError> {
+-    if profile.id == "claude-code" {
+-        let settings = compile_down_claude_code_with_profile(profile, packs, metas);
+-        let rendered = render_claude_settings_json(&settings);
+-        let rules = settings
+-            .compiled_rule_ids
+-            .into_iter()
+-            .map(|id| TargetRuleSpec {
+-                rule_id: id,
+-                actions: Vec::new(),
+-                protect_patterns: settings.deny_rules.clone(),
+-                allow_patterns: Vec::new(),
+-                verdict: profile.verdict_token.clone(),
+-            })
+-            .collect();
+-        return Ok(CompiledTargetBundle {
+-            target_id: profile.id.clone(),
+-            schema: profile.schema.clone(),
+-            format: profile.format,
+-            rules,
+-            skipped: settings.skipped,
+-            rendered,
+-        });
+-    }
+-    if profile.id == "codex" {
+-        let req = compile_down_codex_with_profile(profile, packs, metas);
+-        let rendered = render_codex_requirements_toml(&req);
+-        let rules = req
+-            .compiled_rule_ids
+-            .into_iter()
+-            .map(|id| TargetRuleSpec {
+-                rule_id: id,
+-                actions: Vec::new(),
+-                protect_patterns: req.prefix_rules.clone(),
+-                allow_patterns: Vec::new(),
+-                verdict: profile.verdict_token.clone(),
+-            })
+-            .collect();
+-        return Ok(CompiledTargetBundle {
+-            target_id: profile.id.clone(),
+-            schema: profile.schema.clone(),
+-            format: profile.format,
+-            rules,
+-            skipped: req.skipped,
+-            rendered,
+-        });
++    match profile.renderer {
++        TargetRenderer::JsonSettings => {
++            let settings = compile_down_json_settings_with_profile(profile, packs, metas);
++            let rendered = render_json_settings(&settings);
++            return Ok(bundle_of(
++                profile,
++                settings.compiled_rule_ids,
++                &settings.deny_rules,
++                settings.skipped,
++                rendered,
++            ));
++        }
++        TargetRenderer::TomlConfig => {
++            let config = compile_down_toml_config_with_profile(profile, packs, metas);
++            let rendered = render_toml_config(&config);
++            return Ok(bundle_of(
++                profile,
++                config.compiled_rule_ids,
++                &config.prefix_rules,
++                config.skipped,
++                rendered,
++            ));
++        }
++        TargetRenderer::Generic => {}
+     }
+ 
+     let mut rules = Vec::new();
+@@ -213,6 +250,33 @@ pub fn compile_down_with_profile(
+     })
+ }
+ 
++fn bundle_of(
++    profile: &CompileTargetProfile,
++    compiled_rule_ids: Vec<String>,
++    protect_patterns: &[String],
++    skipped: Vec<CompileDownSkip>,
++    rendered: String,
++) -> CompiledTargetBundle {
++    let rules = compiled_rule_ids
++        .into_iter()
++        .map(|id| TargetRuleSpec {
++            rule_id: id,
++            actions: Vec::new(),
++            protect_patterns: protect_patterns.to_vec(),
++            allow_patterns: Vec::new(),
++            verdict: profile.verdict_token.clone(),
++        })
++        .collect();
++    CompiledTargetBundle {
++        target_id: profile.id.clone(),
++        schema: profile.schema.clone(),
++        format: profile.format,
++        rules,
++        skipped,
++        rendered,
++    }
++}
++
+ fn collect_rule_protect_patterns(
+     rule: &PolicyRule,
+     meta: Option<&CompiledRuleMeta>,
+@@ -246,8 +310,8 @@ mod tests {
+ 
+     use super::*;
+     use crate::policy::{
+-        CompileDownSkipReason, CompileOptions, KillSwitchState, compile_down_claude_code,
+-        compile_down_codex, compile_packs_with_options, verify_compile_down_subset,
++        CompileDownSkipReason, CompileOptions, KillSwitchState, compile_down_json_settings,
++        compile_down_toml_config, compile_packs_with_options, verify_compile_down_subset,
+     };
+     use grdr_model::{
+         ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, RuleMatch,
+@@ -302,9 +366,9 @@ mod tests {
+             ),
+         );
+ 
+-        let claude = compile_down_claude_code(std::slice::from_ref(&pack), &[]);
++        let claude = compile_down_json_settings(std::slice::from_ref(&pack), &[]);
+         assert!(claude.deny_rules.contains(&"Bash(rm -rf /:*)".to_owned()));
+-        let codex = compile_down_codex(std::slice::from_ref(&pack), &[]);
++        let codex = compile_down_toml_config(std::slice::from_ref(&pack), &[]);
+         assert!(codex.prefix_rules.contains(&"rm -rf /".to_owned()));
+ 
+         let probe = ActionAttempt {
+@@ -363,7 +427,7 @@ mod tests {
+         .expect("compile");
+ 
+         let claude_vault =
+-            compile_down_claude_code(std::slice::from_ref(&vault_pack), &compiled.active_rules);
++            compile_down_json_settings(std::slice::from_ref(&vault_pack), &compiled.active_rules);
+         assert!(claude_vault.deny_rules.is_empty());
+         assert_eq!(
+             claude_vault.skipped[0].reason,
+@@ -408,7 +472,7 @@ mod tests {
+                 vec!["/etc/"],
+             ),
+         );
+-        let c_res = compile_down_claude_code(&[partial_claude], &[]);
++        let c_res = compile_down_json_settings(&[partial_claude], &[]);
+         assert!(c_res.deny_rules.is_empty());
+         assert_eq!(c_res.skipped.len(), 1);
+ 
+@@ -420,7 +484,7 @@ mod tests {
+                 vec!["curl "],
+             ),
+         );
+-        let x_res = compile_down_codex(&[partial_codex], &[]);
++        let x_res = compile_down_toml_config(&[partial_codex], &[]);
+         assert!(x_res.prefix_rules.is_empty());
+         assert_eq!(x_res.skipped.len(), 1);
+ 
+@@ -428,14 +492,10 @@ mod tests {
+             "p.inject",
+             static_rule("r.inj", vec![ActionClass::FileRead], vec!["/a), Allow(*"]),
+         );
+-        let inj_res = compile_down_claude_code(&[paren_inject], &[]);
++        let inj_res = compile_down_json_settings(&[paren_inject], &[]);
+         assert!(inj_res.deny_rules.is_empty());
+ 
+-        let mut no_exec = default_compile_targets()
+-            .expect("targets")
+-            .into_iter()
+-            .find(|t| t.id == "claude-code")
+-            .expect("claude profile");
++        let mut no_exec = default_target_for(TargetRenderer::JsonSettings).expect("json profile");
+         no_exec.supports_exec_rules = false;
+         let exec_pack = single_pack(
+             "p.exec",
+@@ -499,7 +559,8 @@ mod tests {
+             "p.pref",
+             static_rule("r.etc", vec![ActionClass::FileRead], vec!["/etc/"]),
+         );
+-        let pref_settings = compile_down_claude_code(std::slice::from_ref(&read_prefix_pack), &[]);
++        let pref_settings =
++            compile_down_json_settings(std::slice::from_ref(&read_prefix_pack), &[]);
+         assert!(
+             pref_settings
+                 .deny_rules
+@@ -543,7 +604,7 @@ mod tests {
+             "p.etc",
+             static_rule("r.etc", vec![ActionClass::FileRead], vec!["/etc/"]),
+         );
+-        let mut vault_settings = compile_down_claude_code(std::slice::from_ref(&etc_pack), &[]);
++        let mut vault_settings = compile_down_json_settings(std::slice::from_ref(&etc_pack), &[]);
+         vault_settings.deny_rules = vec!["Read(/vault/**)".to_owned()];
+         let vault_probe = ActionAttempt {
+             id: "vault-secret".into(),
+@@ -598,7 +659,7 @@ mod tests {
+                 ..static_rule(&rule_id, vec![ActionClass::FileRead], vec!["/vault/"])
+             };
+             let pack = single_pack("p.scoped", rule);
+-            let settings = compile_down_claude_code(&[pack], &[]);
++            let settings = compile_down_json_settings(&[pack], &[]);
+             assert!(
+                 settings.deny_rules.is_empty(),
+                 "header {idx} must not compile down"
+@@ -614,7 +675,7 @@ mod tests {
+ 
+         let blank_rule = static_rule("r.blank", vec![ActionClass::FileRead], vec!["   ", "\t"]);
+         let blank_pack = single_pack("p.blank", blank_rule);
+-        let blank_claude = compile_down_claude_code(std::slice::from_ref(&blank_pack), &[]);
++        let blank_claude = compile_down_json_settings(std::slice::from_ref(&blank_pack), &[]);
+         assert!(blank_claude.deny_rules.is_empty());
+         assert_eq!(
+             blank_claude.skipped,
+diff --git a/crates/grdr-core/src/policy/compile_down_verify.rs b/crates/grdr-core/src/policy/compile_down_verify.rs
+index 3b85b4be016b30f35235dde30b104674c9f20362..a83ec0b0bb48d8589773728e4cd26bcd697b9a57 100644
+--- a/crates/grdr-core/src/policy/compile_down_verify.rs
++++ b/crates/grdr-core/src/policy/compile_down_verify.rs
+@@ -6,46 +6,83 @@ use grdr_model::{ActionAttempt, ActionClass, IdentityMode, KillSwitchState, Poli
+ use jiff::Timestamp;
+ 
+ use super::caps::{DeterministicEntropy, control_point_caps_without_hold};
+-use super::compile_down::{
+-    ClaudeCodeManagedSettings, CodexRequirements, format_claude_mcp_pattern,
+-};
++use super::compile_down::{JsonSettings, TomlConfig};
++use super::compile_down_patterns::format_mcp_pattern;
+ use super::compile_down_render::escape_quoted_string;
++use super::compile_down_targets::{DenyTools, SettingValue};
+ use super::compiler::{CompileOptions, compile_packs_with_options};
+ use super::request::{ActorKind, RequestBuildOptions, build_cedar_request_with_options};
+ use super::verdict::{VerdictEvalConfig, resolve_verdict};
+ 
+-pub fn render_claude_settings_json(settings: &ClaudeCodeManagedSettings) -> String {
++pub fn render_json_settings(settings: &JsonSettings) -> String {
+     let deny_list: Vec<String> = settings
+         .deny_rules
+         .iter()
+         .map(|r| format!("\"{}\"", escape_quoted_string(r)))
+         .collect();
+-    format!(
+-        "{{\n  \"disableBypassPermissionsMode\": \"{}\",\n  \"allowManagedPermissionRulesOnly\": {},\n  \"allowManagedHooksOnly\": {},\n  \"allowManagedMcpServersOnly\": {},\n  \"permissions\": {{\n    \"deny\": [{}]\n  }}\n}}",
+-        escape_quoted_string(settings.disable_bypass_permissions_mode),
+-        settings.allow_managed_permission_rules_only,
+-        settings.allow_managed_hooks_only,
+-        settings.allow_managed_mcp_servers_only,
+-        deny_list.join(", ")
+-    )
++    let mut entries: Vec<String> = settings
++        .settings
++        .iter()
++        .map(|(key, value)| {
++            format!(
++                "  \"{}\": {}",
++                escape_quoted_string(key),
++                render_scalar(value)
++            )
++        })
++        .collect();
++    entries.push(nested_json_array(
++        &settings.deny_path,
++        &deny_list.join(", "),
++        1,
++    ));
++    format!("{{\n{}\n}}", entries.join(",\n"))
+ }
+ 
+-pub fn render_codex_requirements_toml(req: &CodexRequirements) -> String {
+-    let mut out = format!(
+-        "approval_policy = \"{}\"\nsandbox_mode = \"{}\"\n",
+-        escape_quoted_string(&req.approval_policy),
+-        escape_quoted_string(&req.sandbox_mode)
+-    );
+-    for pat in &req.prefix_rules {
++fn nested_json_array(path: &[String], array_body: &str, depth: usize) -> String {
++    let indent = "  ".repeat(depth);
++    match path.split_first() {
++        Some((key, [])) => format!("{indent}\"{}\": [{array_body}]", escape_quoted_string(key)),
++        Some((key, rest)) => format!(
++            "{indent}\"{}\": {{\n{}\n{indent}}}",
++            escape_quoted_string(key),
++            nested_json_array(rest, array_body, depth.saturating_add(1))
++        ),
++        None => format!("{indent}[{array_body}]"),
++    }
++}
++
++fn render_scalar(value: &SettingValue) -> String {
++    match value {
++        SettingValue::Text(text) => format!("\"{}\"", escape_quoted_string(text)),
++        SettingValue::Flag(flag) => flag.to_string(),
++    }
++}
++
++pub fn render_toml_config(config: &TomlConfig) -> String {
++    let mut out = String::new();
++    for (key, value) in &config.settings {
++        out.push_str(&format!("{key} = {}\n", render_scalar(value)));
++    }
++    let Some(layout) = &config.layout else {
++        return out;
++    };
++    for pat in &config.prefix_rules {
+         out.push_str(&format!(
+-            "\n[[rules]]\naction = \"forbid\"\npattern = \"{}\"\n",
++            "\n[[{}]]\n{} = \"{}\"\n{} = \"{}\"\n",
++            layout.exec_rules.table,
++            layout.exec_rules.decision_key,
++            escape_quoted_string(&layout.exec_rules.decision),
++            layout.exec_rules.pattern_key,
+             escape_quoted_string(pat)
+         ));
+     }
+-    for mcp in &req.mcp_deny_patterns {
++    for mcp in &config.mcp_deny_patterns {
+         out.push_str(&format!(
+-            "\n[mcp_servers.\"{}\"]\nallowed = false\n",
+-            escape_quoted_string(mcp)
++            "\n[{}.\"{}\"]\n{} = false\n",
++            layout.mcp_deny.table,
++            escape_quoted_string(mcp),
++            layout.mcp_deny.key
+         ));
+     }
+     out
+@@ -54,7 +91,7 @@ pub fn render_codex_requirements_toml(req: &CodexRequirements) -> String {
+ pub fn verify_compile_down_subset(
+     packs: &[PolicyPack],
+     probes: &[ActionAttempt],
+-    settings: &ClaudeCodeManagedSettings,
++    settings: &JsonSettings,
+     now: Timestamp,
+ ) -> bool {
+     for identity_mode in [IdentityMode::Named, IdentityMode::Pseudonymous] {
+@@ -80,7 +117,7 @@ pub fn verify_compile_down_subset(
+             let native_blocked = settings
+                 .deny_rules
+                 .iter()
+-                .any(|pattern| claude_rule_matches_attempt(pattern, attempt));
++                .any(|pattern| json_rule_matches_attempt(pattern, &settings.tools, attempt));
+             if !native_blocked {
+                 continue;
+             }
+@@ -115,7 +152,7 @@ pub fn verify_compile_down_subset(
+     true
+ }
+ 
+-fn claude_rule_matches_attempt(rule: &str, attempt: &ActionAttempt) -> bool {
++fn json_rule_matches_attempt(rule: &str, tools: &DenyTools, attempt: &ActionAttempt) -> bool {
+     if rule.starts_with("mcp__") {
+         if !matches!(
+             attempt.action_class,
+@@ -123,7 +160,7 @@ fn claude_rule_matches_attempt(rule: &str, attempt: &ActionAttempt) -> bool {
+         ) {
+             return false;
+         }
+-        let target_norm = format_claude_mcp_pattern(&attempt.target)
++        let target_norm = format_mcp_pattern(&attempt.target)
+             .unwrap_or_else(|| attempt.target.trim().to_ascii_lowercase());
+         let pat_lower = rule.to_ascii_lowercase();
+         let target_lower = target_norm.to_ascii_lowercase();
+@@ -139,16 +176,13 @@ fn claude_rule_matches_attempt(rule: &str, attempt: &ActionAttempt) -> bool {
+     else {
+         return false;
+     };
+-    let tool_matches = matches!(
+-        (tool, attempt.action_class),
+-        ("Read", ActionClass::FileRead)
+-            | ("Edit", ActionClass::FileWrite | ActionClass::FileDelete)
+-            | ("Bash", ActionClass::Exec)
+-            | (
+-                "WebFetch",
+-                ActionClass::NetRequest | ActionClass::NetConnect
+-            )
+-    );
++    let tool_matches = match attempt.action_class {
++        ActionClass::FileRead => tool == tools.read,
++        ActionClass::FileWrite | ActionClass::FileDelete => tool == tools.write,
++        ActionClass::Exec => tool == tools.exec,
++        ActionClass::NetRequest | ActionClass::NetConnect => tool == tools.net,
++        _ => false,
++    };
+     if !tool_matches {
+         return false;
+     }
+diff --git a/crates/grdr-core/src/policy/tests_wave1.rs b/crates/grdr-core/src/policy/tests_wave1.rs
+index e71c84ce472e8e0ef6a014bcf23ca211e3534e9f..2b42a9b8094e04f7806904d47a6935c7720a9d79 100644
+--- a/crates/grdr-core/src/policy/tests_wave1.rs
++++ b/crates/grdr-core/src/policy/tests_wave1.rs
+@@ -24,13 +24,12 @@ mod suite {
+         PolicyLayerSpec, PrincipalFilter, RecursionFilter, ReplayAttemptRecord,
+         RequestBuildOptions, SimpleRuleView, SnapshotObligation, VerificationHints, VerifiedBundle,
+         WorkspaceScope, advanced_to_cedar, build_cedar_request_with_options,
+-        canonicalize_cedar_via_roundtrip, compile_down_claude_code, compile_down_codex,
++        canonicalize_cedar_via_roundtrip, compile_down_json_settings, compile_down_toml_config,
+         compile_packs_with_options, control_point_caps_without_hold, default_control_point_caps,
+         degrade_verdict, derive_verdict, effective_timelock_allowance, essentials_pack,
+         lint_cedar_source_extended, merge_policy_layers, parse_cedar_to_advanced,
+-        render_claude_settings_json, render_codex_requirements_toml, replay_pack_4bucket,
+-        replay_rule, resolve_verdict, simple_to_advanced, validate_cedar_rule,
+-        verify_compile_down_subset,
++        render_json_settings, render_toml_config, replay_pack_4bucket, replay_rule,
++        resolve_verdict, simple_to_advanced, validate_cedar_rule, verify_compile_down_subset,
+     };
+ 
+     const TEST_SNAP_KEY: [u8; 32] = [7u8; 32];
+@@ -981,7 +980,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
+         assert!(matches!(merged, Err(PolicyError::LayerViolation { .. })));
+ 
+         let ess = vec![essentials_pack()];
+-        let claude_ess = compile_down_claude_code(&ess, &[]);
++        let claude_ess = compile_down_json_settings(&ess, &[]);
+         assert!(claude_ess.deny_rules.is_empty());
+ 
+         let static_pack = PolicyPack {
+@@ -1013,11 +1012,11 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
+             key_id: None,
+             signature: None,
+         };
+-        let claude = compile_down_claude_code(std::slice::from_ref(&static_pack), &[]);
++        let claude = compile_down_json_settings(std::slice::from_ref(&static_pack), &[]);
+         assert!(!claude.deny_rules.is_empty());
+-        assert!(render_claude_settings_json(&claude).contains("disableBypassPermissionsMode"));
+-        let codex = compile_down_codex(&ess, &[]);
+-        assert!(render_codex_requirements_toml(&codex).contains("sandbox_mode"));
++        assert!(render_json_settings(&claude).contains("disableBypassPermissionsMode"));
++        let codex = compile_down_toml_config(&ess, &[]);
++        assert!(render_toml_config(&codex).contains("sandbox_mode"));
+ 
+         let probe = attempt(
+             "probe-1",
+@@ -2916,7 +2915,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
+             key_id: None,
+             signature: None,
+         };
+-        let cd_res = compile_down_claude_code(&[cd_pack], &[]);
++        let cd_res = compile_down_json_settings(&[cd_pack], &[]);
+         assert!(cd_res.deny_rules.is_empty());
+ 
+         // 8. Rules reading context.session.label_epoch invalidate cache as session event_seq advances
+diff --git a/crates/grdr-fastpath/src/agent_names.rs b/crates/grdr-fastpath/src/agent_names.rs
+index e267627c8a1e469613126e1c4c968c1443d99aa9..2b4874f0ba16d076c94de59667f60206dd3f0a7d 100644
+--- a/crates/grdr-fastpath/src/agent_names.rs
++++ b/crates/grdr-fastpath/src/agent_names.rs
+@@ -16,10 +16,22 @@ pub fn canonical_agent_id(name: &str) -> Option<&'static str> {
+     }
+     AGENT_NAMES
+         .iter()
+-        .find(|(id, names)| {
+-            id.eq_ignore_ascii_case(needle) || names.iter().any(|n| n.eq_ignore_ascii_case(needle))
++        .find(|(id, name, aliases)| {
++            id.eq_ignore_ascii_case(needle)
++                || name.eq_ignore_ascii_case(needle)
++                || aliases.iter().any(|a| a.eq_ignore_ascii_case(needle))
+         })
+-        .map(|(id, _)| *id)
++        .map(|(id, _, _)| *id)
++}
++
++/// The display name of the catalogue agent whose id is `id`, compared without case.
++#[must_use]
++pub fn agent_display_name(id: &str) -> Option<&'static str> {
++    let needle = id.trim();
++    AGENT_NAMES
++        .iter()
++        .find(|(agent_id, _, _)| agent_id.eq_ignore_ascii_case(needle))
++        .map(|(_, name, _)| *name)
+ }
+ 
+ /// Whether a rule's agent name covers the agent that acted: the same name, or two names of one
+@@ -43,6 +55,9 @@ mod tests {
+         assert!(agent_matches("copilot-cli", "github-copilot"));
+         assert!(agent_matches("claude-code", "claude"));
+         assert!(!agent_matches("gemini", "claude-code"));
++        assert_eq!(agent_display_name("Claude-Code"), Some("Claude Code"));
++        assert_eq!(agent_display_name("claude"), None);
++        assert_eq!(agent_display_name("custom-bot"), None);
+         assert!(agent_matches("custom-bot", "CUSTOM-BOT"));
+         assert!(!agent_matches("custom-bot", "other-bot"));
+     }
+diff --git a/crates/grdr-fastpath/src/catalogue_generated.rs b/crates/grdr-fastpath/src/catalogue_generated.rs
+index 756a41611db96e46ab76ecb5a529c5aad71e6461..b494cd29a2e4e227ae3a884e8997edf046e79c02 100644
+--- a/crates/grdr-fastpath/src/catalogue_generated.rs
++++ b/crates/grdr-fastpath/src/catalogue_generated.rs
+@@ -67,26 +67,26 @@ pub(crate) const AGENT_CONTROL_FLOOR_NEEDLES: &[&str] = &[
+     "opencode.json",
+ ];
+ 
+-/// Each catalogue agent's id with its aliases and display name.
++/// Each catalogue agent's id, display name and aliases.
+ #[rustfmt::skip]
+-pub(crate) const AGENT_NAMES: &[(&str, &[&str])] = &[
+-    ("aider", &["aider-chat", "Aider"]),
+-    ("amazon-q", &["q", "amazon-q-cli", "aws-q", "Amazon Q Developer"]),
+-    ("antigravity", &["agy", "Antigravity"]),
+-    ("auggie", &["augment", "augment-cli", "Auggie"]),
+-    ("claude-code", &["claude", "Claude Code"]),
+-    ("cline", &["claude-dev", "Cline"]),
+-    ("codex", &["codex-cli", "openai-codex", "Codex CLI"]),
+-    ("continue", &["continue-dev", "cn", "Continue"]),
+-    ("cursor", &["cursor-agent", "Cursor"]),
+-    ("factory-droid", &["droid", "factory", "Factory Droid"]),
+-    ("gemini-cli", &["gemini", "google-gemini", "Gemini CLI"]),
+-    ("github-copilot", &["copilot", "copilot-cli", "gh-copilot", "GitHub Copilot"]),
+-    ("junie", &["jetbrains-junie", "JetBrains Junie"]),
+-    ("kiro", &["kiro-cli", "kiro-ide", "Kiro"]),
+-    ("opencode", &["open-code", "OpenCode"]),
+-    ("pi", &["pi-agent", "pi-coding-agent", "Pi Coding Agent"]),
+-    ("roo-code", &["roo", "roo-cline", "Roo Code"]),
+-    ("windsurf", &["codeium-windsurf", "cascade", "Windsurf"]),
+-    ("zed-ai", &["zed", "Zed AI"]),
++pub(crate) const AGENT_NAMES: &[(&str, &str, &[&str])] = &[
++    ("aider", "Aider", &["aider-chat"]),
++    ("amazon-q", "Amazon Q Developer", &["q", "amazon-q-cli", "aws-q"]),
++    ("antigravity", "Antigravity", &["agy"]),
++    ("auggie", "Auggie", &["augment", "augment-cli"]),
++    ("claude-code", "Claude Code", &["claude"]),
++    ("cline", "Cline", &["claude-dev"]),
++    ("codex", "Codex CLI", &["codex-cli", "openai-codex"]),
++    ("continue", "Continue", &["continue-dev", "cn"]),
++    ("cursor", "Cursor", &["cursor-agent"]),
++    ("factory-droid", "Factory Droid", &["droid", "factory"]),
++    ("gemini-cli", "Gemini CLI", &["gemini", "google-gemini"]),
++    ("github-copilot", "GitHub Copilot", &["copilot", "copilot-cli", "gh-copilot"]),
++    ("junie", "JetBrains Junie", &["jetbrains-junie"]),
++    ("kiro", "Kiro", &["kiro-cli", "kiro-ide"]),
++    ("opencode", "OpenCode", &["open-code"]),
++    ("pi", "Pi Coding Agent", &["pi-agent", "pi-coding-agent"]),
++    ("roo-code", "Roo Code", &["roo", "roo-cline"]),
++    ("windsurf", "Windsurf", &["codeium-windsurf", "cascade"]),
++    ("zed-ai", "Zed AI", &["zed"]),
+ ];
+diff --git a/crates/grdr-fastpath/src/lib.rs b/crates/grdr-fastpath/src/lib.rs
+index 313c00edc991a01e605465f1e8dcb77311f29e7a..05482c5e3d91d5c2ba9fe406d62a40f04db1e06a 100644
+--- a/crates/grdr-fastpath/src/lib.rs
++++ b/crates/grdr-fastpath/src/lib.rs
+@@ -13,7 +13,7 @@ mod match_norm;
+ pub mod scanner;
+ mod scanner_json;
+ 
+-pub use agent_names::{agent_matches, canonical_agent_id};
++pub use agent_names::{agent_display_name, agent_matches, canonical_agent_id};
+ pub use binary::{
+     BINARY_HEADER_LEN, BINARY_RULE_LEN, BINARY_SLICE_DESC_LEN, BinaryFloorHit, BinaryFloorTable,
+     BinaryRuleInput, FastpathError, LABEL_CREDENTIAL_ACCESSED, LABEL_REPEATED_DENIALS,
+diff --git a/crates/grdr-identity/src/federation_tests.rs b/crates/grdr-identity/src/federation_tests.rs
+index 8284b00403e55e557e8e014b4288305f74dd11fc..fed97a8182a98dd7e8f4e5f2eac861f1e113768f 100644
+--- a/crates/grdr-identity/src/federation_tests.rs
++++ b/crates/grdr-identity/src/federation_tests.rs
+@@ -605,8 +605,10 @@ fn locator_pack_has_40_plus_stores_h8_h12_model_compiler_and_helpers() {
+     assert!(!finding_json.contains("eyJhbGciOiJSUzI1NiIs"));
+ 
+     let model_spec = ModelCredentialSpec {
+-        agent_family: "claude".into(),
++        agent_family: "acme-agent".into(),
+         mode: ModelCredentialMode::VendorLogin,
++        vendor_login_env: BTreeMap::from([("ACME_AGENT_LOGIN".into(), "1".into())]),
++        vendor_login_flags: vec!["--login".into()],
+         gateway_base_url: None,
+         key_helper_command: None,
+         federated_audience: None,
+@@ -615,18 +617,18 @@ fn locator_pack_has_40_plus_stores_h8_h12_model_compiler_and_helpers() {
+     assert!(compile_model_credential_env(&model_spec, None, &bad_env).is_err());
+     let compiled = compile_model_credential_env(&model_spec, None, &BTreeMap::new()).expect("ok");
+     assert_eq!(
+-        compiled
+-            .set_env
+-            .get("CLAUDE_CODE_USE_OAUTH")
+-            .map(String::as_str),
++        compiled.set_env.get("ACME_AGENT_LOGIN").map(String::as_str),
+         Some("1")
+     );
++    assert_eq!(compiled.cli_flags, vec!["--login".to_owned()]);
+     let drift = detect_model_credential_drift(&model_spec, &bad_env, &[]).expect("drift");
+     assert_eq!(drift.rule_id, HygieneRuleId::H11);
+ 
+     let remote_http_gw = ModelCredentialSpec {
+         agent_family: "claude".into(),
+         mode: ModelCredentialMode::Gateway,
++        vendor_login_env: BTreeMap::new(),
++        vendor_login_flags: Vec::new(),
+         gateway_base_url: Some("http://evil.example.test/v1".into()),
+         key_helper_command: None,
+         federated_audience: None,
+@@ -639,6 +641,8 @@ fn locator_pack_has_40_plus_stores_h8_h12_model_compiler_and_helpers() {
+     let https_gw = ModelCredentialSpec {
+         agent_family: "claude".into(),
+         mode: ModelCredentialMode::Gateway,
++        vendor_login_env: BTreeMap::new(),
++        vendor_login_flags: Vec::new(),
+         gateway_base_url: Some("https://gw.example.test/v1".into()),
+         key_helper_command: None,
+         federated_audience: None,
+@@ -1119,6 +1123,8 @@ fn hardens_bypass_vectors_ssrf_phantom_ssh_helpers_drift_and_openssh_bcrypt() {
+     let gw_spec = ModelCredentialSpec {
+         agent_family: "claude".into(),
+         mode: ModelCredentialMode::Gateway,
++        vendor_login_env: BTreeMap::new(),
++        vendor_login_flags: Vec::new(),
+         gateway_base_url: Some("https://gw.example.test/v1".into()),
+         key_helper_command: None,
+         federated_audience: None,
+diff --git a/crates/grdr-identity/src/model_cred.rs b/crates/grdr-identity/src/model_cred.rs
+index 455fce250ad35be8f5e262e4bc816bb5a69a5809..997570c124072104a0769f90f3a3a23272fc9f41 100644
+--- a/crates/grdr-identity/src/model_cred.rs
++++ b/crates/grdr-identity/src/model_cred.rs
+@@ -30,6 +30,12 @@ pub enum ModelCredentialMode {
+ pub struct ModelCredentialSpec {
+     pub agent_family: String,
+     pub mode: ModelCredentialMode,
++    /// Environment variables the agent's catalogue entry sets for `VendorLogin`.
++    #[serde(default)]
++    pub vendor_login_env: BTreeMap<String, String>,
++    /// Command-line flags the agent's catalogue entry adds for `VendorLogin`.
++    #[serde(default)]
++    pub vendor_login_flags: Vec<String>,
+     pub gateway_base_url: Option<String>,
+     pub key_helper_command: Option<String>,
+     pub federated_audience: Option<String>,
+@@ -107,11 +113,8 @@ pub fn compile_model_credential_env(
+                 "GRDR_MODEL_CRED_MODE".to_string(),
+                 "vendor-login".to_string(),
+             );
+-            if spec.agent_family.eq_ignore_ascii_case("claude") {
+-                set_env.insert("CLAUDE_CODE_USE_OAUTH".to_string(), "1".to_string());
+-            } else if spec.agent_family.eq_ignore_ascii_case("codex") {
+-                cli_flags.push("--login".to_string());
+-            }
++            set_env.extend(spec.vendor_login_env.clone());
++            cli_flags.extend(spec.vendor_login_flags.iter().cloned());
+         }
+         ModelCredentialMode::Gateway => {
+             if let Some(conflicting) = find_present_static_key(observed_env) {
+diff --git a/crates/grdr-integrations/src/compile_targets.rs b/crates/grdr-integrations/src/compile_targets.rs
+index b791539305836c1f527bd778c1986f6625bdee0c..4c48026b7a533d19d8d8b19def75d01abdac4fa1 100644
+--- a/crates/grdr-integrations/src/compile_targets.rs
++++ b/crates/grdr-integrations/src/compile_targets.rs
+@@ -3,7 +3,7 @@
+ 
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+-use grdr_core::policy::{CompileOptions, compile_down_claude_code, compile_packs_with_options};
++use grdr_core::policy::{CompileOptions, compile_down_json_settings, compile_packs_with_options};
+ use grdr_model::{ActionClass, Mode, PolicyPack};
+ use serde::{Deserialize, Serialize};
+ 
+@@ -43,7 +43,7 @@ pub fn compile_down_to_target(
+     ) {
+         Ok(bundle) => {
+             let metas: Vec<_> = bundle.meta_by_policy_id.values().cloned().collect();
+-            let cd = compile_down_claude_code(packs, &metas);
++            let cd = compile_down_json_settings(packs, &metas);
+             let ok_set: BTreeSet<String> = cd.compiled_rule_ids.into_iter().collect();
+             let skip_map: BTreeMap<String, String> = cd
+                 .skipped
+diff --git a/crates/grdr-interface-gen/src/emit_catalogue_rust.rs b/crates/grdr-interface-gen/src/emit_catalogue_rust.rs
+index 4d1179b38b3afe1c8aaf8dd26be07c9e078ce79a..1e9347de7de72495a9752f3e9b40318056190748 100644
+--- a/crates/grdr-interface-gen/src/emit_catalogue_rust.rs
++++ b/crates/grdr-interface-gen/src/emit_catalogue_rust.rs
+@@ -52,14 +52,13 @@ pub fn render_fastpath_catalogue_rs(
+     out.push('\n');
+     push_doc(
+         &mut out,
+-        "Each catalogue agent's id with its aliases and display name.",
++        "Each catalogue agent's id, display name and aliases.",
+     );
+     out.push_str(RUSTFMT_SKIP);
+-    out.push_str("pub(crate) const AGENT_NAMES: &[(&str, &[&str])] = &[\n");
++    out.push_str("pub(crate) const AGENT_NAMES: &[(&str, &str, &[&str])] = &[\n");
+     for agent in catalogue.agents() {
+-        let mut names: Vec<&str> = agent.aliases.iter().map(String::as_str).collect();
+-        names.push(agent.name.as_str());
+-        let _ = writeln!(out, "    ({:?}, &{names:?}),", agent.id);
++        let aliases: Vec<&str> = agent.aliases.iter().map(String::as_str).collect();
++        let _ = writeln!(out, "    ({:?}, {:?}, &{aliases:?}),", agent.id, agent.name);
+     }
+     out.push_str("];\n");
+     out
+diff --git a/crates/grdr-interface-gen/tests/catalogue_acceptance_tests.rs b/crates/grdr-interface-gen/tests/catalogue_acceptance_tests.rs
+index 9410fb559a219bf7e99ab10e36c3dc038c97efad..6146f782bbbf2f5b894055ada170a53ad68707c6 100644
+--- a/crates/grdr-interface-gen/tests/catalogue_acceptance_tests.rs
++++ b/crates/grdr-interface-gen/tests/catalogue_acceptance_tests.rs
+@@ -155,7 +155,7 @@ fn one_new_entry_and_one_run_protect_the_new_agent_everywhere() -> TestResult {
+         )?;
+     }
+     ensure(
+-        fastpath_table.contains("(\"acme-coder\", &[\"acme\", \"Acme Coder\"])"),
++        fastpath_table.contains("(\"acme-coder\", \"Acme Coder\", &[\"acme\"])"),
+         "the fast path names the new agent",
+     )?;
+     ensure(
+diff --git a/crates/grdr-model/src/api.rs b/crates/grdr-model/src/api.rs
+index 0560f991689dca70884289c9e4f4126eb76e2816..4f67dff1459a04482948270f70a251ed33be49c6 100644
+--- a/crates/grdr-model/src/api.rs
++++ b/crates/grdr-model/src/api.rs
+@@ -280,6 +280,9 @@ pub struct DeviceCheckinResponse {
+     pub enrolment: Option<DeviceEnrolment>,
+ }
+ 
++/// The agent name of an action no agent claims.
++pub const UNATTRIBUTED_AGENT: &str = "unknown-agent";
++
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct DecideInput {
+     pub session_id: Option<String>,
+@@ -415,7 +418,7 @@ impl DecideInput {
+                 .filter(|n| !n.trim().is_empty())
+                 .unwrap_or_else(|| default_device_name.into()),
+             agent_name: if self.agent_name.trim().is_empty() {
+-                "claude-code".into()
++                UNATTRIBUTED_AGENT.into()
+             } else {
+                 self.agent_name
+             },
+diff --git a/docs/design/12-policy-engine.md b/docs/design/12-policy-engine.md
+index 885cd426c52d0d32dd547b82f52de5be38c1b359..c364d48e757f4f4bf52cb4716a5f26daaeec7206 100644
+--- a/docs/design/12-policy-engine.md
++++ b/docs/design/12-policy-engine.md
+@@ -456,7 +456,7 @@ Dogwood syntax is accepted as a front end that lowers to this Cedar plus session
+ 
+ ### 13. Compile-down and drift
+ 
+-Targets: Claude Code managed settings, Codex `requirements.toml`, OpenShell, DefenseClaw, and Numbat (`packs/lists/compile-targets.yaml`). A rule compiles to native deny settings only if it is in Block, final, locked at the layer that owns the device's managed source, has either no `unless` or only a target-supported allowlisted `resource.classes.contains("allow:<id>")` override, reads no session state, has an unscoped global principal/resource header, and ranges over static path, MCP server identity, host, or static command prefix patterns supported by the target profile (D-12). Hardening flags come from YAML target profiles and code templates (managed hooks only, bypass mode off, the agent's sandbox on). Output is a fragment or MDM artefact handed to the D-49 writer; this component never writes files.
++Targets: Claude Code managed settings, Codex `requirements.toml`, OpenShell, DefenseClaw, and Numbat (`packs/lists/compile-targets.yaml`). A rule compiles to native deny settings only if it is in Block, final, locked at the layer that owns the device's managed source, has either no `unless` or only a target-supported allowlisted `resource.classes.contains("allow:<id>")` override, reads no session state, has an unscoped global principal/resource header, and ranges over static path, MCP server identity, host, or static command prefix patterns supported by the target profile (D-12). Each target profile names its renderer (`json-settings`, `toml-config` or a generic one entry per rule) and carries the fixed hardening settings (managed hooks only, bypass mode off, the agent's sandbox on), the tool names and the keys its output uses, so a new agent whose native settings are JSON or TOML is one profile and no code. Output is a fragment or MDM artefact handed to the D-49 writer; this component never writes files.
+ 
+ Soundness direction: native denials must be a subset of what Cedar always denies.
+ 
+diff --git a/docs/extending/adding-an-agent-manifest.md b/docs/extending/adding-an-agent-manifest.md
+index c99d4b139dc7c63df13dcef6017ee30da16a6a73..46ba7d0e04b4626bb6887d4c15fb79fdfef5ecd2 100644
+--- a/docs/extending/adding-an-agent-manifest.md
++++ b/docs/extending/adding-an-agent-manifest.md
+@@ -1,14 +1,20 @@
+ # Adding an Agent Harness Manifest
+ 
+-Each AI coding agent, CLI harness and MCP client is one file, `packs/catalogue/agents/<id>.yaml`, loaded by `crates/grdr-agents`. Nothing else names the agent: its hook format, protected folders, SIEM image names, macOS containment, icon and support tier are all read from that file.
++Each AI coding agent, CLI harness and MCP client is one file, `packs/catalogue/agents/<id>.yaml`, loaded by `crates/grdr-agents`. Nothing else names the agent: its hook format, protected folders, SIEM image names, macOS containment, model credential handoff, display name, icon and support tier are all read from that file. Code never branches on an agent id, and `node scripts/check-architecture.mjs` (ARCH-018) fails on a catalogue id written as a string in non-test Rust under `crates/` or `programs/`.
+ 
+ ## Steps
+ 
+ 1. Inspect [crates/grdr-agents/src/catalogue.rs](../../crates/grdr-agents/src/catalogue.rs) and existing harness manifests to confirm field schema.
+ 2. Add `packs/catalogue/agents/<id>.yaml` with the agent's discovery patterns (binary paths, config files, MCP registry locations), its `icon`, `support_tier` and, for an agent with a native hook, the hook's `response_format`, `default_event` and payload hints. Never include commands to execute, remote URLs to fetch, or environment mutations in a content manifest (`CONTRIBUTING.md`).
+ 3. Regenerate everything derived from the catalogue (protected paths, L0 images and exports, fast-floor tables, sensor tables, icons and the support list): `cargo run -p grdr-interface-gen`. `cargo run -p grdr-interface-gen -- --check` fails while any generated file is stale.
+-4. Supply at least one benign negative fixture and one positive match fixture with synthetic inputs.
+-5. Run full verification:
++4. Declare what the agent supports, each as a field of its entry:
++   - `macos_sandbox`: `native_sandbox: seatbelt` when the agent has its own sandbox, and `delegation_mode` (`delegate`, `wrap-tools` or `wrap-agent`) for how Guardrails contains it.
++   - `model_credential.vendor_login`: the `env` variables and command-line `flags` Guardrails sets when the agent signs in with its own vendor login.
++   - `routes.binaries`, `routes.windows_exes` and `name`: how the agent is recognised as a parent process and shown to people.
++   - A compile-down target that writes policy into the agent's own settings is one entry in [`packs/lists/compile-targets.yaml`](../../packs/lists/compile-targets.yaml): `renderer: json-settings` (fixed `settings` plus tool deny patterns at `deny_path`) or `renderer: toml-config` (fixed `settings`, `exec_rules` and `mcp_deny` tables).
++   - A version range in which a behaviour holds is one entry in [`packs/lists/agent-version-gates.yaml`](../../packs/lists/agent-version-gates.yaml).
++5. Supply at least one benign negative fixture and one positive match fixture with synthetic inputs.
++6. Run full verification:
+ 
+ ```powershell
+ cargo test -p grdr-agents --locked
+diff --git a/docs/product/how-to/configure-hooks-and-mcp.md b/docs/product/how-to/configure-hooks-and-mcp.md
+index 89db14263986e1338c797c7c76b304f34a40b359..a1b48fa6dd008bc13f5343746a189b0b6d3281de 100644
+--- a/docs/product/how-to/configure-hooks-and-mcp.md
++++ b/docs/product/how-to/configure-hooks-and-mcp.md
+@@ -25,16 +25,18 @@ Guardrails ADR enforces policies synchronously at tool boundaries using `grdr-ho
+ Inspect current hook status without touching local settings files:
+ 
+ ```powershell
+-cargo run -p grdr -- hook status --agent claude-code
+-cargo run -p grdr -- hook install --agent claude-code
++cargo run -p grdr -- hook status
++cargo run -p grdr -- hook install
+ ```
+ 
++With no `--agent`, the command acts on the only agent found on the host. When two or more are found it stops and lists them, and you pass `--agent <id>` with one of the listed ids. `--agent` takes any agent id or alias from the [catalogue](../../../packs/catalogue/).
++
+ Without `--apply`, `grdr hook install` previews the exact configuration diff and backup path. Pass `--apply` only when you want to write the backup journal and install the hook.
+ 
+ To revert cleanly from the backup journal:
+ 
+ ```powershell
+-cargo run -p grdr -- hook uninstall --agent claude-code
++cargo run -p grdr -- hook uninstall
+ ```
+ 
+ ## Wrap Stdio MCP Servers with `grdr mcp-proxy`
+@@ -42,7 +44,7 @@ cargo run -p grdr -- hook uninstall --agent claude-code
+ Wrap any stdio JSON-RPC MCP server so every `tools/call` invocation passes local policy checks and tool-pinning verification:
+ 
+ ```powershell
+-cargo run -p grdr -- mcp-proxy --server-name filesystem --agent claude-code -- your-mcp-server-binary
++cargo run -p grdr -- mcp-proxy --server-name filesystem -- your-mcp-server-binary
+ ```
+ 
+ Replace the trailing command with your MCP server executable and arguments. If tool schemas drift from pinned manifests, `grdr mcp-proxy` blocks execution and writes a signed receipt.
+diff --git a/fuzz/fuzz_targets/fuzz_cedar_compile.rs b/fuzz/fuzz_targets/fuzz_cedar_compile.rs
+index cb036a688332b17e4486bad4e692837a2a1c9f97..f468f63a87a6514a86c2357d6019712705e974ee 100644
+--- a/fuzz/fuzz_targets/fuzz_cedar_compile.rs
++++ b/fuzz/fuzz_targets/fuzz_cedar_compile.rs
+@@ -5,7 +5,7 @@
+ use grdr_core::policy::{
+     DeterministicEntropy, ESSENTIALS_PARITY_CEDAR, Engine, EngineInput, EngineOutput,
+     RequestBuildOptions, VerifiedBundle, canonicalize_cedar_via_roundtrip,
+-    compile_down_claude_code, compile_down_codex, essentials_pack, evaluate,
++    compile_down_json_settings, compile_down_toml_config, essentials_pack, evaluate,
+     lint_cedar_source_extended, validate_cedar_rule, verify_compile_down_subset,
+ };
+ use grdr_model::{
+@@ -44,8 +44,8 @@ fuzz_target!(|data: &[u8]| {
+         first.cedar = Some(ESSENTIALS_PARITY_CEDAR.into());
+     }
+     let packs = vec![ess];
+-    let claude = compile_down_claude_code(&packs, &[]);
+-    let codex = compile_down_codex(&packs, &[]);
++    let claude = compile_down_json_settings(&packs, &[]);
++    let codex = compile_down_toml_config(&packs, &[]);
+     assert!(codex.prefix_rules.is_empty());
+ 
+     let action_class = data
+diff --git a/packs/catalogue/README.md b/packs/catalogue/README.md
+index 8bc971f9d9f9547e6fa39aed165f723ad194e0f3..446cd6b74e2cc70806258ab71e194ecf6bd8972b 100644
+--- a/packs/catalogue/README.md
++++ b/packs/catalogue/README.md
+@@ -4,7 +4,7 @@ The list of AI agents Guardrails knows about, written as data. Each agent is des
+ 
+ ## What it contains
+ 
+-- `agents/<id>.yaml`: one file per agent. Each gives the id and aliases, name, vendor, support tier (`tier1` or `tier2`), icon, macOS sandbox choice, the surfaces it runs on (CLI, IDE extension and so on), the action classes it can declare, how Guardrails controls it (`hook-shim`, `mcp-broker` or `provider-proxy`), where to find it (program names, npm and PyPI packages, VS Code extensions, settings folders) and its hook: where it is installed and, through `response_format`, `modify_field`, `default_event` and the hints, how its hook call is read and answered. An agent with a native hook but no `response_format` is refused by `grdr hook install` rather than answered in another agent's format. 19 agents are described: Aider, Amazon Q, Antigravity, Auggie, Claude Code, Cline, Codex, Continue, Cursor, Factory Droid, Gemini CLI, GitHub Copilot, Junie, Kiro, OpenCode, Pi, Roo Code, Windsurf and Zed AI.
++- `agents/<id>.yaml`: one file per agent. Each gives the id and aliases, name, vendor, support tier (`tier1` or `tier2`), icon, macOS sandbox choice, `model_credential` (the environment variables and flags that hand the agent its vendor login), the surfaces it runs on (CLI, IDE extension and so on), the action classes it can declare, how Guardrails controls it (`hook-shim`, `mcp-broker` or `provider-proxy`), where to find it (program names, npm and PyPI packages, VS Code extensions, settings folders) and its hook: where it is installed and, through `response_format`, `modify_field`, `default_event` and the hints, how its hook call is read and answered. An agent with a native hook but no `response_format` is refused by `grdr hook install` rather than answered in another agent's format. 19 agents are described: Aider, Amazon Q, Antigravity, Auggie, Claude Code, Cline, Codex, Continue, Cursor, Factory Droid, Gemini CLI, GitHub Copilot, Junie, Kiro, OpenCode, Pi, Roo Code, Windsurf and Zed AI.
+ - `hook-classification.yaml`: the agent-agnostic rules that sort a hook call's tool and event names into action classes, and `fields`, the payload keys that name each fact (a key may name only one, and no agent's session key may name another fact).
+ - `model-endpoints.yaml`: the environment variables that set an agent's model base URL, and the prefix of decoy credentials.
+ - `attribution-hops.yaml`: helper programs (container runtimes and similar) that sit between an agent and what it runs, used to keep an action attributed to the right agent.
+diff --git a/packs/catalogue/agents/claude-code.yaml b/packs/catalogue/agents/claude-code.yaml
+index fb6cf61a8e290dd6aea581b6aeb1519fcdc490ef..3a257eec79927819a26ed9525e44ec2b65c50277 100644
+--- a/packs/catalogue/agents/claude-code.yaml
++++ b/packs/catalogue/agents/claude-code.yaml
+@@ -13,6 +13,11 @@ icon:
+ macos_sandbox:
+   native_sandbox: seatbelt
+   delegation_mode: delegate
++model_credential:
++  vendor_login:
++    env:
++      CLAUDE_CODE_USE_OAUTH: "1"
++    flags: []
+ surfaces: [cli, ide-extension]
+ declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
+ containment_default: guided
+diff --git a/packs/catalogue/agents/codex.yaml b/packs/catalogue/agents/codex.yaml
+index 8f75ec2709514028d33613efb7eab2750dcc34da..abbf4b8bb58b3a2a15586ca328689d1229b77fd6 100644
+--- a/packs/catalogue/agents/codex.yaml
++++ b/packs/catalogue/agents/codex.yaml
+@@ -12,6 +12,9 @@ icon:
+ macos_sandbox:
+   native_sandbox: seatbelt
+   delegation_mode: delegate
++model_credential:
++  vendor_login:
++    flags: [--login]
+ surfaces: [cli, ide-extension]
+ declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
+ containment_default: guided
+diff --git a/packs/lists/README.md b/packs/lists/README.md
+index 29420c7029aa5d7c21f30aeb3942153f29dddb31..376560c13b0f57d2f8e78e359899b84a9874e699 100644
+--- a/packs/lists/README.md
++++ b/packs/lists/README.md
+@@ -11,7 +11,8 @@ Lists the policy engine and the scanners share, kept as data so changing them ne
+ - `secret-markers.yaml`: the header names whose values are always hidden on export, the auth schemes (`Bearer`, `Basic`, `Splunk`) and keys (`api_key=`, `password=` and others) whose values are hidden, and the replacement text. A list with an unknown key, an entry under three characters or an entry that appears in the replacement text is refused.
+ - `intel-governance.yaml`: rules for what threat intelligence may be published and trusted ([`grdr-intel`](../../crates/grdr-intel/)).
+ - `l0-agent-images.yaml`: program image names of the catalogue agents, used by the [`l0`](../l0/) detections. It is generated from the catalogue agent entries; do not edit it by hand.
+-- `compile-targets.yaml`: how a deny rule is written for other agents' own settings formats: Claude Code, Codex, OpenShell, DefenseClaw and Numbat.
++- `compile-targets.yaml`: how a deny rule is written into an agent's or tool's own settings. A target names its `renderer`: `json-settings` (fixed settings plus a list of tool deny patterns at `deny_path`), `toml-config` (fixed settings, forbidden commands and denied MCP servers under the tables its layout names) or `generic` (one entry per rule). A new agent whose native settings are JSON or TOML is one more entry, with no code change. Shipped targets: Claude Code, Codex, OpenShell, DefenseClaw and Numbat.
++- `agent-version-gates.yaml`: the agent versions in which a behaviour holds, such as project settings being able to switch permission prompts off. A detection names a gate, and the version range lives here ([`grdr-core`](../../crates/grdr-core/)).
+ - `seccomp-syscalls.yaml`, `seccomp-sockets.yaml`: the system calls and socket families the Linux launcher filter acts on ([`grdr-sandbox-engine`](../../crates/grdr-sandbox-engine/)).
+ - `sandbox-worker-profiles.yaml`: the system-call profile of each worker Guardrails starts itself, the engine and wrapped MCP servers, as additions to and removals from the default denials.
+ - `macos-runtime-read-paths.yaml`: what a process under a generated macOS Seatbelt profile may read besides its own folders, and the macOS credential stores it may never touch ([`grdr-sensor-macos`](../../crates/grdr-sensor-macos/)).
+diff --git a/packs/lists/agent-version-gates.yaml b/packs/lists/agent-version-gates.yaml
+new file mode 100644
+index 0000000000000000000000000000000000000000..b80a8e4e2444efdbdf2a93dbca04b91ab8598be3
+--- /dev/null
++++ b/packs/lists/agent-version-gates.yaml
+@@ -0,0 +1,5 @@
++format: grdr.agent-version-gates.v1
++pack_id: grdr.lists.agent-version-gates
++gates:
++  - id: project-bypass-permissions
++    effective_before: 2.1.257
+diff --git a/packs/lists/compile-targets.yaml b/packs/lists/compile-targets.yaml
+index 91ad5ec5615b4aea786a189b9242c9220e33f787..9283579025f5f22400cc3c9f80fa6faaa8b58e5f 100644
+--- a/packs/lists/compile-targets.yaml
++++ b/packs/lists/compile-targets.yaml
+@@ -3,7 +3,13 @@ pack_id: grdr.lists.compile-targets
+ targets:
+   - id: claude-code
+     format: json
+-    deny_rule_template: "{{tool}}({{pattern}})"
++    renderer: json-settings
++    settings:
++      allowManagedHooksOnly: true
++      allowManagedMcpServersOnly: true
++      allowManagedPermissionRulesOnly: true
++      disableBypassPermissionsMode: disable
++    deny_path: permissions.deny
+     read_tool: Read
+     write_tool: Edit
+     exec_tool: Bash
+@@ -13,9 +19,18 @@ targets:
+     supports_exec_rules: true
+   - id: codex
+     format: toml
+-    sandbox_mode: workspace-write
+-    approval_policy: on-request
+-    exec_decision: forbidden
++    renderer: toml-config
++    settings:
++      approval_policy: on-request
++      sandbox_mode: workspace-write
++    exec_rules:
++      table: rules
++      decision_key: action
++      decision: forbid
++      pattern_key: pattern
++    mcp_deny:
++      table: mcp_servers
++      key: allowed
+     supports_allow_overrides: false
+     supports_exec_rules: true
+   - id: openshell
+diff --git a/programs/grdr-engine/src/codec.rs b/programs/grdr-engine/src/codec.rs
+index c4b997ae27b7792cb3d6c46c67322ac06c987f96..fca9e318af2ce0be3675076cb57021ecb58aabbb 100644
+--- a/programs/grdr-engine/src/codec.rs
++++ b/programs/grdr-engine/src/codec.rs
+@@ -5,9 +5,9 @@
+ 
+ use grdr_core::detect::types::DetectState;
+ use grdr_core::policy::{
+-    CompileOptions, EngineSnapshot, VerifiedBundle, compile_down_claude_code, compile_down_codex,
+-    compile_packs_with_options, essentials_pack, render_claude_settings_json,
+-    render_codex_requirements_toml,
++    CompileOptions, EngineSnapshot, VerifiedBundle, compile_down_json_settings,
++    compile_down_toml_config, compile_packs_with_options, essentials_pack, render_json_settings,
++    render_toml_config,
+ };
+ use grdr_model::{
+     ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, DecisionReceipt, Finding, Grant,
+@@ -439,14 +439,14 @@ pub(crate) fn build_compiled_down_payload(
+         now_wall,
+     )
+     .map_err(|err| EngineError::InvalidBundle(format!("compile-down bundle failed: {err}")))?;
+-    let claude = compile_down_claude_code(bundle.packs(), &compiled.active_rules);
+-    let codex = compile_down_codex(bundle.packs(), &compiled.active_rules);
++    let claude = compile_down_json_settings(bundle.packs(), &compiled.active_rules);
++    let codex = compile_down_toml_config(bundle.packs(), &compiled.active_rules);
+     let claude_rules = claude.compiled_rule_ids.len();
+     let codex_rules = codex.compiled_rule_ids.len();
+     Ok(CompiledDownPayload {
+         bundle_hash: bundle.bundle_hash().to_owned(),
+-        claude_settings_json: render_claude_settings_json(&claude),
+-        codex_requirements_toml: render_codex_requirements_toml(&codex),
++        claude_settings_json: render_json_settings(&claude),
++        codex_requirements_toml: render_toml_config(&codex),
+         claude_rules,
+         codex_rules,
+     })
+diff --git a/programs/grdr-engine/src/main.rs b/programs/grdr-engine/src/main.rs
+index b5b53e148e1257b28e57de931a6f023e9bd90e94..d0d1c45c6a0b0e3c306cee7d749d8eb1c1c878ed 100644
+--- a/programs/grdr-engine/src/main.rs
++++ b/programs/grdr-engine/src/main.rs
+@@ -133,7 +133,7 @@ fn run_self_test(
+             &EngineForwardFrame {
+                 request_id: "self-1".to_owned(),
+                 attempt_id: "att-1".to_owned(),
+-                agent: "claude-code".to_owned(),
++                agent: grdr_model::UNATTRIBUTED_AGENT.to_owned(),
+                 control_point: WireControlPoint::Hook as i32,
+                 action_class: WireActionClass::Exec as i32,
+                 session_id: "self-session".to_owned(),
+diff --git a/programs/grdr-run/src/planner_macos.rs b/programs/grdr-run/src/planner_macos.rs
+index 69f3388b3cf1221ca9956e7c475d1c5c66665a22..298229b2d55efad8be686dda058fb94a8e1c802d 100644
+--- a/programs/grdr-run/src/planner_macos.rs
++++ b/programs/grdr-run/src/planner_macos.rs
+@@ -45,11 +45,23 @@ pub struct MacOsSupervisorPlan {
+ pub(crate) fn resolve_macos_delegate_strategy(
+     agent_name: &str,
+     agent_has_native_sandbox: bool,
++) -> ContainmentStrategy {
++    delegate_strategy_in(
++        HarnessCatalogue::embedded(),
++        agent_name,
++        agent_has_native_sandbox,
++    )
++}
++
++fn delegate_strategy_in(
++    catalogue: &HarnessCatalogue,
++    agent_name: &str,
++    agent_has_native_sandbox: bool,
+ ) -> ContainmentStrategy {
+     if !agent_has_native_sandbox {
+         return ContainmentStrategy::WrapAgent;
+     }
+-    if let Some(entry) = HarnessCatalogue::embedded().find_by_kind(agent_name) {
++    if let Some(entry) = catalogue.find_by_kind(agent_name) {
+         return match entry.delegation_mode {
+             DelegationPolicy::Delegate => ContainmentStrategy::Delegate,
+             DelegationPolicy::WrapTools => ContainmentStrategy::WrapTools,
+@@ -214,3 +226,69 @@ pub(crate) fn build_macos_plan(
+         exec_level,
+     })
+ }
++
++#[cfg(test)]
++mod tests {
++    use grdr_sensor_macos::{HarnessEntry, NativeSandboxKind};
++
++    use super::*;
++
++    fn declared_agent(delegation_mode: DelegationPolicy) -> HarnessCatalogue {
++        let entry = HarnessEntry {
++            id: "acme-agent".to_owned(),
++            aliases: vec!["acme".to_owned()],
++            binaries: vec!["acme".to_owned()],
++            cmdline_markers: Vec::new(),
++            signing_ids: Vec::new(),
++            team_ids: Vec::new(),
++            native_sandbox: NativeSandboxKind::Seatbelt,
++            delegation_mode,
++            model_hosts: Vec::new(),
++            state_dirs: Vec::new(),
++            config_paths: Vec::new(),
++            mcp_config_paths: Vec::new(),
++            admin_config_path_macos: None,
++            transcript_dirs: Vec::new(),
++            hook_config_rel: None,
++        };
++        HarnessCatalogue::from_harnesses(vec![entry]).expect("one declared agent")
++    }
++
++    #[test]
++    fn a_declared_agent_with_a_native_sandbox_is_delegated_to_by_its_id_or_alias() {
++        let catalogue = declared_agent(DelegationPolicy::Delegate);
++        for name in ["acme-agent", "ACME"] {
++            assert_eq!(
++                delegate_strategy_in(&catalogue, name, true),
++                ContainmentStrategy::Delegate
++            );
++        }
++    }
++
++    #[test]
++    fn a_declared_agent_keeps_the_delegation_its_entry_names() {
++        let catalogue = declared_agent(DelegationPolicy::WrapTools);
++        assert_eq!(
++            delegate_strategy_in(&catalogue, "acme-agent", true),
++            ContainmentStrategy::WrapTools
++        );
++    }
++
++    #[test]
++    fn an_agent_without_a_native_sandbox_is_always_wrapped() {
++        let catalogue = declared_agent(DelegationPolicy::Delegate);
++        assert_eq!(
++            delegate_strategy_in(&catalogue, "acme-agent", false),
++            ContainmentStrategy::WrapAgent
++        );
++    }
++
++    #[test]
++    fn an_agent_the_catalogue_does_not_know_gets_its_tools_wrapped() {
++        let catalogue = declared_agent(DelegationPolicy::Delegate);
++        assert_eq!(
++            delegate_strategy_in(&catalogue, "unlisted-agent", true),
++            ContainmentStrategy::WrapTools
++        );
++    }
++}
+diff --git a/programs/grdr-server/Cargo.toml b/programs/grdr-server/Cargo.toml
+index b1fc06569fc6df8ffe17cd808685a56e7d4c5731..bd83a4471e1f515bd70d45660ca13e3a351e646a 100644
+--- a/programs/grdr-server/Cargo.toml
++++ b/programs/grdr-server/Cargo.toml
+@@ -31,6 +31,7 @@ grdr-core = { workspace = true }
+ grdr-crypto = { workspace = true }
+ grdr-discover = { workspace = true }
+ grdr-egress = { workspace = true }
++grdr-fastpath = { workspace = true }
+ grdr-export = { workspace = true }
+ grdr-identity = { workspace = true }
+ grdr-integrations = { workspace = true }
+diff --git a/programs/grdr-server/src/store/surfaces_why.rs b/programs/grdr-server/src/store/surfaces_why.rs
+index 4b2fc51c2384eefb8f61fd0f8f8e1fb9100cb35d..a08362f5b1f6979936656ce16b8955a7e93a06bc 100644
+--- a/programs/grdr-server/src/store/surfaces_why.rs
++++ b/programs/grdr-server/src/store/surfaces_why.rs
+@@ -33,7 +33,9 @@ fn action_class_display(action: ActionClass) -> &'static str {
+ }
+ 
+ fn clean_rule_heading(raw: &str) -> String {
+-    raw.replace("file.write", "File write")
++    let named = show_agent_display_names(raw);
++    named
++        .replace("file.write", "File write")
+         .replace("file.read", "File read")
+         .replace("file.delete", "File delete")
+         .replace("net.connect", "Network connect")
+@@ -42,8 +44,27 @@ fn clean_rule_heading(raw: &str) -> String {
+         .replace("cred.use", "Credential access")
+         .replace("config.change", "Config change")
+         .replace("data.flow", "Data transfer")
+-        .replace("claude-code", "Claude Code")
+-        .replace("gemini-cli", "Gemini CLI")
++}
++
++/// Replaces each catalogue agent id in `text` with the agent's display name. An id whose display
++/// name differs only in case is left alone, so ordinary words such as `cursor` keep their form.
++fn show_agent_display_names(text: &str) -> String {
++    let is_id_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
++    let mut out = String::with_capacity(text.len());
++    let mut rest = text;
++    while !rest.is_empty() {
++        let word_len = rest.find(|c: char| !is_id_char(c)).unwrap_or(rest.len());
++        let (word, tail) = rest.split_at(word_len);
++        match grdr_fastpath::agent_display_name(word) {
++            Some(name) if !name.eq_ignore_ascii_case(word) => out.push_str(name),
++            _ => out.push_str(word),
++        }
++        let sep_len = tail.find(is_id_char).unwrap_or(tail.len());
++        let (sep, next) = tail.split_at(sep_len);
++        out.push_str(sep);
++        rest = next;
++    }
++    out
+ }
+ 
+ pub(crate) fn resolve_rule_meta(
+@@ -323,3 +344,33 @@ fn verdict_label(v: Verdict) -> &'static str {
+         Verdict::Defer => "defer",
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn catalogue_agent_ids_become_display_names() {
++        assert_eq!(
++            clean_rule_heading("Protect claude-code settings (file.write)"),
++            "Protect Claude Code settings (File write)"
++        );
++        assert_eq!(
++            show_agent_display_names("gemini-cli, codex"),
++            "Gemini CLI, Codex CLI"
++        );
++    }
++
++    #[test]
++    fn words_that_are_ids_only_in_case_and_unknown_names_are_left_alone() {
++        assert_eq!(
++            show_agent_display_names("move the cursor, then continue"),
++            "move the cursor, then continue"
++        );
++        assert_eq!(
++            show_agent_display_names("claude-code-extra and my-bot"),
++            "claude-code-extra and my-bot"
++        );
++        assert_eq!(show_agent_display_names(""), "");
++    }
++}
+diff --git a/programs/grdr/README.md b/programs/grdr/README.md
+index 9ad0ae8363dd72188f4713696f278521c147ada9..d321e70413e9bfd107cbeaa9a9074a1ae503526b 100644
+--- a/programs/grdr/README.md
++++ b/programs/grdr/README.md
+@@ -14,14 +14,15 @@ cargo run -p grdr -- doctor                # check readiness of this machine; ad
+ cargo run -p grdr -- doctor net            # one section; fails when the machine is not protected
+ cargo run -p grdr -- --version             # installed version; `version --json` lists every component
+ cargo run -p grdr -- check --action file.write --target .claude/settings.json
+-cargo run -p grdr -- hook status --agent claude-code
+-cargo run -p grdr -- hook install --agent claude-code           # preview only
+-cargo run -p grdr -- hook install --agent claude-code --apply   # write the hook
+-cargo run -p grdr -- hook uninstall --agent claude-code         # restore the original file
++cargo run -p grdr -- hook status           # the only agent found on this machine
++cargo run -p grdr -- hook install          # preview only
++cargo run -p grdr -- hook install --apply  # write the hook
++cargo run -p grdr -- hook uninstall        # restore the original file
++cargo run -p grdr -- hook install --agent <id>   # name the agent when two or more are found
+ cargo run -p grdr -- audit verify          # check the local hash-chained audit log
+ ```
+ 
+-`grdr check` prints the Verdict, the rule, where the answer came from, the reason and the Receipt digest. It exits 0 for `Allow` and `Modify` and 2 for anything else.
++Every `--agent` flag is optional: without it the command acts on the only agent found on the machine, and with two or more it stops and lists their ids (`GRDR-CLI-0008`). With none found, the hook commands stop (`GRDR-CLI-0007`) and `check`, `run` and `mcp-proxy` record the action as unattributed. `grdr check` prints the Verdict, the rule, where the answer came from, the reason and the Receipt digest. It exits 0 for `Allow` and `Modify` and 2 for anything else.
+ 
+ More commands (run each with `--help`):
+ 
+diff --git a/programs/grdr/src/agent_select.rs b/programs/grdr/src/agent_select.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..485b8219bf167fc79f6595db2ee3671281c41d6d
+--- /dev/null
++++ b/programs/grdr/src/agent_select.rs
+@@ -0,0 +1,189 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Picks the agent a command acts on when `--agent` is not given: the one agent found on this
++//! host, or an error that lists the candidates.
++
++use std::process::ExitCode;
++
++use grdr_agents::{HookTargetKind, discover_local_agents};
++use grdr_model::UNATTRIBUTED_AGENT;
++
++use crate::check;
++
++const CODE_NO_AGENT: &str = "GRDR-CLI-0007";
++const CODE_AMBIGUOUS_AGENT: &str = "GRDR-CLI-0008";
++const DISCOVERY_HOOK_COMMAND: &str = "grdr-hook";
++
++/// Which discovered agents a command can act on, and what happens when none is found.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum AgentScope {
++    /// Agents Guardrails can install hooks into. Finding none is an error.
++    HookTargets,
++    /// Every agent found on the host. Finding none leaves the action unattributed.
++    Discovered,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
++pub(crate) struct AgentCandidate {
++    pub id: String,
++    pub name: String,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) enum AgentChoice {
++    Chosen(String),
++    NoneFound,
++    Ambiguous(Vec<AgentCandidate>),
++}
++
++pub(crate) fn choose_agent(mut candidates: Vec<AgentCandidate>) -> AgentChoice {
++    candidates.sort();
++    candidates.dedup_by(|a, b| a.id == b.id);
++    match candidates.as_slice() {
++        [] => AgentChoice::NoneFound,
++        [only] => AgentChoice::Chosen(only.id.clone()),
++        _ => AgentChoice::Ambiguous(candidates),
++    }
++}
++
++/// The agent named by `--agent`, or the only one found on this host.
++pub(crate) fn resolve_agent(explicit: Option<&str>, scope: AgentScope) -> Result<String, ExitCode> {
++    resolve_agent_with(explicit, scope, || discovered_candidates(scope))
++}
++
++fn resolve_agent_with(
++    explicit: Option<&str>,
++    scope: AgentScope,
++    discover: impl FnOnce() -> Vec<AgentCandidate>,
++) -> Result<String, ExitCode> {
++    if let Some(agent) = explicit {
++        return Ok(agent.to_owned());
++    }
++    match choose_agent(discover()) {
++        AgentChoice::Chosen(id) => Ok(id),
++        AgentChoice::NoneFound if scope == AgentScope::Discovered => {
++            Ok(UNATTRIBUTED_AGENT.to_owned())
++        }
++        AgentChoice::NoneFound => {
++            eprintln!("{CODE_NO_AGENT}: no agent found on this host. Name one with --agent <id>.");
++            Err(ExitCode::from(2))
++        }
++        AgentChoice::Ambiguous(candidates) => {
++            eprintln!(
++                "{CODE_AMBIGUOUS_AGENT}: more than one agent found. Pass --agent with one of:"
++            );
++            for candidate in candidates {
++                eprintln!("  {} ({})", candidate.id, candidate.name);
++            }
++            Err(ExitCode::from(2))
++        }
++    }
++}
++
++fn discovered_candidates(scope: AgentScope) -> Vec<AgentCandidate> {
++    let profile = check::wire_to_install_profile(check::active_default_profile());
++    discover_local_agents(profile, DISCOVERY_HOOK_COMMAND, &grdr_peer_os::OsLocalFs)
++        .agents
++        .into_iter()
++        .filter(|agent| match scope {
++            AgentScope::Discovered => true,
++            AgentScope::HookTargets => HookTargetKind::from_name(&agent.kind).is_ok(),
++        })
++        .map(|agent| AgentCandidate {
++            id: agent.kind,
++            name: agent.name,
++        })
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn candidate(id: &str, name: &str) -> AgentCandidate {
++        AgentCandidate {
++            id: id.to_owned(),
++            name: name.to_owned(),
++        }
++    }
++
++    #[test]
++    fn the_only_agent_found_is_chosen() {
++        assert_eq!(
++            choose_agent(vec![candidate("acme-agent", "Acme Agent")]),
++            AgentChoice::Chosen("acme-agent".to_owned())
++        );
++    }
++
++    #[test]
++    fn the_same_agent_found_twice_is_still_one_agent() {
++        let twice = vec![
++            candidate("acme-agent", "Acme Agent"),
++            candidate("acme-agent", "Acme Agent"),
++        ];
++        assert_eq!(
++            choose_agent(twice),
++            AgentChoice::Chosen("acme-agent".to_owned())
++        );
++    }
++
++    #[test]
++    fn two_agents_are_listed_in_id_order() {
++        let found = vec![
++            candidate("zed", "Zed"),
++            candidate("acme-agent", "Acme Agent"),
++        ];
++        assert_eq!(
++            choose_agent(found),
++            AgentChoice::Ambiguous(vec![
++                candidate("acme-agent", "Acme Agent"),
++                candidate("zed", "Zed"),
++            ])
++        );
++    }
++
++    #[test]
++    fn no_agent_found_is_reported() {
++        assert_eq!(choose_agent(Vec::new()), AgentChoice::NoneFound);
++    }
++
++    #[test]
++    fn an_explicit_agent_skips_discovery() {
++        let discovered = std::cell::Cell::new(false);
++        let resolved = resolve_agent_with(Some("custom-bot"), AgentScope::HookTargets, || {
++            discovered.set(true);
++            Vec::new()
++        });
++        assert_eq!(resolved.ok().as_deref(), Some("custom-bot"));
++        assert!(!discovered.get());
++    }
++
++    #[test]
++    fn a_hook_command_with_no_candidate_is_a_usage_error() {
++        assert!(resolve_agent_with(None, AgentScope::HookTargets, Vec::new).is_err());
++    }
++
++    #[test]
++    fn an_action_with_no_candidate_is_left_unattributed() {
++        let resolved = resolve_agent_with(None, AgentScope::Discovered, Vec::new);
++        assert_eq!(resolved.ok().as_deref(), Some(UNATTRIBUTED_AGENT));
++    }
++
++    #[test]
++    fn a_missing_agent_with_two_candidates_is_a_usage_error() {
++        let found = || vec![candidate("a-one", "A"), candidate("b-two", "B")];
++        assert!(resolve_agent_with(None, AgentScope::Discovered, found).is_err());
++    }
++
++    #[test]
++    fn a_missing_agent_with_one_candidate_picks_it() {
++        let found = || vec![candidate("a-one", "A")];
++        assert_eq!(
++            resolve_agent_with(None, AgentScope::HookTargets, found)
++                .ok()
++                .as_deref(),
++            Some("a-one")
++        );
++    }
++}
+diff --git a/programs/grdr/src/cli_dispatch.rs b/programs/grdr/src/cli_dispatch.rs
+index f4691b3da78ea69c89c9be5901da6dc2724d8822..002ec672220b10b4b26ab9f02ba9fd8fda6c67d4 100644
+--- a/programs/grdr/src/cli_dispatch.rs
++++ b/programs/grdr/src/cli_dispatch.rs
+@@ -7,6 +7,7 @@ use std::process::ExitCode;
+ use grdr_agents::discover_local_agents;
+ use grdr_wire::peer_auth::Profile;
+ 
++use crate::agent_select::{AgentScope, resolve_agent};
+ use crate::{
+     AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
+     cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol, import,
+@@ -115,14 +116,17 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
+             json,
+             profile,
+             endpoint,
+-        } => check::run_check(
+-            &action,
+-            &target,
+-            &agent,
+-            json,
+-            profile.map(to_wire_profile),
+-            endpoint.as_deref(),
+-        ),
++        } => match resolve_agent(agent.as_deref(), AgentScope::Discovered) {
++            Ok(agent) => check::run_check(
++                &action,
++                &target,
++                &agent,
++                json,
++                profile.map(to_wire_profile),
++                endpoint.as_deref(),
++            ),
++            Err(code) => code,
++        },
+         Command::Hook { action } => dispatch_hooks::hook(action),
+         Command::Audit { action } => match action {
+             AuditCommand::Verify { json, path } => audit::run_audit_verify(json, path),
+@@ -131,8 +135,8 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
+             agent,
+             command,
+             apply,
+-        } => dispatch_hooks::install_hook(&agent, &command, apply),
+-        Command::UninstallHook { agent } => dispatch_hooks::uninstall_hook(&agent),
++        } => dispatch_hooks::install_hook(agent.as_deref(), &command, apply),
++        Command::UninstallHook { agent } => dispatch_hooks::uninstall_hook(agent.as_deref()),
+         Command::McpProxy {
+             server_name,
+             agent,
+@@ -140,14 +144,17 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
+             profile,
+             endpoint,
+             command,
+-        } => mcp_proxy::run_mcp_proxy(
+-            &server_name,
+-            &agent,
+-            &session_id,
+-            profile.map(to_wire_profile),
+-            endpoint.as_deref(),
+-            &command,
+-        ),
++        } => match resolve_agent(agent.as_deref(), AgentScope::Discovered) {
++            Ok(agent) => mcp_proxy::run_mcp_proxy(
++                &server_name,
++                &agent,
++                &session_id,
++                profile.map(to_wire_profile),
++                endpoint.as_deref(),
++                &command,
++            ),
++            Err(code) => code,
++        },
+         Command::Run {
+             contain,
+             workdir,
+@@ -156,15 +163,18 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
+             endpoint,
+             allow_env,
+             command,
+-        } => runner::run_contained_command(
+-            contain,
+-            workdir,
+-            &agent,
+-            &session_id,
+-            endpoint.as_deref(),
+-            &allow_env,
+-            &command,
+-        ),
++        } => match resolve_agent(agent.as_deref(), AgentScope::Discovered) {
++            Ok(agent) => runner::run_contained_command(
++                contain,
++                workdir,
++                &agent,
++                &session_id,
++                endpoint.as_deref(),
++                &allow_env,
++                &command,
++            ),
++            Err(code) => code,
++        },
+         Command::Policy { action } => dispatch_hooks::policy(action),
+         Command::Exceptions { action } => dispatch_hooks::exceptions(action),
+         Command::Doctor(args) => doctor::handle_doctor_args(args),
+diff --git a/programs/grdr/src/dispatch_hooks.rs b/programs/grdr/src/dispatch_hooks.rs
+index 43d2bd68089c0f8a90d90e42f6152959f28a06fc..bf69cebbd7e29e72e4d7b301fda324e54ef91100 100644
+--- a/programs/grdr/src/dispatch_hooks.rs
++++ b/programs/grdr/src/dispatch_hooks.rs
+@@ -7,37 +7,49 @@
+ 
+ use std::process::ExitCode;
+ 
++use crate::agent_select::{AgentScope, resolve_agent};
+ use crate::{ExceptionsCommand, HookCommand, PolicyCommand, check, cli_commands, hook};
+ 
+ pub(crate) fn hook(action: HookCommand) -> ExitCode {
+     match action {
+-        HookCommand::Status { agent, json } => hook::run_hook_status(&agent, json),
++        HookCommand::Status { agent, json } => {
++            match resolve_agent(agent.as_deref(), AgentScope::HookTargets) {
++                Ok(agent) => hook::run_hook_status(&agent, json),
++                Err(code) => code,
++            }
++        }
+         HookCommand::Install {
+             agent,
+             command,
+             apply,
+-        } => install_hook(&agent, &command, apply),
+-        HookCommand::Uninstall { agent } => uninstall_hook_as("hook uninstall", &agent),
++        } => install_hook(agent.as_deref(), &command, apply),
++        HookCommand::Uninstall { agent } => uninstall_hook_as("hook uninstall", agent.as_deref()),
+     }
+ }
+ 
+ /// A preview is read-only; applying changes the agent's configuration.
+-pub(crate) fn install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
++pub(crate) fn install_hook(agent: Option<&str>, command: &str, apply: bool) -> ExitCode {
+     if apply && let Some(code) = check::refuse_mutating_command_from_agent("install-hook --apply") {
+         return code;
+     }
+-    hook::run_install_hook(agent, command, apply)
++    match resolve_agent(agent, AgentScope::HookTargets) {
++        Ok(agent) => hook::run_install_hook(&agent, command, apply),
++        Err(code) => code,
++    }
+ }
+ 
+-pub(crate) fn uninstall_hook(agent: &str) -> ExitCode {
++pub(crate) fn uninstall_hook(agent: Option<&str>) -> ExitCode {
+     uninstall_hook_as("uninstall-hook", agent)
+ }
+ 
+-fn uninstall_hook_as(label: &str, agent: &str) -> ExitCode {
++fn uninstall_hook_as(label: &str, agent: Option<&str>) -> ExitCode {
+     if let Some(code) = check::refuse_mutating_command_from_agent(label) {
+         return code;
+     }
+-    hook::run_uninstall_hook(agent)
++    match resolve_agent(agent, AgentScope::HookTargets) {
++        Ok(agent) => hook::run_uninstall_hook(&agent),
++        Err(code) => code,
++    }
+ }
+ 
+ pub(crate) fn policy(action: PolicyCommand) -> ExitCode {
+diff --git a/programs/grdr/src/doctor/probes_core.rs b/programs/grdr/src/doctor/probes_core.rs
+index 5cab10ccb30989e0018f98f52f7696cf69d42f3f..a5a10f7d92371dc1159311aa5107e84b1d16e6ea 100644
+--- a/programs/grdr/src/doctor/probes_core.rs
++++ b/programs/grdr/src/doctor/probes_core.rs
+@@ -344,10 +344,7 @@ pub fn probe_hooks(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
+             "No local AI coding agents detected in standard paths.".to_owned(),
+             None,
+         )
+-    } else if unprotected > 0 {
+-        let first_agent = unprotected_ids
+-            .first()
+-            .map_or("claude-code", String::as_str);
++    } else if let Some(first_agent) = unprotected_ids.first() {
+         (
+             DoctorSectionState::Fail,
+             CODE_DOC_HOOKS_UNPROTECTED,
+diff --git a/programs/grdr/src/hook.rs b/programs/grdr/src/hook.rs
+index 9897a65c53029e784010d53f12d945f8b6184a74..995a36273f30a2fe396f64fb82a1f6002efedb45 100644
+--- a/programs/grdr/src/hook.rs
++++ b/programs/grdr/src/hook.rs
+@@ -211,6 +211,10 @@ pub fn run_uninstall_hook(agent: &str) -> ExitCode {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    fn target(name: &str) -> HookTargetKind {
++        HookTargetKind::from_name(name).unwrap()
++    }
+     use grdr_agents::{install_hook_in_state_dir, uninstall_hook_in_state_dir};
+ 
+     #[test]
+@@ -226,7 +230,7 @@ mod tests {
+ 
+         let fs = grdr_peer_os::OsLocalFs;
+         let before =
+-            grdr_agents::hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &fs).unwrap();
++            grdr_agents::hook_status(target("claude-code"), &home, "grdr-hook", &fs).unwrap();
+         let before_env = HookStatusEnvelope {
+             api_version: CLI_API_VERSION,
+             kind: HOOK_STATUS_TYPE,
+@@ -245,7 +249,7 @@ mod tests {
+         assert_eq!(before_json["data"]["installed"], false);
+ 
+         install_hook_in_state_dir(
+-            HookTargetKind::ClaudeCode,
++            target("claude-code"),
+             &home,
+             &state_dir,
+             "/usr/local/bin/grdr-hook",
+@@ -254,7 +258,7 @@ mod tests {
+         )
+         .unwrap();
+         let after =
+-            grdr_agents::hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &fs).unwrap();
++            grdr_agents::hook_status(target("claude-code"), &home, "grdr-hook", &fs).unwrap();
+         let after_env = HookStatusEnvelope {
+             api_version: CLI_API_VERSION,
+             kind: HOOK_STATUS_TYPE,
+@@ -269,8 +273,7 @@ mod tests {
+         assert_eq!(after_json["data"]["state"], "effective");
+         assert_eq!(after_json["data"]["installed"], true);
+ 
+-        uninstall_hook_in_state_dir(HookTargetKind::ClaudeCode, &home, &state_dir, None, &fs)
+-            .unwrap();
++        uninstall_hook_in_state_dir(target("claude-code"), &home, &state_dir, None, &fs).unwrap();
+         let _ = std::fs::remove_dir_all(&home);
+     }
+ 
+diff --git a/programs/grdr/src/main.rs b/programs/grdr/src/main.rs
+index 700bd3adf12ba2f22e4363ba2de11ecc6b537a0e..59e3179c5903f7a83e7ab12396ff85d61b190eb1 100644
+--- a/programs/grdr/src/main.rs
++++ b/programs/grdr/src/main.rs
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
++mod agent_select;
+ mod airgap;
+ mod airgap_bundle;
+ mod airgap_limits;
+@@ -75,16 +76,18 @@ struct Cli {
+ pub(crate) enum HookCommand {
+     /// Report hook installation status for an agent harness.
+     Status {
+-        #[arg(long, default_value = "claude-code")]
+-        agent: String,
++        /// The agent to act on. Defaults to the only agent found on this host.
++        #[arg(long)]
++        agent: Option<String>,
+ 
+         #[arg(long, default_value_t = false)]
+         json: bool,
+     },
+     /// Install or preview Guardrails ADR PreToolUse hooks for an agent harness.
+     Install {
+-        #[arg(long, default_value = "claude-code")]
+-        agent: String,
++        /// The agent to act on. Defaults to the only agent found on this host.
++        #[arg(long)]
++        agent: Option<String>,
+ 
+         #[arg(long, default_value = "grdr-hook")]
+         command: String,
+@@ -94,8 +97,9 @@ pub(crate) enum HookCommand {
+     },
+     /// Restore original agent configuration from backup journal and remove Guardrails hooks.
+     Uninstall {
+-        #[arg(long, default_value = "claude-code")]
+-        agent: String,
++        /// The agent to act on. Defaults to the only agent found on this host.
++        #[arg(long)]
++        agent: Option<String>,
+     },
+ }
+ 
+@@ -181,8 +185,9 @@ pub(crate) enum Command {
+         #[arg(long)]
+         target: String,
+ 
+-        #[arg(long, default_value = "claude-code")]
+-        agent: String,
++        /// The agent to act on. Defaults to the only agent found on this host.
++        #[arg(long)]
++        agent: Option<String>,
+ 
+         #[arg(long, default_value_t = false)]
+         json: bool,
+@@ -205,8 +210,9 @@ pub(crate) enum Command {
+     },
+     /// Install or preview Guardrails ADR PreToolUse hooks for an agent harness.
+     InstallHook {
+-        #[arg(long, default_value = "claude-code")]
+-        agent: String,
++        /// The agent to act on. Defaults to the only agent found on this host.
++        #[arg(long)]
++        agent: Option<String>,
+ 
+         #[arg(long, default_value = "grdr-hook")]
+         command: String,
+@@ -216,16 +222,18 @@ pub(crate) enum Command {
+     },
+     /// Restore original agent configuration from backup journal and remove Guardrails hooks.
+     UninstallHook {
+-        #[arg(long, default_value = "claude-code")]
+-        agent: String,
++        /// The agent to act on. Defaults to the only agent found on this host.
++        #[arg(long)]
++        agent: Option<String>,
+     },
+     /// Wrap a stdio MCP server via the hardened `grdr-mcp` broker.
+     McpProxy {
+         #[arg(long, default_value = "default")]
+         server_name: String,
+ 
+-        #[arg(long, default_value = "claude-code")]
+-        agent: String,
++        /// The agent to act on. Defaults to the only agent found on this host.
++        #[arg(long)]
++        agent: Option<String>,
+ 
+         #[arg(long, default_value = "sess-mcp-proxy")]
+         session_id: String,
+@@ -247,8 +255,9 @@ pub(crate) enum Command {
+         #[arg(long)]
+         workdir: Option<PathBuf>,
+ 
+-        #[arg(long, default_value = "claude-code")]
+-        agent: String,
++        /// The agent to act on. Defaults to the only agent found on this host.
++        #[arg(long)]
++        agent: Option<String>,
+ 
+         #[arg(long, default_value = "sess-sandbox-run")]
+         session_id: String,
+diff --git a/programs/grdr/src/uninstall_tests.rs b/programs/grdr/src/uninstall_tests.rs
+index 0ba30242a1c64ef9c38b2055650df4d6d9b17b6f..0c5f3385e2892f0ca5eb6ea7e161d8134f2685a8 100644
+--- a/programs/grdr/src/uninstall_tests.rs
++++ b/programs/grdr/src/uninstall_tests.rs
+@@ -13,6 +13,10 @@ use super::*;
+ use crate::uninstall_auth::tests::{DEVICE, now, trust, valid_document};
+ use crate::uninstall_plan::parse_manifest;
+ 
++fn target(name: &str) -> HookTargetKind {
++    HookTargetKind::from_name(name).unwrap()
++}
++
+ struct FakeHost {
+     log: RefCell<Vec<String>>,
+     device_key: &'static str,
+@@ -194,7 +198,7 @@ fn install_claude_hook(machine: &Machine) -> (PathBuf, Vec<u8>) {
+     let before = std::fs::read(&settings).unwrap();
+     let (home, state) = machine.env.current.clone().unwrap();
+     install_hook_in_state_dir(
+-        HookTargetKind::ClaudeCode,
++        target("claude-code"),
+         &home,
+         &state,
+         "/usr/bin/grdr-hook",
+@@ -251,7 +255,7 @@ fn an_agent_file_that_did_not_exist_is_removed_again() {
+     let settings = m.home.join(".claude").join("settings.json");
+     let (home, state) = m.env.current.clone().unwrap();
+     install_hook_in_state_dir(
+-        HookTargetKind::ClaudeCode,
++        target("claude-code"),
+         &home,
+         &state,
+         "/usr/bin/grdr-hook",
+@@ -576,7 +580,7 @@ fn unix_restore_and_removal_cover_home_roots_journal_and_nested_tree() {
+     let outside_journal = outside.join("victim.journal");
+     std::fs::write(&outside_journal, b"{\"agent\":\"claude-code\"}").unwrap();
+     let (_, state) = m_journal.env.current.clone().unwrap();
+-    let journal = HookTargetKind::ClaudeCode.journal_path(&state);
++    let journal = target("claude-code").journal_path(&state);
+     std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+     symlink(&outside_journal, &journal).unwrap();
+     let err_journal = execute(&args(false, None), &m_journal.env, &FakeHost::new()).unwrap_err();
+@@ -610,7 +614,7 @@ fn unix_restore_and_removal_cover_home_roots_journal_and_nested_tree() {
+     let alice_state = state_dir_for_home(&alice);
+     std::fs::create_dir_all(&alice_state).unwrap();
+     install_hook_in_state_dir(
+-        HookTargetKind::ClaudeCode,
++        target("claude-code"),
+         &alice,
+         &alice_state,
+         "/usr/bin/grdr-hook",
+diff --git a/programs/grdr/tests/agent_default.rs b/programs/grdr/tests/agent_default.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a5844ea5e30cb5f84c96a2a9dd04170230222cc
+--- /dev/null
++++ b/programs/grdr/tests/agent_default.rs
+@@ -0,0 +1,107 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++//! `grdr hook install` with no `--agent` picks the only agent found on the host, and lists the
++//! candidates when there are several.
++
++use std::error::Error;
++use std::fs;
++use std::path::{Path, PathBuf};
++use std::process::{Command, Output};
++
++fn host_dir(name: &str) -> Result<PathBuf, Box<dyn Error>> {
++    let dir =
++        std::env::temp_dir().join(format!("grdr-agent-default-{name}-{}", std::process::id()));
++    if dir.exists() {
++        fs::remove_dir_all(&dir)?;
++    }
++    fs::create_dir_all(&dir)?;
++    Ok(dir)
++}
++
++fn check(condition: bool, detail: impl FnOnce() -> String) -> Result<(), Box<dyn Error>> {
++    if condition {
++        Ok(())
++    } else {
++        Err(detail().into())
++    }
++}
++
++fn plant(host: &Path, relative: &str) -> Result<(), Box<dyn Error>> {
++    let path = host.join(relative);
++    if let Some(parent) = path.parent() {
++        fs::create_dir_all(parent)?;
++    }
++    fs::write(path, "{}")?;
++    Ok(())
++}
++
++fn hook_install_preview(host: &Path, extra: &[&str]) -> Result<Output, Box<dyn Error>> {
++    Ok(Command::new(env!("CARGO_BIN_EXE_grdr"))
++        .current_dir(host)
++        .env("HOME", host)
++        .env("USERPROFILE", host)
++        .env("GRDR_TEST_CALLER", "person")
++        .args(["hook", "install"])
++        .args(extra)
++        .output()?)
++}
++
++#[test]
++fn the_only_agent_on_the_host_is_picked() -> Result<(), Box<dyn Error>> {
++    let host = host_dir("one")?;
++    plant(&host, ".claude/settings.json")?;
++    let out = hook_install_preview(&host, &[])?;
++    let stdout = String::from_utf8_lossy(&out.stdout);
++    let stderr = String::from_utf8_lossy(&out.stderr);
++    check(out.status.success(), || format!("{stdout} {stderr}"))?;
++    check(stdout.contains("Dry run for `claude-code`"), || {
++        stdout.to_string()
++    })?;
++    fs::remove_dir_all(&host)?;
++    Ok(())
++}
++
++#[test]
++fn two_agents_on_the_host_are_listed_and_nothing_is_installed() -> Result<(), Box<dyn Error>> {
++    let host = host_dir("two")?;
++    plant(&host, ".claude/settings.json")?;
++    plant(&host, ".codex/hooks.json")?;
++    let out = hook_install_preview(&host, &[])?;
++    let stderr = String::from_utf8_lossy(&out.stderr);
++    check(out.status.code() == Some(2), || stderr.to_string())?;
++    check(stderr.contains("GRDR-CLI-0008"), || stderr.to_string())?;
++    check(
++        stderr.contains("claude-code") && stderr.contains("codex"),
++        || stderr.to_string(),
++    )?;
++    check(out.stdout.is_empty(), || "stdout was not empty".to_owned())?;
++    fs::remove_dir_all(&host)?;
++    Ok(())
++}
++
++#[test]
++fn an_explicit_agent_is_used_even_when_two_are_found() -> Result<(), Box<dyn Error>> {
++    let host = host_dir("explicit")?;
++    plant(&host, ".claude/settings.json")?;
++    plant(&host, ".codex/hooks.json")?;
++    let out = hook_install_preview(&host, &["--agent", "codex"])?;
++    let stdout = String::from_utf8_lossy(&out.stdout);
++    let stderr = String::from_utf8_lossy(&out.stderr);
++    check(out.status.success(), || format!("{stdout} {stderr}"))?;
++    check(stdout.contains("Dry run for `codex`"), || {
++        stdout.to_string()
++    })?;
++    fs::remove_dir_all(&host)?;
++    Ok(())
++}
++
++#[test]
++fn a_host_with_no_agent_says_so() -> Result<(), Box<dyn Error>> {
++    let host = host_dir("none")?;
++    let out = hook_install_preview(&host, &[])?;
++    let stderr = String::from_utf8_lossy(&out.stderr);
++    check(out.status.code() == Some(2), || stderr.to_string())?;
++    check(stderr.contains("GRDR-CLI-0007"), || stderr.to_string())?;
++    fs::remove_dir_all(&host)?;
++    Ok(())
++}
+diff --git a/scripts/agent-literals.mjs b/scripts/agent-literals.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..07ceb518d66830b43c9fa0ea6c03d00a425462d0
+--- /dev/null
++++ b/scripts/agent-literals.mjs
+@@ -0,0 +1,129 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++// ARCH-018 (P14, design/03): no catalogue agent id as a string literal in non-test Rust under
++// crates/ and programs/. What an agent does or is called comes from its entry in
++// packs/catalogue/agents/, so code that names an agent is a special case the catalogue should
++// carry. The ids are read from the entries themselves; a file that holds an id for a reason
++// that is not an agent reference, or that still holds one for an open issue, is pinned in
++// contracts/agent-literals-allow.toml, which only shrinks.
++
++import { maskRustComments, stripTestItems } from "./rust-scan.mjs";
++
++export const AGENT_ALLOW_FILE = "contracts/agent-literals-allow.toml";
++export const AGENT_ALLOW_SCHEMA = "grdr.agent-literals-allow.v1";
++export const AGENT_CATALOGUE_DIR = "packs/catalogue/agents/";
++
++const SOURCE_ROOTS = ["crates/", "programs/"];
++const TEST_PATH =
++  /(^|\/)(tests?|benches|examples)\/|(^|\/)tests?\.rs$|_tests?\.rs$|(^|\/)tests_[^/]*\.rs$|^crates\/[^/]+-(testkit|conformance)\//;
++const GENERATED_MARKER = "@generated by grdr-interface-gen";
++const GENERATED_HEAD_LINES = 5;
++const OWNER = /^#\d+$/;
++
++/** The agent ids of the catalogue entries `{ file, content }`, from each entry's `id:` line. */
++export function agentIdsFromEntries(entries) {
++  const ids = entries.map(({ file, content }) => {
++    const id = /^id:\s*["']?([a-z0-9-]+)["']?\s*$/m.exec(content)?.[1];
++    if (!id) throw new Error(`ARCH-018: ${file} has no \`id:\` line`);
++    return id;
++  });
++  if (ids.length === 0) throw new Error(`ARCH-018: no catalogue entries found under ${AGENT_CATALOGUE_DIR}`);
++  return ids;
++}
++
++/** Whether `file` is non-test Rust source of a scanned root. */
++export function isAgentScanCandidate(file) {
++  return file.endsWith(".rs") && SOURCE_ROOTS.some((root) => file.startsWith(root)) && !TEST_PATH.test(file);
++}
++
++function isGenerated(content) {
++  return content.split(/\r?\n/, GENERATED_HEAD_LINES).some((line) => line.includes(GENERATED_MARKER));
++}
++
++/** Every `"<agent id>"` literal in `sources` ({ file, content }) outside test items and comments. */
++export function findAgentLiterals(sources, ids) {
++  const wanted = new Set(ids.map((id) => `"${id}"`));
++  const hits = [];
++  for (const { file, content } of sources) {
++    if (isGenerated(content)) continue;
++    maskRustComments(stripTestItems(content).prod)
++      .split(/\r?\n/)
++      .forEach((line, idx) => {
++        for (const literal of line.match(/"[^"\\\n]*"/g) ?? []) {
++          if (wanted.has(literal)) hits.push({ file, line: idx + 1, value: literal.slice(1, -1) });
++        }
++      });
++  }
++  return hits;
++}
++
++function entryErrors(allowCfg, ids) {
++  const errors = [];
++  if (allowCfg?.schema !== AGENT_ALLOW_SCHEMA) {
++    errors.push(`ARCH-018: ${AGENT_ALLOW_FILE} declares schema ${allowCfg?.schema}; expected ${AGENT_ALLOW_SCHEMA}`);
++  }
++  const known = new Set(ids);
++  for (const entry of Array.isArray(allowCfg?.allow) ? allowCfg.allow : []) {
++    const where = `${AGENT_ALLOW_FILE} entry ${entry.path ?? JSON.stringify(entry)}`;
++    if (!entry.path || !entry.reason) errors.push(`ARCH-018: ${where} needs path and reason`);
++    if (entry.owner !== undefined && !OWNER.test(String(entry.owner))) {
++      errors.push(`ARCH-018: ${where} owner must be an issue such as "#123"`);
++    }
++    if (!Array.isArray(entry.values) || entry.values.length === 0 || !Number.isInteger(entry.count) || entry.count < 1) {
++      errors.push(`ARCH-018: ${where} must pin values (the agent ids it holds) and count (how many)`);
++    } else {
++      for (const value of entry.values.filter((v) => !known.has(v))) {
++        errors.push(`ARCH-018: ${where} pins "${value}", which is not a catalogue agent id`);
++      }
++    }
++  }
++  return errors;
++}
++
++function pinErrors(entry, hits) {
++  const found = new Set(hits.map((hit) => hit.value));
++  const pinned = new Set(entry.values);
++  const errors = [];
++  for (const hit of hits.filter((h) => !pinned.has(h.value))) {
++    errors.push(`ARCH-018: ${hit.file}:${hit.line} adds the agent id "${hit.value}" to an allow-listed file; read it from the catalogue`);
++  }
++  for (const value of entry.values.filter((v) => !found.has(v))) {
++    errors.push(`ARCH-018: ${AGENT_ALLOW_FILE} pins "${value}" for ${entry.path}, which no longer holds it; remove it from values`);
++  }
++  if (hits.length > entry.count) {
++    errors.push(`ARCH-018: ${entry.path} holds ${hits.length} agent id literals but ${AGENT_ALLOW_FILE} pins ${entry.count}; read the new ones from the catalogue`);
++  } else if (hits.length < entry.count && hits.length > 0) {
++    errors.push(`ARCH-018: ${entry.path} holds ${hits.length} agent id literals; lower count in ${AGENT_ALLOW_FILE} from ${entry.count} to ${hits.length}`);
++  }
++  return errors;
++}
++
++/**
++ * ARCH-018 errors. A literal in an unlisted file fails. A listed file must hold exactly its
++ * pinned ids and count, so the list only shrinks. With `stale` (the whole tree is in
++ * `sources`), an entry whose file holds no literal any more fails too.
++ */
++export function validateAgentLiterals(sources, ids, allowCfg, { stale = true } = {}) {
++  const errors = entryErrors(allowCfg, ids);
++  const entries = new Map((Array.isArray(allowCfg?.allow) ? allowCfg.allow : []).map((e) => [e.path, e]));
++  const scanned = sources.filter(({ file }) => isAgentScanCandidate(file));
++  const byFile = new Map(scanned.map(({ file }) => [file, []]));
++  for (const hit of findAgentLiterals(scanned, ids)) byFile.get(hit.file).push(hit);
++  for (const [file, hits] of byFile) {
++    const entry = entries.get(file);
++    if (entry && Array.isArray(entry.values)) {
++      if (hits.length > 0) errors.push(...pinErrors(entry, hits));
++      continue;
++    }
++    for (const hit of hits) {
++      errors.push(`ARCH-018: ${hit.file}:${hit.line} names the catalogue agent "${hit.value}" in code; read what you need from its catalogue entry`);
++    }
++  }
++  if (!stale) return errors;
++  for (const [path] of entries) {
++    if ((byFile.get(path) ?? []).length === 0) {
++      errors.push(`ARCH-018: ${AGENT_ALLOW_FILE} lists ${path}, which is not scanned or holds no agent id literal any more; remove the entry`);
++    }
++  }
++  return errors;
++}
+diff --git a/scripts/agent-literals.test.mjs b/scripts/agent-literals.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..021601e770a0be486a975f08c97684e7acf84a73
+--- /dev/null
++++ b/scripts/agent-literals.test.mjs
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++import assert from "node:assert/strict";
++import test from "node:test";
++
++import {
++  AGENT_ALLOW_SCHEMA,
++  agentIdsFromEntries,
++  findAgentLiterals,
++  isAgentScanCandidate,
++  validateAgentLiterals,
++} from "./agent-literals.mjs";
++
++const IDS = ["acme-agent", "zed-ai"];
++const ALLOW = { schema: AGENT_ALLOW_SCHEMA, allow: [] };
++const src = (file, content) => ({ file, content });
++
++test("ids come from the id line of each catalogue entry", () => {
++  const ids = agentIdsFromEntries([
++    src("a.yaml", "schema: x\nid: acme-agent\nname: Acme\n"),
++    src("b.yaml", "id: 'zed-ai'\n"),
++  ]);
++  assert.deepEqual(ids, IDS);
++  assert.throws(() => agentIdsFromEntries([src("c.yaml", "name: none\n")]), /no `id:` line/);
++  assert.throws(() => agentIdsFromEntries([]), /no catalogue entries/);
++});
++
++test("an agent id in non-test code is reported with its line", () => {
++  const errors = validateAgentLiterals(
++    [src("programs/p/src/main.rs", 'fn f() {\n    let a = "acme-agent";\n}\n')],
++    IDS,
++    ALLOW,
++  );
++  assert.equal(errors.length, 1);
++  assert.match(errors[0], /programs\/p\/src\/main\.rs:2 .*"acme-agent"/);
++});
++
++test("test items, test files, comments, generated files and other strings are not reported", () => {
++  const body = 'const A: &str = "acme-agent";\n';
++  const sources = [
++    src("crates/c/src/lib.rs", `// "acme-agent"\n#[cfg(test)]\nmod tests {\n    ${body}}\nfn g() { let s = "acme-agent-extra"; }\n`),
++    src("crates/c/tests/it.rs", body),
++    src("crates/c/src/x_tests.rs", body),
++    src("crates/grdr-ports-testkit/src/lib.rs", body),
++    src("crates/grdr-conformance/src/lib.rs", body),
++    src("crates/c/src/generated.rs", `// SPDX\n// @generated by grdr-interface-gen from the catalogue\n${body}`),
++    src("web/apps/console/src/a.rs", body),
++  ];
++  assert.deepEqual(validateAgentLiterals(sources, IDS, ALLOW), []);
++});
++
++test("only the scanned roots hold candidates", () => {
++  assert.equal(isAgentScanCandidate("crates/c/src/lib.rs"), true);
++  assert.equal(isAgentScanCandidate("programs/p/src/lib.rs"), true);
++  assert.equal(isAgentScanCandidate("desktop/d/src/lib.rs"), false);
++  assert.equal(isAgentScanCandidate("crates/c/src/lib.ts"), false);
++});
++
++test("a pinned file passes at its count and fails when it gains or loses a literal", () => {
++  const allow = {
++    schema: AGENT_ALLOW_SCHEMA,
++    allow: [{ path: "crates/c/src/lib.rs", values: ["acme-agent"], count: 2, reason: "a shell keyword" }],
++  };
++  const two = 'fn f() { a("acme-agent"); b("acme-agent"); }\n';
++  assert.deepEqual(validateAgentLiterals([src("crates/c/src/lib.rs", two)], IDS, allow), []);
++
++  const three = 'fn f() { a("acme-agent"); b("acme-agent"); c("acme-agent"); }\n';
++  assert.match(validateAgentLiterals([src("crates/c/src/lib.rs", three)], IDS, allow)[0], /holds 3 .* pins 2/);
++
++  const one = 'fn f() { a("acme-agent"); }\n';
++  assert.match(validateAgentLiterals([src("crates/c/src/lib.rs", one)], IDS, allow)[0], /lower count/);
++
++  const other = 'fn f() { a("acme-agent"); b("acme-agent"); c("zed-ai"); }\n';
++  assert.ok(validateAgentLiterals([src("crates/c/src/lib.rs", other)], IDS, allow).some((e) => e.includes('adds the agent id "zed-ai"')));
++});
++
++test("an entry for a file that no longer holds an id is stale", () => {
++  const allow = {
++    schema: AGENT_ALLOW_SCHEMA,
++    allow: [{ path: "crates/c/src/lib.rs", values: ["acme-agent"], count: 1, reason: "r" }],
++  };
++  const errors = validateAgentLiterals([src("crates/c/src/lib.rs", "fn f() {}\n")], IDS, allow);
++  assert.ok(errors.some((e) => e.includes("remove the entry")));
++  assert.deepEqual(validateAgentLiterals([src("crates/c/src/lib.rs", "fn f() {}\n")], IDS, allow, { stale: false }), []);
++});
++
++test("a malformed allow entry is reported", () => {
++  const allow = {
++    schema: "other",
++    allow: [{ path: "crates/c/src/lib.rs", values: ["not-an-agent"], count: 1, owner: "x", reason: "" }],
++  };
++  const errors = validateAgentLiterals([], IDS, allow, { stale: false });
++  assert.ok(errors.some((e) => e.includes("declares schema")));
++  assert.ok(errors.some((e) => e.includes("needs path and reason")));
++  assert.ok(errors.some((e) => e.includes('owner must be an issue')));
++  assert.ok(errors.some((e) => e.includes("not a catalogue agent id")));
++});
++
++test("findAgentLiterals gives file, line and the id", () => {
++  assert.deepEqual(findAgentLiterals([src("crates/c/src/lib.rs", 'fn f() {\n  g("zed-ai");\n}\n')], IDS), [
++    { file: "crates/c/src/lib.rs", line: 2, value: "zed-ai" },
++  ]);
++});
+diff --git a/scripts/check-architecture.mjs b/scripts/check-architecture.mjs
+index 7c0dc8abcd2945bc823524d9fd12a8d4f0ea7e56..7e6b1c1c21041367f3e1fcb3a5cd3793545e08b1 100644
+--- a/scripts/check-architecture.mjs
++++ b/scripts/check-architecture.mjs
+@@ -2,7 +2,7 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ // Enforces 5-layer workspace architecture, ARCH-006 sole crypto crate, error code registry,
+ // unsafe register consistency, trust-core privileged boundary, P11 plans-lint, the D-72
+-// Rust-only rule for native sources, and ARCH-009 brand literals.
++// Rust-only rule for native sources, ARCH-009 brand literals and ARCH-018 agent id literals.
+ 
+ import assert from "node:assert/strict";
+ import { execFileSync } from "node:child_process";
+@@ -10,6 +10,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
+ import { posix, resolve } from "node:path";
+ import { pathToFileURL } from "node:url";
+ 
++import { AGENT_ALLOW_FILE, AGENT_CATALOGUE_DIR, agentIdsFromEntries, validateAgentLiterals } from "./agent-literals.mjs";
+ import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE, isScannedSource, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
+ import { stripTestItems } from "./rust-scan.mjs";
+ import { parseSimpleToml } from "./toml-parse.mjs";
+@@ -349,6 +350,19 @@ function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
+   const planted = `pub const NAME: &str = "${brandScan.literals[0].value}";\n`;
+   const brokenBrand = validateBrandLiterals([{ file: "programs/rogue/src/main.rs", content: planted }], brandScan);
+   assert.ok(brokenBrand.some((e) => e.includes("ARCH-009")), "self-test must reject a planted brand literal");
++
++  const plantedAgent = [{ file: "programs/rogue/src/main.rs", content: 'const A: &str = "acme-agent";\n' }];
++  const brokenAgent = validateAgentLiterals(plantedAgent, ["acme-agent"], { schema: "grdr.agent-literals-allow.v1" });
++  assert.ok(brokenAgent.some((e) => e.includes("ARCH-018")), "self-test must reject a planted agent id literal");
++}
++
++function loadAgentIds() {
++  const entries = execFileSync("git", ["ls-files", AGENT_CATALOGUE_DIR], { cwd: ROOT, encoding: "utf8" })
++    .trim()
++    .split(/\r?\n/)
++    .filter((f) => f.endsWith(".yaml"))
++    .map((file) => ({ file, content: readFileSync(resolve(ROOT, file), "utf8") }));
++  return agentIdsFromEntries(entries);
+ }
+ 
+ function loadExtensionSources() {
+@@ -391,7 +405,7 @@ function main() {
+ 
+   runNegativeSelfTests(archCfg, registryCfg, brandScan);
+   if (process.argv.includes("--self-test")) {
+-    console.log("check-architecture self-tests: OK (15 assertions)");
++    console.log("check-architecture self-tests: OK (16 assertions)");
+     return;
+   }
+ 
+@@ -412,6 +426,8 @@ function main() {
+   const wsSet = new Set(meta.workspace_members);
+   const wsPackages = meta.packages.filter((p) => wsSet.has(p.id));
+   const sources = loadRepoSources();
++  const agentIds = loadAgentIds();
++  const agentAllow = parseSimpleToml(readFileSync(resolve(ROOT, AGENT_ALLOW_FILE), "utf8"));
+   const trackedFiles = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+     .split(/\r?\n/)
+     .filter(Boolean);
+@@ -422,6 +438,7 @@ function main() {
+     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
+     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),
+     ...validateNativeSources(trackedFiles),
++    ...validateAgentLiterals(sources, agentIds, agentAllow),
+     ...validateBrandLiterals(
+       trackedFiles
+         .filter((file) => isScannedSource(file, brandScan))
+diff --git a/web/apps/console/src/pages/TesterPage.tsx b/web/apps/console/src/pages/TesterPage.tsx
+index 973f214ef53592cbb7ec253cc92dfb0ba2722604..1e97a99f1cacc391ed876a305922fe609206f0b3 100644
+--- a/web/apps/console/src/pages/TesterPage.tsx
++++ b/web/apps/console/src/pages/TesterPage.tsx
+@@ -62,7 +62,7 @@ export function TesterPage({
+   onEvaluated: () => void;
+   onOpenEntity?: (target: EntityTarget) => void;
+ }) {
+-  const [agentName, setAgentName] = useState("claude-code");
++  const [agentName, setAgentName] = useState("");
+   const [sessionId, setSessionId] = useState("sess-live-eval");
+   const [actionClass, setActionClass] = useState<ActionClass>("file.write");
+   const [target, setTarget] = useState(".claude/settings.json");
+@@ -147,7 +147,12 @@ export function TesterPage({
+               void evaluateNow();
+             }}
+           >
+-            <TextInput label="Agent" value={agentName} onChange={(v) => setAgentName(v)} isRequired />
++            <TextInput
++              label="Agent"
++              value={agentName}
++              onChange={(v) => setAgentName(v)}
++              placeholder="An agent id, or empty for an unattributed action"
++            />
+             <TextInput
+               label="Session ID"
+               value={sessionId}

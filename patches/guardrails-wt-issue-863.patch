@@ -1,0 +1,583 @@
+# worktree: E:/guardrails-wt/issue-863
+# branch: fix/863-daemon-restored-taint-test
+# base: fd6e03fd79ee95a7683aa4cffead39545fdb20d8
+# apply: git checkout fd6e03fd79ee95a7683aa4cffead39545fdb20d8 && git apply --index guardrails-wt-issue-863.patch
+diff --git a/programs/grdr-daemon/README.md b/programs/grdr-daemon/README.md
+index 564336fda65c363f5560e16f5a7d176423f66c51..c3401c00ac4eb6d1fdb692120591d41891443f05 100644
+--- a/programs/grdr-daemon/README.md
++++ b/programs/grdr-daemon/README.md
+@@ -30,6 +30,7 @@ Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endp
+ 
+ - Listens only on local sockets or named pipes, checks who each caller is, and has no HTTP or TCP listener.
+ - Seals its persisted daemon snapshot (`snapshot-store/state.json`) with a local sealing key (OS key store where persistent, ACL-protected key file otherwise) and enforces a separate signed generation high-water mark (`daemon-snapshot-hwm.sig`), entering a fail-closed safe recovery state (`GRDR-DAEM-0012`) without stale trust if tampering, a missing seal, or rollback is detected. With the service stopped, `grdr-daemon --reset-state` (plus the service's `--profile` and `--data-dir`) records a signed reset request, and the next service start moves the refused state aside and seals an empty one; the [`grdr-store-local` README](../../crates/grdr-store-local/README.md#recover-a-daemon-in-safe-recovery) has the full procedure.
++- Keeps the engine's session state, including which sessions touched sensitive data, across a restart in an encrypted `engine-state/engine.snapshot`. It restores that file into the engine before it opens its decision socket, and it never saves an older snapshot over a newer one: each snapshot carries the engine's state counter, so one that was exported before a decision and arrives after it is dropped.
+ - Starts and supervises [`grdr-engine`](../grdr-engine/) (decisions), [`grdr-uplink`](../grdr-uplink/) (sending to the server) and [`grdr-updater`](../grdr-updater/) (updates) when you give their paths with `--engine-bin`, `--uplink-bin` and `--updater-bin`. `--server` is passed on to the uplink program. Without a path it looks for each helper beside itself and then in the package worker directory `<prefix>/libexec/grdr` (where the Linux packages put them, for example `/usr/libexec/grdr`), and uses the first copy that passes the ownership checks. In the Protected profile the engine is required: if no verified `grdr-engine` is found the daemon exits with `GRDR-DAEM-0020` instead of starting without it.
+ - Finds the agents, MCP servers and skills on the machine without anyone running a command. It scans when it starts, then every `scan_interval_s` seconds (`[discovery]` in `install.toml`, default and bounds from `endpoint.discovery` in [`contracts/limits.toml`](../../contracts/limits.toml)), and again `watch_debounce_s` seconds after a path the catalogue points at stops changing, so a new skill or MCP configuration shows up within seconds. The daemon only reads files (within `max_probe_files`, `max_probe_total_bytes` and `max_probe_depth`) and the process table; [`grdr-engine`](../grdr-engine/) parses them and runs the four discovery passes. Sensor and hook activity counts as behavioural evidence for `behavior_window_s`, so a program that calls a model host and then acts, and is not in the catalogue, is listed as a shadow agent. Only the account the daemon runs as is scanned; `$WORKSPACE` paths need a working directory and are left to `grdr scan`.
+ - Sends that inventory to the server in its check-ins, and only what changed. Each check-in names the items that changed or disappeared since the inventory the server's last signed reply showed, with a digest of the whole, so a rescan that finds nothing new sends no item bodies. The first check-in, a join, and one per `full_resync_interval_s` send everything, and a server that lost or refused part of it is sent that part again at the next check-in. `grdr status` shows the last scan, the last check-in that was delivered and the code and reason of any failure.
+diff --git a/programs/grdr-daemon/src/engine_bundle.rs b/programs/grdr-daemon/src/engine_bundle.rs
+index dca478e82e1e2f4978684b552b984ded9aa54f87..135209a784c8b5f12f11fe705ff6ae67acc90413 100644
+--- a/programs/grdr-daemon/src/engine_bundle.rs
++++ b/programs/grdr-daemon/src/engine_bundle.rs
+@@ -74,21 +74,12 @@ impl DaemonState {
+                 .map_err(engine_update_pending)?;
+             child.bundle().record_trust_keys_synced();
+         }
+-        let (bundle, data_dir, state_dir, signing_key, device_id, epoch, dir_trust, in_recovery) = {
++        let (bundle, in_recovery) = {
+             let data = self
+                 .inner
+                 .lock()
+                 .map_err(|_| "daemon state lock poisoned".to_string())?;
+-            (
+-                build_bundle_frame(&data)?,
+-                data.data_dir.clone(),
+-                data.state_dir.clone(),
+-                data.signing_key.clone(),
+-                data.device_id.clone(),
+-                data.epoch,
+-                data.dir_trust,
+-                data.lifecycle.is_recovery(),
+-            )
++            (build_bundle_frame(&data)?, data.lifecycle.is_recovery())
+         };
+         if let Err(err) = child.send_bundle(bundle) {
+             if !in_recovery {
+@@ -100,15 +91,7 @@ impl DaemonState {
+             child.bundle().record_confirmed();
+             return Ok(());
+         }
+-        match crate::engine_snapshot::export_and_persist_child_snapshot(
+-            &child,
+-            &data_dir,
+-            &state_dir,
+-            &signing_key,
+-            &device_id,
+-            epoch,
+-            dir_trust,
+-        ) {
++        match crate::engine_snapshot::export_and_persist_child_snapshot(&child, self) {
+             Ok(()) => {
+                 child.bundle().record_confirmed();
+                 Ok(())
+diff --git a/programs/grdr-daemon/src/engine_snapshot.rs b/programs/grdr-daemon/src/engine_snapshot.rs
+index a0b36abaafeeb5c1210738a4338f1fc2ab0b867f..9583ec589f7a515c19e6e26cf1cc2b33071720bc 100644
+--- a/programs/grdr-daemon/src/engine_snapshot.rs
++++ b/programs/grdr-daemon/src/engine_snapshot.rs
+@@ -81,6 +81,7 @@ pub(crate) fn derive_snapshot_mac_key_hex(signing_key: &SigningKeypair) -> Strin
+     digest
+ }
+ 
++#[cfg(test)]
+ pub(crate) fn persist_encrypted_engine_snapshot(
+     data_dir: &Path,
+     state_dir: &Path,
+@@ -260,11 +261,12 @@ pub(crate) fn initialize_engine_child(
+     child: &ChildLink,
+     state: &DaemonState,
+ ) -> Result<(), String> {
+-    let (signing_key, device_id, epoch, pack_blobs, engine_keys, bundle, in_recovery) = {
+-        let guard = state
++    let (signing_key, device_id, pack_blobs, engine_keys, bundle, in_recovery) = {
++        let mut guard = state
+             .inner
+             .lock()
+             .map_err(|_| "daemon state lock poisoned".to_string())?;
++        guard.engine_snapshot_seq = 0;
+         let in_recovery = guard.lifecycle.is_recovery();
+         let mut pack_blobs = Vec::with_capacity(guard.packs.len());
+         for pack in &guard.packs {
+@@ -274,7 +276,6 @@ pub(crate) fn initialize_engine_child(
+         (
+             guard.signing_key.clone(),
+             guard.device_id.clone(),
+-            guard.epoch,
+             pack_blobs,
+             if in_recovery {
+                 Vec::new()
+@@ -332,40 +333,24 @@ pub(crate) fn initialize_engine_child(
+         .map_err(|e| e.to_string())?;
+ 
+     child.send_bundle(bundle).map_err(|e| e.to_string())?;
+-    export_and_persist_child_snapshot(
+-        child,
+-        &data_dir,
+-        &state_dir,
+-        &signing_key,
+-        &device_id,
+-        epoch,
+-        dir_trust,
+-    )?;
++    export_and_persist_child_snapshot(child, state)?;
+     child.bundle().record_confirmed();
+     Ok(())
+ }
+ 
++/// Asks the engine for its snapshot and saves it unless a decision has since saved a newer one.
+ pub(crate) fn export_and_persist_child_snapshot(
+     child: &ChildLink,
+-    data_dir: &Path,
+-    state_dir: &Path,
+-    signing_key: &SigningKeypair,
+-    device_id: &str,
+-    epoch: u64,
+-    dir_trust: DirTrust,
++    state: &DaemonState,
+ ) -> Result<(), String> {
+     let (_, payload) = child
+         .send_control_request(ENGINE_CMD_SNAPSHOT_EXPORT, Vec::new())
+         .map_err(|e| e.to_string())?;
+-    persist_encrypted_engine_snapshot(
+-        data_dir,
+-        state_dir,
+-        signing_key,
+-        device_id,
+-        epoch,
+-        dir_trust,
+-        &payload,
+-    )
++    let mut guard = state
++        .inner
++        .lock()
++        .map_err(|_| "daemon state lock poisoned".to_string())?;
++    crate::engine_snapshot_order::save_engine_snapshot(&mut guard, &payload, true).map(|_| ())
+ }
+ 
+ pub(crate) fn sync_child_trust_keys(child: &ChildLink, state: &DaemonState) -> Result<(), String> {
+@@ -404,7 +389,7 @@ pub(crate) fn sync_engine_trust_keys(
+ 
+ #[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn persist_auxiliary_authored_record(
+-    guard: &DaemonData,
++    guard: &mut DaemonData,
+     allow_snapshot_writes: bool,
+     rec: &EngineAuthoredRecord,
+ ) -> Result<(), String> {
+@@ -412,7 +397,7 @@ pub(crate) fn persist_auxiliary_authored_record(
+ }
+ 
+ pub(crate) fn persist_auxiliary_authored_record_with_sync(
+-    guard: &DaemonData,
++    guard: &mut DaemonData,
+     allow_snapshot_writes: bool,
+     rec: &EngineAuthoredRecord,
+     fsync: bool,
+@@ -423,16 +408,8 @@ pub(crate) fn persist_auxiliary_authored_record_with_sync(
+             if !allow_snapshot_writes {
+                 return Ok(());
+             }
+-            persist_encrypted_engine_snapshot_with_sync(
+-                &guard.data_dir,
+-                &guard.state_dir,
+-                &guard.signing_key,
+-                &guard.device_id,
+-                guard.epoch,
+-                guard.dir_trust,
+-                &rec.payload,
+-                fsync,
+-            )
++            crate::engine_snapshot_order::save_engine_snapshot(guard, &rec.payload, fsync)
++                .map(|_| ())
+         }
+         "compiled_down" => {
+             if !allow_snapshot_writes {
+diff --git a/programs/grdr-daemon/src/engine_snapshot_order.rs b/programs/grdr-daemon/src/engine_snapshot_order.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e9a56eba9bafedcdb353c4c53958025f08361fa
+--- /dev/null
++++ b/programs/grdr-daemon/src/engine_snapshot_order.rs
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! Keeps `engine.snapshot` from going back in time. The engine sends a snapshot with every
++//! decision and the daemon also asks for one after a bundle push, and those saves race: an export
++//! taken before a decision can be saved after it. Each snapshot carries the engine's
++//! `session_state_seq`, which grows with every state change, so a snapshot older than the one
++//! saved is dropped and a restart never restores state from before a session was tainted.
++
++use serde::Deserialize;
++
++use crate::engine_snapshot::persist_encrypted_engine_snapshot_with_sync;
++use crate::types::DaemonData;
++
++/// What became of a snapshot offered for saving.
++#[derive(Debug, PartialEq, Eq)]
++pub(crate) enum SnapshotSave {
++    Saved,
++    /// An older snapshot than the saved one; nothing was written.
++    Stale {
++        saved: u64,
++        offered: u64,
++    },
++}
++
++#[derive(Deserialize)]
++struct SnapshotPosition {
++    policy: PolicyPosition,
++}
++
++#[derive(Deserialize)]
++struct PolicyPosition {
++    session_state_seq: u64,
++}
++
++/// Saves the engine's snapshot unless a newer one is already saved. The check and the write
++/// happen under the caller's hold of the daemon state, so two saves cannot cross.
++pub(crate) fn save_engine_snapshot(
++    guard: &mut DaemonData,
++    payload: &[u8],
++    fsync: bool,
++) -> Result<SnapshotSave, String> {
++    let position: SnapshotPosition = serde_json::from_slice(payload).map_err(|err| {
++        format!("GRDR-DAEM-0001: engine snapshot carries no session_state_seq: {err}")
++    })?;
++    let offered = position.policy.session_state_seq;
++    let saved = guard.engine_snapshot_seq;
++    if offered < saved {
++        tracing::debug!(
++            saved,
++            offered,
++            "engine snapshot older than the saved one; dropped"
++        );
++        return Ok(SnapshotSave::Stale { saved, offered });
++    }
++    persist_encrypted_engine_snapshot_with_sync(
++        &guard.data_dir,
++        &guard.state_dir,
++        &guard.signing_key,
++        &guard.device_id,
++        guard.epoch,
++        guard.dir_trust,
++        payload,
++        fsync,
++    )?;
++    guard.engine_snapshot_seq = offered;
++    Ok(SnapshotSave::Saved)
++}
++
++#[cfg(test)]
++#[path = "engine_snapshot_order_tests.rs"]
++mod tests;
+diff --git a/programs/grdr-daemon/src/engine_snapshot_order_tests.rs b/programs/grdr-daemon/src/engine_snapshot_order_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..72f3c3f590d260e2debe626b8411bf379f8f5a97
+--- /dev/null
++++ b/programs/grdr-daemon/src/engine_snapshot_order_tests.rs
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use super::*;
++use crate::engine_snapshot::load_encrypted_engine_snapshot;
++use crate::state::DaemonState;
++
++struct TempState {
++    root: std::path::PathBuf,
++    state: DaemonState,
++}
++
++impl TempState {
++    fn create() -> Self {
++        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
++            "grdr-snapshot-order-{}",
++            uuid::Uuid::now_v7().simple()
++        ));
++        let state = DaemonState::initialize_unprivileged_for_test(
++            root.join("data"),
++            root.join("state"),
++            grdr_model::InstallProfile::Protected,
++        )
++        .unwrap();
++        Self { root, state }
++    }
++}
++
++impl Drop for TempState {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.root);
++    }
++}
++
++fn snapshot(session_state_seq: u64, marker: &str) -> Vec<u8> {
++    serde_json::to_vec(&serde_json::json!({
++        "policy": {"session_state_seq": session_state_seq},
++        "marker": marker,
++    }))
++    .unwrap()
++}
++
++fn saved_marker(guard: &DaemonData) -> String {
++    let restored = load_encrypted_engine_snapshot(
++        &guard.data_dir,
++        &guard.state_dir,
++        &guard.signing_key,
++        &guard.device_id,
++        guard.dir_trust,
++    )
++    .unwrap()
++    .unwrap();
++    restored["marker"].as_str().unwrap().to_owned()
++}
++
++#[test]
++fn a_newer_snapshot_replaces_the_saved_one() {
++    let temp = TempState::create();
++    let mut guard = temp.state.inner.lock().unwrap();
++    assert_eq!(
++        save_engine_snapshot(&mut guard, &snapshot(3, "first"), false).unwrap(),
++        SnapshotSave::Saved
++    );
++    assert_eq!(
++        save_engine_snapshot(&mut guard, &snapshot(5, "second"), false).unwrap(),
++        SnapshotSave::Saved
++    );
++    assert_eq!(saved_marker(&guard), "second");
++}
++
++#[test]
++fn an_older_snapshot_is_dropped_and_leaves_the_saved_one() {
++    let temp = TempState::create();
++    let mut guard = temp.state.inner.lock().unwrap();
++    save_engine_snapshot(&mut guard, &snapshot(9, "tainted"), false).unwrap();
++    assert_eq!(
++        save_engine_snapshot(&mut guard, &snapshot(6, "untainted"), true).unwrap(),
++        SnapshotSave::Stale {
++            saved: 9,
++            offered: 6
++        }
++    );
++    assert_eq!(saved_marker(&guard), "tainted");
++    assert_eq!(guard.engine_snapshot_seq, 9);
++}
++
++#[test]
++fn a_snapshot_of_the_same_state_is_saved_again() {
++    let temp = TempState::create();
++    let mut guard = temp.state.inner.lock().unwrap();
++    save_engine_snapshot(&mut guard, &snapshot(4, "first"), false).unwrap();
++    assert_eq!(
++        save_engine_snapshot(&mut guard, &snapshot(4, "again"), false).unwrap(),
++        SnapshotSave::Saved
++    );
++    assert_eq!(saved_marker(&guard), "again");
++}
++
++#[test]
++fn a_restarted_engine_counts_from_its_own_state() {
++    let temp = TempState::create();
++    let mut guard = temp.state.inner.lock().unwrap();
++    save_engine_snapshot(&mut guard, &snapshot(40, "before-restart"), false).unwrap();
++    guard.engine_snapshot_seq = 0;
++    assert_eq!(
++        save_engine_snapshot(&mut guard, &snapshot(2, "fresh-engine"), false).unwrap(),
++        SnapshotSave::Saved
++    );
++    assert_eq!(saved_marker(&guard), "fresh-engine");
++}
++
++#[test]
++fn a_snapshot_without_a_position_is_refused_and_nothing_is_written() {
++    let temp = TempState::create();
++    let mut guard = temp.state.inner.lock().unwrap();
++    save_engine_snapshot(&mut guard, &snapshot(2, "kept"), false).unwrap();
++    let err = save_engine_snapshot(&mut guard, br#"{"marker":"unordered"}"#, false).unwrap_err();
++    assert!(err.starts_with("GRDR-DAEM-0001"), "{err}");
++    assert_eq!(saved_marker(&guard), "kept");
++}
+diff --git a/programs/grdr-daemon/src/engine_snapshot_tests.rs b/programs/grdr-daemon/src/engine_snapshot_tests.rs
+index eb7a356cbc2a432067da37ee61a8d2376ca0b40c..50f5c420f03fe65bfbc801d3df8d37c5bafa2a84 100644
+--- a/programs/grdr-daemon/src/engine_snapshot_tests.rs
++++ b/programs/grdr-daemon/src/engine_snapshot_tests.rs
+@@ -145,3 +145,43 @@ fn engine_snapshot_from_prior_lineage_at_hwm_plus_one_is_refused() {
+     assert!(err.starts_with("GRDR-DAEM-0001"), "{err}");
+     assert!(err.contains("lineage mismatch"), "{err}");
+ }
++
++fn snapshot_record(session_state_seq: u64, marker: &str) -> EngineAuthoredRecord {
++    EngineAuthoredRecord {
++        lane: "state".to_owned(),
++        record_type: "engine_snapshot".to_owned(),
++        session_id: "system".to_owned(),
++        payload: serde_json::to_vec(&serde_json::json!({
++            "policy": {"session_state_seq": session_state_seq},
++            "marker": marker,
++        }))
++        .unwrap(),
++    }
++}
++
++#[test]
++fn a_stale_export_does_not_replace_a_newer_decision_snapshot() {
++    let dirs = Dirs::create();
++    let state = DaemonState::initialize_unprivileged_for_test(
++        dirs.data.clone(),
++        dirs.state.clone(),
++        grdr_model::InstallProfile::Protected,
++    )
++    .unwrap();
++    let mut guard = state.inner.lock().unwrap();
++    persist_auxiliary_authored_record(&mut guard, true, &snapshot_record(7, "after-taint"))
++        .unwrap();
++    persist_auxiliary_authored_record(&mut guard, true, &snapshot_record(4, "before-taint"))
++        .unwrap();
++
++    let restored = load_encrypted_engine_snapshot(
++        &guard.data_dir,
++        &guard.state_dir,
++        &guard.signing_key,
++        &guard.device_id,
++        guard.dir_trust,
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(restored["marker"], "after-taint", "{restored}");
++}
+diff --git a/programs/grdr-daemon/src/main.rs b/programs/grdr-daemon/src/main.rs
+index 69531088d733434dc0a2d7d9cef8c0a64d299321..e74769b39590ed8ee42c0578cde25462e5eec78c 100644
+--- a/programs/grdr-daemon/src/main.rs
++++ b/programs/grdr-daemon/src/main.rs
+@@ -33,6 +33,7 @@ mod dir_guard;
+ mod engine_bundle;
+ mod engine_findings;
+ mod engine_snapshot;
++mod engine_snapshot_order;
+ mod enrol_files;
+ mod enrol_join;
+ mod enrol_settle;
+diff --git a/programs/grdr-daemon/src/receipt_audit.rs b/programs/grdr-daemon/src/receipt_audit.rs
+index e329c80be34eae5048bc04f2d4152ddb5a9772ca..ba20ed537aebb2357be0c0cce312510a0f41dd54 100644
+--- a/programs/grdr-daemon/src/receipt_audit.rs
++++ b/programs/grdr-daemon/src/receipt_audit.rs
+@@ -1094,7 +1094,7 @@ mod tests {
+             lane: "state".to_owned(),
+             record_type: "engine_snapshot".to_owned(),
+             session_id: "sess-1".to_owned(),
+-            payload: br#"{"epoch":1,"baseline":"original"}"#.to_vec(),
++            payload: br#"{"policy":{"session_state_seq":1},"baseline":"original"}"#.to_vec(),
+         };
+         let compiled_down_rec = grdr_wire::messages::EngineAuthoredRecord {
+             lane: "state".to_owned(),
+@@ -1103,15 +1103,15 @@ mod tests {
+             payload: br#"{"compiled":"original"}"#.to_vec(),
+         };
+         {
+-            let guard = normal.inner.lock().expect("lock normal");
++            let mut guard = normal.inner.lock().expect("lock normal");
+             crate::engine_snapshot::persist_auxiliary_authored_record(
+-                &guard,
++                &mut guard,
+                 true,
+                 &engine_snap_rec,
+             )
+             .expect("seed engine.snapshot");
+             crate::engine_snapshot::persist_auxiliary_authored_record(
+-                &guard,
++                &mut guard,
+                 true,
+                 &compiled_down_rec,
+             )
+diff --git a/programs/grdr-daemon/src/state.rs b/programs/grdr-daemon/src/state.rs
+index 6706cc0455eaef2bb8c132151ccf609ecb685c8c..ba769074f74324d7b4e8c89c7c69cd3da690bc52 100644
+--- a/programs/grdr-daemon/src/state.rs
++++ b/programs/grdr-daemon/src/state.rs
+@@ -323,6 +323,7 @@ impl DaemonState {
+             receipt_owners,
+             session_owners,
+             last_recorder_head_seq,
++            engine_snapshot_seq: 0,
+             persistence_errors: 0,
+             sensors: Vec::new(),
+             recorded_sensor_gaps: Vec::new(),
+diff --git a/programs/grdr-daemon/src/supervisor/child_link_tests.rs b/programs/grdr-daemon/src/supervisor/child_link_tests.rs
+index a66a35844e966536fa6069f7294e0b8cbf1c3295..86f824a9ed6afdce6e2e0ea136004c19b1a67b11 100644
+--- a/programs/grdr-daemon/src/supervisor/child_link_tests.rs
++++ b/programs/grdr-daemon/src/supervisor/child_link_tests.rs
+@@ -292,7 +292,7 @@ fn run_fake_engine(
+                     if refused { "err" } else { "ok" }
+                 ));
+                 let payload = if !refused && req.argument == "snapshot_export" {
+-                    b"{}".to_vec()
++                    br#"{"policy":{"session_state_seq":0}}"#.to_vec()
+                 } else if !refused && req.argument == "intel_packs_sync" {
+                     let loaded = serde_json::from_slice::<serde_json::Value>(&req.payload)
+                         .ok()
+diff --git a/programs/grdr-daemon/src/types.rs b/programs/grdr-daemon/src/types.rs
+index 20a1c6c7c847f4a15d025b7526b35fff28e9a3e7..4525984f11ce83093d4745700331c5e69974f93c 100644
+--- a/programs/grdr-daemon/src/types.rs
++++ b/programs/grdr-daemon/src/types.rs
+@@ -178,6 +178,9 @@ pub struct DaemonData {
+     pub(crate) receipt_owners: Vec<ReceiptOwner>,
+     pub(crate) session_owners: crate::session_owners::SessionOwners,
+     pub last_recorder_head_seq: u64,
++    /// `session_state_seq` of the engine snapshot saved last; an older one is dropped, and a new
++    /// engine starts again from zero.
++    pub(crate) engine_snapshot_seq: u64,
+     pub persistence_errors: u64,
+     pub sensors: Vec<SensorReport>,
+     pub recorded_sensor_gaps: Vec<SensorReport>,
+diff --git a/programs/grdr-daemon/tests/daemon_ipc_tests.rs b/programs/grdr-daemon/tests/daemon_ipc_tests.rs
+index 99d8ed19e9e7c1637ed9e949b2fcac8ce546f354..48e0c3c5dc468051fd70c56ab30719301728e949 100644
+--- a/programs/grdr-daemon/tests/daemon_ipc_tests.rs
++++ b/programs/grdr-daemon/tests/daemon_ipc_tests.rs
+@@ -232,6 +232,17 @@ fn query_status_json_and_health_for_daemon(
+     Ok((json, health))
+ }
+ 
++/// Says whether the daemon is still running and shows its log, so a failed read or a wrong
++/// verdict names a daemon that stopped serving rather than a policy answer.
++fn daemon_report(daemon: &mut Child, stderr_log: &std::path::Path) -> String {
++    let state = match daemon.try_wait() {
++        Ok(Some(exit)) => format!("daemon exited ({exit})"),
++        Ok(None) => "daemon running".to_owned(),
++        Err(err) => format!("daemon status unreadable ({err})"),
++    };
++    format!("{state}; stderr:\n{}", read_log_tail(stderr_log))
++}
++
+ fn wait_for_engine_alive_for_daemon(
+     local_ep: &str,
+     daemon: &mut Child,
+@@ -1890,7 +1901,12 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
+         EndpointServiceKind::Decide,
+         Some((&mut _daemon2.0, Some(&stderr_log2))),
+     )
+-    .expect("connect decide 2");
++    .unwrap_or_else(|err| {
++        panic!(
++            "connect decide 2: {err}; {}",
++            daemon_report(&mut _daemon2.0, &stderr_log2)
++        )
++    });
+     dchan2
+         .send_frame(WireFrame::with_payload(
+             1,
+@@ -1914,11 +1930,26 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
+             }),
+         ))
+         .expect("send post-restore DecideRequest");
+-    let _ack2 = dchan2.recv_frame().expect("recv ack2");
+-    let vframe2 = dchan2.recv_frame().expect("recv verdict2");
++    let _ack2 = dchan2.recv_frame().unwrap_or_else(|err| {
++        panic!(
++            "recv ack2: {err}; {}",
++            daemon_report(&mut _daemon2.0, &stderr_log2)
++        )
++    });
++    let vframe2 = dchan2.recv_frame().unwrap_or_else(|err| {
++        panic!(
++            "recv verdict2: {err}; {}",
++            daemon_report(&mut _daemon2.0, &stderr_log2)
++        )
++    });
+     let Some(WirePayload::DecideVerdict(v2)) = vframe2.payload else {
+         panic!("expected post-restore DecideVerdict");
+     };
++    assert!(
++        matches!(_daemon2.0.try_wait(), Ok(None)),
++        "daemon must still be serving when its verdict is judged: {}",
++        daemon_report(&mut _daemon2.0, &stderr_log2)
++    );
+     assert!(
+         !v2.floor_fallback,
+         "expected live grdr-engine after snapshot restore"

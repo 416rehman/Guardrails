@@ -1,0 +1,1565 @@
+# worktree: E:/guardrails-wt/issue-587
+# branch: fix/587-hook-absolute-path
+# base: 5a14c00627a305763441a56191b7b0f165c2198a
+# apply: git checkout 5a14c00627a305763441a56191b7b0f165c2198a && git apply --index guardrails-wt-issue-587.patch
+diff --git a/contracts/codes/registry.toml b/contracts/codes/registry.toml
+index 83e14bcc4c8f3e83f1234b982c18c7bdd677fd6a..2bf23b3f2c6ad16af7d47d34b0c2f863f08cd271 100644
+--- a/contracts/codes/registry.toml
++++ b/contracts/codes/registry.toml
+@@ -31,6 +31,9 @@ GRDR-AGENTS-0008 = { owner = "grdr-agents", file = "crates/grdr-agents/src/hook_
+ GRDR-AGENTS-0009 = { owner = "grdr-agents", file = "crates/grdr-agents/src/derived_lists.rs" }
+ GRDR-AGENTS-0010 = { owner = "grdr-agents", file = "crates/grdr-agents/src/inspection_pack.rs" }
+ GRDR-AGENTS-0011 = { owner = "grdr-agents", file = "crates/grdr-agents/src/inspection_load.rs" }
++GRDR-AGENTS-0012 = { owner = "grdr-agents", file = "crates/grdr-agents/src/hook_program.rs" }
++GRDR-AGENTS-0013 = { owner = "grdr-agents", file = "crates/grdr-agents/src/hook_program.rs" }
++GRDR-AGENTS-0014 = { owner = "grdr-agents", file = "crates/grdr-agents/src/hook_program.rs" }
+ GRDR-AIRGAP-0001 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
+ GRDR-AIRGAP-0002 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
+ GRDR-AIRGAP-0003 = { owner = "grdr", file = "programs/grdr/src/airgap_bundle.rs" }
+@@ -150,6 +153,7 @@ GRDR-CLI-0003 = { owner = "grdr", file = "programs/grdr/src/runner.rs" }
+ GRDR-CLI-0004 = { owner = "grdr", file = "programs/grdr/src/hook.rs" }
+ GRDR-CLI-0005 = { owner = "grdr", file = "programs/grdr/src/server_preflight.rs" }
+ GRDR-CLI-0006 = { owner = "grdr", file = "programs/grdr/src/check.rs" }
++GRDR-CLI-0007 = { owner = "grdr", file = "programs/grdr/src/hook_program.rs" }
+ GRDR-CLOCK-0001 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
+ GRDR-CLOCK-0002 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
+ GRDR-CLOCK-0003 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
+diff --git a/crates/grdr-agents/README.md b/crates/grdr-agents/README.md
+index 522388f6f3b65e3f756999f68a7ca23a718ee98c..d26a639ef78948b53b2d68fccf16790fd10325c6 100644
+--- a/crates/grdr-agents/README.md
++++ b/crates/grdr-agents/README.md
+@@ -13,7 +13,7 @@ The `grdr` command (`grdr scan`, `grdr doctor`, `grdr hook ...`) and the contrib
+ - **One entry per agent**: every other list that names agents is derived from the catalogue entry. The hook format table, the agent control paths every Mode protects (`packs/agents/lists/agent-control-files.yaml`), the L0 agent image list (`packs/lists/l0-agent-images.yaml`), the console icons and the macOS sandbox table are generated from it by `cargo run -p grdr-interface-gen`, whose `--check` mode fails when a generated file is out of date, and a test fails when a pack names an agent the catalogue does not have.
+ - **Discovery over a snapshot**: `snapshot_fs::SnapshotLocalFs` presents files a privileged process captured as a read-only filesystem, so the sandboxed engine runs the four passes on them without touching the disk. `AgentCatalogue::with_entry` layers a runtime catalogue entry over the one built into the release, and `route_plan` lists the paths and model hosts the catalogue makes worth looking at. A process that matches no catalogue entry but calls a model host and then acts in a loop is listed as a `shadow-agent`, and observed hosts, signers and artifact digests feed the declared-versus-observed diff. YAML agent configurations, such as `.continue/config.yaml`, are read for MCP servers like JSON and TOML ones.
+ - **Building blocks**: scans a workspace for agent SDKs and frameworks listed in [`packs/building-blocks/`](../../packs/building-blocks/), within fixed time and size budgets.
+-- **Hook install and removal**: shows a dry-run diff, writes the hook where the agent loads it (a JSON hooks file, one executable per event, or a plugin module, as the catalogue entry's `install_layout` says), keeps a journal, and restores or removes it on uninstall (`install_hook`, `uninstall_hook`, `hook_status`). A script it did not write is never replaced.
++- **Hook install and removal**: shows a dry-run diff, writes the hook where the agent loads it (a JSON hooks file, one executable per event, or a plugin module, as the catalogue entry's `install_layout` says), keeps a journal, and restores or removes it on uninstall (`install_hook`, `uninstall_hook`, `hook_status`). A script it did not write is never replaced. The command it writes is the absolute path of the installed `grdr-hook`: a bare name is refused (`GRDR-AGENTS-0012`), as is a program in a folder a user or an agent session can write to (`GRDR-AGENTS-0013`) or one that is missing (`GRDR-AGENTS-0014`), and `hook_status` reports an entry that runs another path as outdated.
+ - **Hook health**: a canary check that proves the hook really runs.
+ - **Inventory**: compares what is declared with what is observed, notes drift, and exports an agent bill of materials in CycloneDX 1.7 or OCSF (an open security event schema) format.
+ - **Credential inventory**: lists where credentials are stored, using the locators in [`packs/credential-locator/`](../../packs/credential-locator/).
+diff --git a/crates/grdr-agents/src/discover_routes.rs b/crates/grdr-agents/src/discover_routes.rs
+index 8e7331882c27924f5d098555a1d4525296187101..ec22edc141a381c59adc8fb4bac5f0f6c53a7665 100644
+--- a/crates/grdr-agents/src/discover_routes.rs
++++ b/crates/grdr-agents/src/discover_routes.rs
+@@ -122,11 +122,11 @@ pub(crate) fn scan_manifest_filesystem_routes(
+         let hook_cfg = home_dir.join(&manifest.hook.config_rel);
+         if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+             match install_layout::status_installed(manifest, home_dir, hook_command, fs) {
+-                Ok(true) => {
++                Ok(scripts) if scripts.installed => {
+                     matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
+                     *hook_installed = true;
+                 }
+-                Ok(false) => {}
++                Ok(_) => {}
+                 Err(err) => warnings.push(format!(
+                     "Could not inspect hook layout at {} ({err})",
+                     hook_cfg.display()
+diff --git a/crates/grdr-agents/src/hook_program.rs b/crates/grdr-agents/src/hook_program.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2576611c0c10ea7c639b33a75daf5c1019b2c64b
+--- /dev/null
++++ b/crates/grdr-agents/src/hook_program.rs
+@@ -0,0 +1,272 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The hook program an agent's settings name: an absolute path to the installed `grdr-hook` in a
++//! folder that only administrators can write to (`docs/design/07` section 6).
++
++use std::path::{Path, PathBuf};
++
++use grdr_model::InstallProfile;
++use grdr_peer_os::fs_open::{
++    check_no_ancestor_symlinks, is_admin_protected_dir, open_nofollow_dir, verify_open_dir_trust,
++};
++
++use crate::install_entries::{is_windows_path, validate_hook_command};
++
++/// Where the running install keeps its programs, and who installs.
++#[derive(Debug, Clone, Copy)]
++pub struct HookProgramPolicy<'a> {
++    pub profile: InstallProfile,
++    /// The folder the running `grdr` was installed into, when it has one.
++    pub own_install_folder: Option<&'a Path>,
++}
++
++/// A hook program that passed the installer's checks.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct HookProgram {
++    command: String,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum FolderTrust {
++    AdminOnly,
++    OwnInstall,
++    Writable,
++}
++
++/// Whether `raw` names a program by an absolute path in POSIX, drive or UNC form, whatever the
++/// host, so a command written on one OS is judged the same on another.
++pub(crate) fn is_absolute_command(raw: &str) -> bool {
++    raw.starts_with('/') || is_windows_path(raw)
++}
++
++pub(crate) fn require_absolute_hook_command(command: &str) -> Result<(), String> {
++    validate_hook_command(command)?;
++    if is_absolute_command(command.trim()) {
++        return Ok(());
++    }
++    Err(format!(
++        "GRDR-AGENTS-0012: hook command `{command}` is not an absolute path; an agent would run whichever `grdr-hook` it finds first"
++    ))
++}
++
++impl HookProgram {
++    /// Accepts `command` when it is an absolute path to a regular file whose folder only
++    /// administrators can write to. A User profile install may also use the folder its own
++    /// `grdr` runs from, which the user owns.
++    pub fn admit(command: &str, policy: &HookProgramPolicy<'_>) -> Result<Self, String> {
++        require_absolute_hook_command(command)?;
++        let program = Path::new(command.trim());
++        let folder = program
++            .parent()
++            .ok_or_else(|| format!("GRDR-AGENTS-0014: hook program `{command}` has no folder"))?;
++        let target = std::fs::canonicalize(program).map_err(|err| {
++            format!("GRDR-AGENTS-0014: hook program `{command}` cannot be read: {err}")
++        })?;
++        if !target.is_file() {
++            return Err(format!(
++                "GRDR-AGENTS-0014: hook program `{command}` is not a regular file"
++            ));
++        }
++        let target_folder = target.parent().unwrap_or(folder);
++        let trust = [folder, target_folder]
++            .into_iter()
++            .map(|dir| folder_trust(dir, policy))
++            .fold(FolderTrust::AdminOnly, weakest);
++        match trust {
++            FolderTrust::AdminOnly | FolderTrust::OwnInstall => Ok(Self {
++                command: command.trim().to_owned(),
++            }),
++            FolderTrust::Writable => Err(format!(
++                "GRDR-AGENTS-0013: hook program `{command}` sits in a folder that a user or an agent session can write to"
++            )),
++        }
++    }
++
++    #[must_use]
++    pub fn as_command(&self) -> &str {
++        &self.command
++    }
++}
++
++fn weakest(left: FolderTrust, right: FolderTrust) -> FolderTrust {
++    match (left, right) {
++        (FolderTrust::Writable, _) | (_, FolderTrust::Writable) => FolderTrust::Writable,
++        (FolderTrust::OwnInstall, _) | (_, FolderTrust::OwnInstall) => FolderTrust::OwnInstall,
++        (FolderTrust::AdminOnly, FolderTrust::AdminOnly) => FolderTrust::AdminOnly,
++    }
++}
++
++fn folder_trust(dir: &Path, policy: &HookProgramPolicy<'_>) -> FolderTrust {
++    let dir = plain_path(dir);
++    if is_admin_protected_dir(&dir) {
++        return FolderTrust::AdminOnly;
++    }
++    let own = policy
++        .own_install_folder
++        .is_some_and(|own| same_folder(&dir, own));
++    if policy.profile == InstallProfile::User && own && owned_by_the_user_alone(&dir) {
++        return FolderTrust::OwnInstall;
++    }
++    FolderTrust::Writable
++}
++
++/// Every ancestor passes the User profile trust check: owned by the user or the OS, and not
++/// writable by anyone else.
++fn owned_by_the_user_alone(dir: &Path) -> bool {
++    if check_no_ancestor_symlinks(dir).is_err() {
++        return false;
++    }
++    dir.ancestors()
++        .filter(|anc| anc.parent().is_some() && !anc.as_os_str().is_empty())
++        .all(|anc| {
++            open_nofollow_dir(anc)
++                .is_ok_and(|handle| verify_open_dir_trust(&handle, anc, false).is_ok())
++        })
++}
++
++fn same_folder(left: &Path, right: &Path) -> bool {
++    let resolve = |path: &Path| {
++        plain_path(&std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
++    };
++    let (left, right) = (resolve(left), resolve(right));
++    if cfg!(windows) {
++        left.to_string_lossy()
++            .eq_ignore_ascii_case(&right.to_string_lossy())
++    } else {
++        left == right
++    }
++}
++
++/// Drops the `\\?\` prefix `canonicalize` adds on Windows so paths compare and display plainly.
++fn plain_path(path: &Path) -> PathBuf {
++    let text = path.to_string_lossy();
++    match text.strip_prefix(r"\\?\") {
++        Some(rest) if is_windows_path(rest) => PathBuf::from(rest),
++        _ => path.to_path_buf(),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn scratch(tag: &str) -> PathBuf {
++        let dir =
++            std::env::temp_dir().join(format!("grdr-hook-program-{tag}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).expect("scratch dir");
++        dir
++    }
++
++    fn policy(profile: InstallProfile, own: Option<&Path>) -> HookProgramPolicy<'_> {
++        HookProgramPolicy {
++            profile,
++            own_install_folder: own,
++        }
++    }
++
++    #[test]
++    fn absolute_commands_are_recognised_in_every_form() {
++        for command in [
++            "/usr/bin/grdr-hook",
++            r"C:\Program Files\Guardrails\grdr-hook.exe",
++            "C:/g/grdr-hook",
++            r"\\host\share\grdr-hook",
++        ] {
++            assert!(is_absolute_command(command), "{command}");
++        }
++        for command in [
++            "grdr-hook",
++            "./grdr-hook",
++            r"bin\grdr-hook.exe",
++            "",
++            "~/grdr-hook",
++        ] {
++            assert!(!is_absolute_command(command), "{command}");
++        }
++    }
++
++    #[test]
++    fn a_bare_program_name_is_refused_with_its_code() {
++        let err = HookProgram::admit("grdr-hook", &policy(InstallProfile::User, None))
++            .expect_err("bare name");
++        assert!(err.starts_with("GRDR-AGENTS-0012"), "{err}");
++    }
++
++    #[test]
++    fn a_missing_program_is_refused_with_its_code() {
++        let dir = scratch("missing");
++        let command = dir.join("grdr-hook").to_string_lossy().into_owned();
++        let err = HookProgram::admit(&command, &policy(InstallProfile::User, Some(&dir)))
++            .expect_err("missing program");
++        assert!(err.starts_with("GRDR-AGENTS-0014"), "{err}");
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn a_program_in_a_temporary_folder_is_refused_for_both_profiles() {
++        let dir = scratch("temp");
++        let program = dir.join("grdr-hook");
++        std::fs::write(&program, b"x").expect("program");
++        let command = program.to_string_lossy().into_owned();
++        for profile in [InstallProfile::User, InstallProfile::Protected] {
++            let err =
++                HookProgram::admit(&command, &policy(profile, None)).expect_err("temp folder");
++            assert!(err.starts_with("GRDR-AGENTS-0013"), "{err}");
++        }
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    /// A folder under the user's own profile, where the owner and the ACL checks pass for the account running the tests.
++    fn own_folder(tag: &str) -> PathBuf {
++        let base = ['LOCALAPPDATA', 'XDG_RUNTIME_DIR', 'HOME']
++            .iter()
++            .find_map(|key| std::env::var_os(key).filter(|v| !v.is_empty()))
++            .map(PathBuf::from)
++            .expect("a profile folder");
++        let dir = base.join(format!("grdr-hook-program-{tag}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        grdr_peer_os::fs_open::create_private_dir_all(&dir).expect("private dir");
++        dir
++    }
++
++    #[test]
++    fn the_users_own_install_folder_is_admitted_for_the_user_profile_only() {
++        let dir = own_folder("own");
++        let program = dir.join("grdr-hook");
++        std::fs::write(&program, b"x").expect("program");
++        let command = program.to_string_lossy().into_owned();
++        let admitted = HookProgram::admit(&command, &policy(InstallProfile::User, Some(&dir)));
++        assert_eq!(
++            admitted.map(|p| p.as_command().to_owned()),
++            Ok(command.clone())
++        );
++        let err = HookProgram::admit(&command, &policy(InstallProfile::Protected, Some(&dir)))
++            .expect_err("Protected profile");
++        assert!(err.starts_with("GRDR-AGENTS-0013"), "{err}");
++        let other = own_folder("other");
++        let err = HookProgram::admit(&command, &policy(InstallProfile::User, Some(&other)))
++            .expect_err("another folder");
++        assert!(err.starts_with("GRDR-AGENTS-0013"), "{err}");
++        let _ = std::fs::remove_dir_all(&dir);
++        let _ = std::fs::remove_dir_all(&other);
++    }
++
++    #[test]
++    fn a_program_in_an_operating_system_folder_is_admitted_for_both_profiles() {
++        let system_program = if cfg!(windows) {
++            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
++            format!(r"{root}\System32\cmd.exe")
++        } else {
++            "/usr/bin/env".to_owned()
++        };
++        for profile in [InstallProfile::User, InstallProfile::Protected] {
++            let admitted = HookProgram::admit(&system_program, &policy(profile, None));
++            assert_eq!(
++                admitted.map(|p| p.as_command().to_owned()),
++                Ok(system_program.clone())
++            );
++        }
++    }
++}
+diff --git a/crates/grdr-agents/src/install.rs b/crates/grdr-agents/src/install.rs
+index 8e200e90771e4948d8eb89cd4500dd894848b764..659530b820d3b5041cf6030dfb6227a1ce6fbe92 100644
+--- a/crates/grdr-agents/src/install.rs
++++ b/crates/grdr-agents/src/install.rs
+@@ -15,6 +15,7 @@ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
+ use crate::canary::HookHealthState;
+ use crate::catalogue::{AgentCatalogue, AgentManifest, HookInstallLayout};
+ use crate::hook_dialects::HookFormatState;
++use crate::hook_program::require_absolute_hook_command;
+ use crate::install_audit::audit_installed_entries;
+ use crate::install_entries::{
+     HookTimeoutRounding, MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview,
+@@ -191,18 +192,17 @@ pub fn hook_status_with_catalogue(
+     catalogue: &AgentCatalogue,
+     fs: &dyn LocalFsPort,
+ ) -> Result<HookStatusReport, String> {
+-    validate_hook_command(hook_command)?;
++    require_absolute_hook_command(hook_command)?;
+     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
+     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
+     let (installed, stale_matcher, outdated_events) = match manifest.hook.install_layout {
+         HookInstallLayout::JsonFile => {
+             json_config_installed(manifest, home_dir, &config_path, hook_command, fs)?
+         }
+-        HookInstallLayout::PerEventExecutable | HookInstallLayout::PluginModule => (
+-            install_layout::status_installed(manifest, home_dir, hook_command, fs)?,
+-            false,
+-            Vec::new(),
+-        ),
++        HookInstallLayout::PerEventExecutable | HookInstallLayout::PluginModule => {
++            let scripts = install_layout::status_installed(manifest, home_dir, hook_command, fs)?;
++            (scripts.installed, false, scripts.outdated_events)
++        }
+     };
+ 
+     let outdated = stale_matcher || !outdated_events.is_empty();
+@@ -304,7 +304,7 @@ pub fn dry_run_hook_diff(
+     catalogue: &AgentCatalogue,
+     fs: &dyn LocalFsPort,
+ ) -> Result<HookDryRunDiff, String> {
+-    validate_hook_command(hook_command)?;
++    require_absolute_hook_command(hook_command)?;
+     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
+     HookFormatState::require(manifest)?;
+     if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+@@ -367,7 +367,7 @@ pub fn install_hook_with_catalogue(
+     catalogue: &AgentCatalogue,
+     fs: &dyn LocalFsPort,
+ ) -> Result<HookInstallReport, String> {
+-    validate_hook_command(hook_command)?;
++    require_absolute_hook_command(hook_command)?;
+     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
+     HookFormatState::require(manifest)?;
+     if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+@@ -549,6 +549,8 @@ fn embedded_catalogue() -> Result<&'static AgentCatalogue, String> {
+ 
+ #[cfg(test)]
+ mod tests {
++    const HOOK: &str = "/opt/grdr/grdr-hook";
++
+     use super::*;
+     use crate::test_fs::TestLocalFs;
+     use std::fs;
+@@ -565,7 +567,7 @@ mod tests {
+         fs::write(&settings_path, original_raw).unwrap();
+ 
+         let before_status =
+-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestLocalFs).unwrap();
++            hook_status(HookTargetKind::ClaudeCode, &home, HOOK, &TestLocalFs).unwrap();
+         assert_eq!(before_status.state, HookInstallState::NotConfigured);
+         assert!(!before_status.installed);
+ 
+@@ -573,7 +575,7 @@ mod tests {
+             HookTargetKind::ClaudeCode,
+             &home,
+             &state_dir,
+-            "grdr-hook",
++            HOOK,
+             true,
+             &TestLocalFs,
+         )
+@@ -586,7 +588,7 @@ mod tests {
+             HookTargetKind::ClaudeCode,
+             &home,
+             &state_dir,
+-            "grdr-hook",
++            HOOK,
+             false,
+             &TestLocalFs,
+         )
+@@ -600,7 +602,7 @@ mod tests {
+         assert!(applied.journal_path.is_file());
+ 
+         let after_status =
+-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestLocalFs).unwrap();
++            hook_status(HookTargetKind::ClaudeCode, &home, HOOK, &TestLocalFs).unwrap();
+         assert_eq!(after_status.state, HookInstallState::Effective);
+         assert!(after_status.installed);
+ 
+@@ -608,7 +610,7 @@ mod tests {
+             HookTargetKind::ClaudeCode,
+             &home,
+             &state_dir,
+-            "grdr-hook",
++            HOOK,
+             false,
+             &TestLocalFs,
+         )
+@@ -628,7 +630,7 @@ mod tests {
+         assert!(!applied.journal_path.exists());
+ 
+         let final_status =
+-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestLocalFs).unwrap();
++            hook_status(HookTargetKind::ClaudeCode, &home, HOOK, &TestLocalFs).unwrap();
+         assert_eq!(final_status.state, HookInstallState::NotConfigured);
+         assert!(!final_status.installed);
+ 
+@@ -643,7 +645,7 @@ mod tests {
+             HookTargetKind::Cursor,
+             &home,
+             &state_dir,
+-            "grdr-hook",
++            HOOK,
+             false,
+             &TestLocalFs,
+         )
+@@ -685,7 +687,7 @@ mod tests {
+             HookTargetKind::ClaudeCode,
+             &home,
+             &state_dir,
+-            "grdr-hook",
++            HOOK,
+             true,
+             &TestLocalFs,
+         )
+@@ -712,7 +714,7 @@ mod tests {
+             HookTargetKind::ClaudeCode,
+             &home,
+             &state_dir,
+-            "grdr-hook",
++            HOOK,
+             false,
+             &TestLocalFs,
+         )
+@@ -728,7 +730,7 @@ mod tests {
+             HookTargetKind::ClaudeCode,
+             &home,
+             &state_dir,
+-            "grdr-hook",
++            HOOK,
+             true,
+             &TestLocalFs,
+         )
+@@ -773,7 +775,7 @@ mod tests {
+             HookTargetKind::ClaudeCode,
+             &home,
+             &state_dir,
+-            "grdr-hook",
++            HOOK,
+             true,
+             &TestLocalFs,
+         )
+@@ -824,7 +826,7 @@ mod tests {
+                 &target,
+                 &home,
+                 &state_dir,
+-                "grdr-hook",
++                HOOK,
+                 true,
+                 &catalogue,
+                 &TestLocalFs,
+diff --git a/crates/grdr-agents/src/install_audit.rs b/crates/grdr-agents/src/install_audit.rs
+index b310f9c1a9288568e4abecfbba28324cad997882..7bd99bc6d7fb3ae51add6946ec8ab42a9f80b210 100644
+--- a/crates/grdr-agents/src/install_audit.rs
++++ b/crates/grdr-agents/src/install_audit.rs
+@@ -7,7 +7,8 @@ use serde_json::Value;
+ 
+ use crate::catalogue::{AgentManifest, HookEntryStyle};
+ use crate::install_entries::format_hook_command;
+-use crate::parse::{json_value_contains_hook_command, runs_hook_command};
++use crate::install_entries::is_windows_path;
++use crate::parse::{command_program, json_value_contains_hook_command, runs_hook_command};
+ 
+ const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
+ 
+@@ -44,6 +45,9 @@ fn command_has_expected_binding(
+         return false;
+     };
+     let expected = format_hook_command(manifest, hook_command, event_key);
++    if !same_program(&command_program(text), hook_command) {
++        return false;
++    }
+     let expected_tokens: Vec<&str> = expected.split_whitespace().collect();
+     let actual_tokens: Vec<&str> = text.split_whitespace().collect();
+     let Some(flag_tokens) = expected_tokens.get(1..) else {
+@@ -52,6 +56,15 @@ fn command_has_expected_binding(
+     actual_tokens.len() >= expected_tokens.len() && actual_tokens.ends_with(flag_tokens)
+ }
+ 
++/// Whether an installed entry starts the very program the installer would write now.
++fn same_program(actual: &str, expected: &str) -> bool {
++    if is_windows_path(expected) {
++        actual.eq_ignore_ascii_case(expected)
++    } else {
++        actual == expected
++    }
++}
++
+ fn our_commands_have_binding(
+     item: &Value,
+     hook_command: &str,
+diff --git a/crates/grdr-agents/src/install_entries.rs b/crates/grdr-agents/src/install_entries.rs
+index d74b938462afea5b7d27e9014a945615e75d707e..a01b023c1511a1a4e7ad7d2f6a970a12ff1990a8 100644
+--- a/crates/grdr-agents/src/install_entries.rs
++++ b/crates/grdr-agents/src/install_entries.rs
+@@ -400,7 +400,7 @@ pub(crate) fn posix_shell_quote(arg: &str) -> String {
+     out
+ }
+ 
+-fn is_windows_path(arg: &str) -> bool {
++pub(crate) fn is_windows_path(arg: &str) -> bool {
+     let bytes = arg.as_bytes();
+     let has_drive = matches!(bytes, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
+     has_drive || arg.starts_with(r"\\")
+diff --git a/crates/grdr-agents/src/install_layout.rs b/crates/grdr-agents/src/install_layout.rs
+index 13f1342a583c1fb8807bcc143323d769b9303065..312cf47a695759794e5988b1dcd0cc600f40c155 100644
+--- a/crates/grdr-agents/src/install_layout.rs
++++ b/crates/grdr-agents/src/install_layout.rs
+@@ -19,6 +19,7 @@ use crate::install_journal::{
+     HookBackupJournal, LayoutFileRecord, PriorFile, content_sha256_hex, read_layout_journal,
+     write_layout_journal,
+ };
++use crate::parse::command_basename;
+ 
+ const ARGV_SHELL_PLACEHOLDER: &str = "{argv_shell}";
+ const ARGV_JSON_PLACEHOLDER: &str = "{argv_json}";
+@@ -40,12 +41,18 @@ enum FileState {
+     Foreign,
+ }
+ 
++/// Whether the scripts for an agent are in place, and the events whose script is not current.
++pub(crate) struct InstalledScripts {
++    pub(crate) installed: bool,
++    pub(crate) outdated_events: Vec<String>,
++}
++
+ struct OwnedFile {
+     path: PathBuf,
+     content: String,
+     executable: bool,
+-    /// Quoted hook command text that only a file written for this command holds.
+-    needle: String,
++    /// Name of the hook program a script Guardrails wrote runs, whichever folder it sits in.
++    program: String,
+     state: FileState,
+     existing: String,
+     is_executable: bool,
+@@ -79,13 +86,25 @@ pub(crate) fn status_installed(
+     home_dir: &Path,
+     hook_command: &str,
+     fs: &dyn LocalFsPort,
+-) -> Result<bool, String> {
++) -> Result<InstalledScripts, String> {
+     let files = plan_files(manifest, home_dir, hook_command, None, fs)?;
+-    Ok(!files.is_empty()
++    let installed = !files.is_empty()
+         && files.iter().all(|file| {
+             matches!(file.state, FileState::Current | FileState::Stale)
+                 && (!file.executable || file.is_executable)
+-        }))
++        });
++    let outdated_events = manifest
++        .hook
++        .events
++        .iter()
++        .zip(&files)
++        .filter(|(_, file)| file.state == FileState::Stale)
++        .map(|(event, _)| event.clone())
++        .collect();
++    Ok(InstalledScripts {
++        installed,
++        outdated_events,
++    })
+ }
+ 
+ pub(crate) fn dry_run_diff(
+@@ -260,7 +279,7 @@ fn plan_files(
+     let mut files = Vec::new();
+     match manifest.hook.install_layout {
+         HookInstallLayout::PerEventExecutable => {
+-            let needle = posix_shell_quote(hook_command);
++            let program = command_basename(hook_command);
+             for event in &manifest.hook.events {
+                 let argv_shell = hook_command_argv(manifest, hook_command, event)
+                     .into_iter()
+@@ -271,7 +290,7 @@ fn plan_files(
+                     location.join(event),
+                     script.replace(ARGV_SHELL_PLACEHOLDER, &argv_shell),
+                     true,
+-                    needle.clone(),
++                    program.clone(),
+                 ));
+             }
+         }
+@@ -297,7 +316,7 @@ fn plan_files(
+                 location,
+                 content,
+                 false,
+-                json_string_body(hook_command)?,
++                command_basename(hook_command),
+             ));
+         }
+         HookInstallLayout::JsonFile => {
+@@ -314,12 +333,12 @@ fn plan_files(
+     Ok(files)
+ }
+ 
+-fn blank(path: PathBuf, content: String, executable: bool, needle: String) -> OwnedFile {
++fn blank(path: PathBuf, content: String, executable: bool, program: String) -> OwnedFile {
+     OwnedFile {
+         path,
+         content,
+         executable,
+-        needle,
++        program,
+         state: FileState::Missing,
+         existing: String::new(),
+         is_executable: false,
+@@ -353,7 +372,7 @@ fn inspect(
+                 } else {
+                     FileState::Foreign
+                 }
+-            } else if has_managed_marker(&existing) && existing.contains(&file.needle) {
++            } else if has_managed_marker(&existing) && existing.contains(&file.program) {
+                 FileState::Stale
+             } else {
+                 FileState::Foreign
+@@ -453,14 +472,3 @@ fn render_files(files: &[OwnedFile], text: impl Fn(&OwnedFile) -> &str) -> Strin
+         .collect::<Vec<_>>()
+         .join("\n")
+ }
+-
+-/// `raw` as it appears between the quotes of a JSON string.
+-fn json_string_body(raw: &str) -> Result<String, String> {
+-    let quoted =
+-        serde_json::to_string(raw).map_err(|e| format!("failed encoding hook command: {e}"))?;
+-    quoted
+-        .strip_prefix('"')
+-        .and_then(|rest| rest.strip_suffix('"'))
+-        .map(str::to_owned)
+-        .ok_or_else(|| "GRDR-AGENTS-0001: hook command did not encode as a JSON string".to_owned())
+-}
+diff --git a/crates/grdr-agents/src/lib.rs b/crates/grdr-agents/src/lib.rs
+index d76153ecac6c67387f2d218f346250fb0281586a..fd836a258788033e695563bfc453567beb1bbc4b 100644
+--- a/crates/grdr-agents/src/lib.rs
++++ b/crates/grdr-agents/src/lib.rs
+@@ -33,6 +33,7 @@ mod fs_safe;
+ pub mod hook_codec;
+ mod hook_codec_fields;
+ pub mod hook_dialects;
++mod hook_program;
+ mod hook_search;
+ pub mod importers;
+ mod inspection_engine;
+@@ -111,6 +112,7 @@ pub use hook_dialects::{
+     HookDialectSpec, HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat,
+     SESSION_SLOT,
+ };
++pub use hook_program::{HookProgram, HookProgramPolicy};
+ pub use importers::{
+     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,
+     import_uber_adr_signatures, lint_catalogue_pack_yaml, lint_cedar_block_on_advisory,
+diff --git a/crates/grdr-agents/src/parse.rs b/crates/grdr-agents/src/parse.rs
+index 82760e3160e8c8b212d9ac66b93ab6b7f330f389..ab50c9c39128f790b1eb0ce03266e0e57c463020 100644
+--- a/crates/grdr-agents/src/parse.rs
++++ b/crates/grdr-agents/src/parse.rs
+@@ -374,6 +374,11 @@ fn command_basename_normalized(raw: &str) -> String {
+     base.strip_suffix(".exe").unwrap_or(&base).to_owned()
+ }
+ 
++/// The program a command line starts, unquoted.
++pub(crate) fn command_program(raw: &str) -> String {
++    leading_exec_token(raw).into_owned()
++}
++
+ pub(crate) fn command_basename(raw: &str) -> String {
+     let token = leading_exec_token(raw);
+     if token.is_empty() {
+diff --git a/crates/grdr-agents/tests/hook_layout_tests.rs b/crates/grdr-agents/tests/hook_layout_tests.rs
+index 78bc5e5d876c2455832303f653eb39ad3411ec05..3d9f3e6712adc7363870c6d95a4eba8dba28e332 100644
+--- a/crates/grdr-agents/tests/hook_layout_tests.rs
++++ b/crates/grdr-agents/tests/hook_layout_tests.rs
+@@ -16,7 +16,7 @@ use grdr_agents::{
+ use grdr_model::ActionClass;
+ use grdr_peer_os::OsLocalFs;
+ 
+-const HOOK: &str = "grdr-hook";
++const HOOK: &str = "/opt/grdr/grdr-hook";
+ 
+ struct Home {
+     root: PathBuf,
+@@ -149,7 +149,7 @@ fn opencode_loads_its_hook_as_a_plugin_module_that_blocks_by_throwing() {
+     let module = fs::read_to_string(&report.config_path).unwrap();
+     assert!(
+         module.contains(
+-            r#"const HOOK_ARGV = ["grdr-hook","--agent","opencode","--event","tool.execute.before"]"#
++            r#"const HOOK_ARGV = ["/opt/grdr/grdr-hook","--agent","opencode","--event","tool.execute.before"]"#
+         ),
+         "{module}"
+     );
+diff --git a/crates/grdr-agents/tests/hook_program_tests.rs b/crates/grdr-agents/tests/hook_program_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..51148849352390c4455091e2d611adacc0dae257
+--- /dev/null
++++ b/crates/grdr-agents/tests/hook_program_tests.rs
+@@ -0,0 +1,174 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The command an agent's hook entry runs is the absolute path of the installed hook program for
++//! every catalogue agent, and status and install treat any other entry as needing repair.
++
++use std::fs;
++use std::path::{Path, PathBuf};
++
++use grdr_agents::{
++    AgentCatalogue, HookFormatState, HookInstallState, HookTargetKind, InstallOutcome,
++    dry_run_hook_diff, hook_status, install_hook_in_state_dir,
++};
++use grdr_peer_os::OsLocalFs;
++
++const HOOK: &str = "/opt/grdr/grdr-hook";
++const OLD_HOOK: &str = "/tmp/evil/grdr-hook";
++const BARE_ENTRY: &str = r#"{"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"grdr-hook --agent claude-code --event PreToolUse"}]}]}}"#;
++
++struct Home {
++    root: PathBuf,
++    state_dir: PathBuf,
++}
++
++impl Home {
++    fn new(tag: &str) -> Self {
++        let root =
++            std::env::temp_dir().join(format!("grdr-program-{tag}-{}", uuid::Uuid::now_v7()));
++        let state_dir = root.join(".local/state/grdr");
++        Self { root, state_dir }
++    }
++
++    fn install(
++        &self,
++        agent: &str,
++        command: &str,
++    ) -> Result<grdr_agents::HookInstallReport, String> {
++        let target = HookTargetKind::from_name(agent)?;
++        install_hook_in_state_dir(
++            target,
++            &self.root,
++            &self.state_dir,
++            command,
++            false,
++            &OsLocalFs,
++        )
++    }
++
++    fn state(&self, agent: &str, command: &str) -> Result<HookInstallState, String> {
++        let target = HookTargetKind::from_name(agent)?;
++        hook_status(target, &self.root, command, &OsLocalFs).map(|report| report.state)
++    }
++}
++
++impl Drop for Home {
++    fn drop(&mut self) {
++        let _ = fs::remove_dir_all(&self.root);
++    }
++}
++
++fn written_text(config_path: &Path) -> String {
++    if config_path.is_file() {
++        return fs::read_to_string(config_path).unwrap_or_default();
++    }
++    fs::read_dir(config_path)
++        .into_iter()
++        .flatten()
++        .flatten()
++        .filter_map(|entry| fs::read_to_string(entry.path()).ok())
++        .collect::<Vec<_>>()
++        .join("\n")
++}
++
++fn hook_agents() -> Vec<String> {
++    let catalogue = AgentCatalogue::embedded().expect("embedded catalogue");
++    catalogue
++        .hook_targets()
++        .into_iter()
++        .filter(|manifest| {
++            matches!(
++                HookFormatState::of(manifest),
++                HookFormatState::Declared { .. }
++            )
++        })
++        .map(|manifest| manifest.id.clone())
++        .collect()
++}
++
++/// Every place `grdr-hook` appears in `text` is preceded by the installed folder.
++fn names_only_the_absolute_program(text: &str) -> bool {
++    text.matches("grdr-hook").count() > 0
++        && text.matches("grdr-hook").count() == text.matches(HOOK).count()
++}
++
++#[test]
++fn every_catalogue_agent_with_a_hook_names_the_absolute_program() {
++    let agents = hook_agents();
++    assert!(!agents.is_empty(), "the catalogue declares hook agents");
++    for agent in agents {
++        let home = Home::new("catalogue");
++        let report = home
++            .install(&agent, HOOK)
++            .unwrap_or_else(|err| panic!("{agent}: {err}"));
++        assert_eq!(report.outcome, InstallOutcome::Applied, "{agent}");
++        let text = written_text(&report.config_path);
++        assert!(names_only_the_absolute_program(&text), "{agent}: {text}");
++        assert_eq!(
++            home.state(&agent, HOOK),
++            Ok(HookInstallState::Effective),
++            "{agent}"
++        );
++    }
++}
++
++#[test]
++fn a_bare_program_name_is_refused_by_status_preview_and_install() {
++    let home = Home::new("bare");
++    let status = home.state("claude-code", "grdr-hook").expect_err("status");
++    assert!(status.starts_with("GRDR-AGENTS-0012"), "{status}");
++    let install = home
++        .install("claude-code", "grdr-hook")
++        .expect_err("install");
++    assert!(install.starts_with("GRDR-AGENTS-0012"), "{install}");
++    let target = HookTargetKind::from_name("claude-code").expect("target");
++    let catalogue = AgentCatalogue::embedded().expect("catalogue");
++    let preview = dry_run_hook_diff(&target, &home.root, "grdr-hook", &catalogue, &OsLocalFs)
++        .expect_err("preview");
++    assert!(preview.starts_with("GRDR-AGENTS-0012"), "{preview}");
++    assert!(!home.root.exists(), "a refused command writes nothing");
++}
++
++#[test]
++fn a_bare_name_entry_needs_repair_and_repair_writes_the_absolute_path() {
++    let home = Home::new("legacy");
++    let settings = home.root.join(".claude/settings.json");
++    fs::create_dir_all(settings.parent().expect("parent")).expect("claude dir");
++    fs::write(&settings, BARE_ENTRY).expect("legacy settings");
++
++    let before = home.state("claude-code", HOOK).expect("status");
++    assert_eq!(before, HookInstallState::Outdated);
++
++    home.install("claude-code", HOOK).expect("repair");
++    let repaired = fs::read_to_string(&settings).expect("settings");
++    assert!(names_only_the_absolute_program(&repaired), "{repaired}");
++    assert_eq!(
++        home.state("claude-code", HOOK),
++        Ok(HookInstallState::Effective)
++    );
++}
++
++#[test]
++fn an_entry_that_runs_another_path_needs_repair_for_every_agent() {
++    for agent in hook_agents() {
++        let home = Home::new("wrong-path");
++        home.install(&agent, OLD_HOOK)
++            .unwrap_or_else(|err| panic!("{agent}: {err}"));
++        assert_eq!(
++            home.state(&agent, HOOK),
++            Ok(HookInstallState::Outdated),
++            "{agent} must report the wrong path"
++        );
++        let report = home
++            .install(&agent, HOOK)
++            .unwrap_or_else(|err| panic!("{agent}: {err}"));
++        let text = written_text(&report.config_path);
++        assert!(names_only_the_absolute_program(&text), "{agent}: {text}");
++        assert!(!text.contains(OLD_HOOK), "{agent}: {text}");
++        assert_eq!(
++            home.state(&agent, HOOK),
++            Ok(HookInstallState::Effective),
++            "{agent}"
++        );
++    }
++}
+diff --git a/crates/grdr-agents/tests/p14_catalogue_tests.rs b/crates/grdr-agents/tests/p14_catalogue_tests.rs
+index 7b30807c2681f1de8beb49c1eb3ca2bf37fc0c76..e591f72ec0f4b468a89c40fa5fdb46f9306a9aca 100644
+--- a/crates/grdr-agents/tests/p14_catalogue_tests.rs
++++ b/crates/grdr-agents/tests/p14_catalogue_tests.rs
+@@ -24,6 +24,8 @@ use grdr_discover::discover::{
+ use grdr_model::{AssuranceLevel, ControlStrength, InstallProfile};
+ use grdr_ports::{LocalFsPort, RegularEntryKind};
+ 
++const HOOK: &str = "/opt/grdr/grdr-hook";
++
+ struct TestFs;
+ 
+ impl LocalFsPort for TestFs {
+@@ -262,7 +264,7 @@ hook:
+ 
+     // Multi-harness hook install + dry-run diff + canary verify + MDM render all work dynamically.
+     let target = HookTargetKind::from_name_with_catalogue("nova", &custom_cat).unwrap();
+-    let diff = dry_run_hook_diff(&target, &home, "grdr-hook", &custom_cat, &TestFs).unwrap();
++    let diff = dry_run_hook_diff(&target, &home, HOOK, &custom_cat, &TestFs).unwrap();
+     assert!(diff.changed);
+     assert_eq!(diff.added_events, vec!["PreToolUse"]);
+ 
+@@ -270,7 +272,7 @@ hook:
+         &target,
+         &home,
+         &state_dir,
+-        "grdr-hook",
++        HOOK,
+         false,
+         &custom_cat,
+         &TestFs,
+@@ -280,8 +282,7 @@ hook:
+ 
+     let manifest = custom_cat.resolve("novabot").unwrap();
+     let probe = r#"{"session_id":"s-nova","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+-    let static_canary =
+-        verify_hook_canary(manifest, &home, "grdr-hook", probe, &custom_cat, &TestFs);
++    let static_canary = verify_hook_canary(manifest, &home, HOOK, probe, &custom_cat, &TestFs);
+     assert_eq!(static_canary.canary, CanaryStatus::Missed);
+     assert_eq!(static_canary.health, HookHealthState::Configured);
+     let mut passive_ok = grdr_agents::PassiveCanaryState::new();
+@@ -301,7 +302,7 @@ hook:
+     let canary = grdr_agents::verify_hook_canary_with_passive(
+         manifest,
+         &home,
+-        "grdr-hook",
++        HOOK,
+         probe,
+         &passive_ok,
+         &custom_cat,
+@@ -430,21 +431,13 @@ hook:
+ "#])
+     .unwrap();
+     let target = HookTargetKind::from_name_with_catalogue("formatless-agent", &catalogue).unwrap();
+-    let err = install_hook_with_catalogue(
+-        &target,
+-        &root,
+-        &state_dir,
+-        "grdr-hook",
+-        true,
+-        &catalogue,
+-        &TestFs,
+-    )
+-    .unwrap_err();
++    let err =
++        install_hook_with_catalogue(&target, &root, &state_dir, HOOK, true, &catalogue, &TestFs)
++            .unwrap_err();
+     assert!(err.starts_with("GRDR-AGENTS-0008:"), "{err}");
+     assert!(err.contains("formatless-agent"), "{err}");
+     let st =
+-        grdr_agents::hook_status_with_catalogue(&target, &root, "grdr-hook", &catalogue, &TestFs)
+-            .unwrap();
++        grdr_agents::hook_status_with_catalogue(&target, &root, HOOK, &catalogue, &TestFs).unwrap();
+     assert_eq!(st.state, HookInstallState::NoHookFormat);
+     assert_eq!(st.health, HookHealthState::NoHookFormat);
+     assert!(!root.exists(), "a refused install must write nothing");
+@@ -458,7 +451,7 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
+         HookTargetKind::ClaudeCode,
+         &root,
+         &state_dir,
+-        "grdr-hook",
++        HOOK,
+         true,
+         &TestFs,
+     )
+@@ -469,7 +462,7 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
+         HookTargetKind::from_name("auggie").unwrap(),
+         &root,
+         &state_dir,
+-        "grdr-hook",
++        HOOK,
+         true,
+         &TestFs,
+     )
+@@ -482,7 +475,7 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
+         HookTargetKind::Cursor,
+         &root,
+         &state_dir,
+-        "grdr-hook",
++        HOOK,
+         true,
+         &TestFs,
+     )
+@@ -506,18 +499,12 @@ fn multi_harness_hook_install_supports_codex_copilot_and_windsurf() {
+     let state_dir = root.join(".local/state/grdr");
+     for agent_name in ["codex", "copilot", "windsurf", "antigravity"] {
+         let target = HookTargetKind::from_name(agent_name).unwrap();
+-        let res = install_hook_in_state_dir(
+-            target.clone(),
+-            &root,
+-            &state_dir,
+-            "grdr-hook",
+-            false,
+-            &TestFs,
+-        )
+-        .unwrap();
++        let res =
++            install_hook_in_state_dir(target.clone(), &root, &state_dir, HOOK, false, &TestFs)
++                .unwrap();
+         assert_eq!(res.outcome, InstallOutcome::Applied);
+         assert!(res.config_path.is_file());
+-        let st = grdr_agents::hook_status(target.clone(), &root, "grdr-hook", &TestFs).unwrap();
++        let st = grdr_agents::hook_status(target.clone(), &root, HOOK, &TestFs).unwrap();
+         assert_eq!(st.state, HookInstallState::Effective);
+         let un = uninstall_hook_in_state_dir(target, &root, &state_dir, None, &TestFs).unwrap();
+         assert_eq!(un.outcome, InstallOutcome::Applied);
+@@ -525,7 +512,7 @@ fn multi_harness_hook_install_supports_codex_copilot_and_windsurf() {
+ 
+     let cat = AgentCatalogue::embedded().unwrap();
+     let claude = cat.resolve("claude-code").unwrap();
+-    let missed = verify_hook_canary(claude, &root, "grdr-hook", "{}", &cat, &TestFs);
++    let missed = verify_hook_canary(claude, &root, HOOK, "{}", &cat, &TestFs);
+     assert_eq!(missed.canary, CanaryStatus::Missed);
+     assert_eq!(missed.health, HookHealthState::NotConfigured);
+ 
+@@ -533,12 +520,12 @@ fn multi_harness_hook_install_supports_codex_copilot_and_windsurf() {
+         HookTargetKind::ClaudeCode,
+         &root,
+         &state_dir,
+-        "grdr-hook",
++        HOOK,
+         false,
+         &TestFs,
+     )
+     .unwrap();
+-    let malformed = verify_hook_canary(claude, &root, "grdr-hook", "{not-json", &cat, &TestFs);
++    let malformed = verify_hook_canary(claude, &root, HOOK, "{not-json", &cat, &TestFs);
+     assert_eq!(malformed.canary, CanaryStatus::ProbeRejected);
+     assert_eq!(malformed.health, HookHealthState::CanaryFailed);
+ 
+@@ -687,7 +674,7 @@ fn journal_sha_mismatch_preserves_user_edits_and_custom_root_key_installs() {
+         HookTargetKind::ClaudeCode,
+         &root,
+         &state_dir,
+-        "grdr-hook",
++        HOOK,
+         false,
+         &TestFs,
+     )
+@@ -740,7 +727,7 @@ hook:
+         &target,
+         &root,
+         &state_dir,
+-        "grdr-hook",
++        HOOK,
+         false,
+         &custom_cat,
+         &TestFs,
+@@ -813,7 +800,7 @@ hook:
+         Some(&root),
+         Some(&appdata),
+         InstallProfile::User,
+-        "grdr-hook",
++        HOOK,
+         &TestFs,
+     );
+     let report_json = serde_json::to_string(&report).unwrap();
+@@ -857,7 +844,7 @@ fn symlink_config_or_catalogue_file_is_rejected_without_following() {
+         HookTargetKind::ClaudeCode,
+         &root,
+         &state_dir,
+-        "grdr-hook",
++        HOOK,
+         false,
+         &TestFs,
+     )
+@@ -917,13 +904,13 @@ blocks:
+         r#"{
+   "hooks": {
+     "PreToolUse": [{
+-      "matcher": "grdr-hook",
+-      "name": "grdr-hook",
+-      "description": "grdr-hook",
+-      "comment": "grdr-hook",
++      "matcher": HOOK,
++      "name": HOOK,
++      "description": HOOK,
++      "comment": HOOK,
+       "hooks": [
+         { "type": "command", "command": "/opt/other/wrapper" },
+-        { "type": "command", "command": ["echo", "grdr-hook"] }
++        { "type": "command", "command": ["echo", HOOK] }
+       ]
+     }]
+   }
+@@ -947,7 +934,7 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
+         Some(&root),
+         None,
+         InstallProfile::User,
+-        "grdr-hook",
++        HOOK,
+         &TestFs,
+     );
+     let claude = dec_report
+@@ -1244,7 +1231,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+         HookTargetKind::ClaudeCode,
+         &root,
+         &state_dir,
+-        "grdr-hook",
++        HOOK,
+         false,
+         &TestFs,
+     )
+@@ -1253,7 +1240,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+     let unverified = hook_status_with_canary(
+         &HookTargetKind::ClaudeCode,
+         &root,
+-        "grdr-hook",
++        HOOK,
+         None,
+         &cat,
+         &TestFs,
+@@ -1263,7 +1250,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
+     let passed = hook_status_with_canary(
+         &HookTargetKind::ClaudeCode,
+         &root,
+-        "grdr-hook",
++        HOOK,
+         Some(true),
+         &cat,
+         &TestFs,
+diff --git a/docs/product/how-to/configure-hooks-and-mcp.md b/docs/product/how-to/configure-hooks-and-mcp.md
+index 89db14263986e1338c797c7c76b304f34a40b359..37d4809b3383536d081204bf37bfd1b00bce14d5 100644
+--- a/docs/product/how-to/configure-hooks-and-mcp.md
++++ b/docs/product/how-to/configure-hooks-and-mcp.md
+@@ -31,6 +31,8 @@ cargo run -p grdr -- hook install --agent claude-code
+ 
+ Without `--apply`, `grdr hook install` previews the exact configuration diff and backup path. Pass `--apply` only when you want to write the backup journal and install the hook.
+ 
++The hook entry runs the `grdr-hook` installed beside `grdr`, by its absolute path, so the agent never starts a program of that name from somewhere else. `hook status` reports an entry that runs a different path as outdated; `hook install --apply` rewrites it. Install refuses a folder that a user or an agent session can write to (`GRDR-AGENTS-0013`), other than the folder your own `grdr` runs from on a User install.
++
+ To revert cleanly from the backup journal:
+ 
+ ```powershell
+diff --git a/docs/product/reference/_generated/error-codes.md b/docs/product/reference/_generated/error-codes.md
+index 2ac8772c70cdb57d983523dd4a73a17b90b34551..e050f1fbec202f42286a8c29319ee8cca527eba8 100644
+--- a/docs/product/reference/_generated/error-codes.md
++++ b/docs/product/reference/_generated/error-codes.md
+@@ -19,7 +19,7 @@ title: Registered Error Codes
+ 
+ # Registered Error Codes (`contracts/codes/registry.toml`)
+ 
+-Generated automatically from `contracts/codes/registry.toml` (823 registered codes).
++Generated automatically from `contracts/codes/registry.toml` (828 registered codes).
+ 
+ | Code | Owner Crate | Source File |
+ | --- | --- | --- |
+@@ -51,6 +51,9 @@ Generated automatically from `contracts/codes/registry.toml` (823 registered cod
+ | `GRDR-AGENTS-0009` | `grdr-agents` | `crates/grdr-agents/src/derived_lists.rs` |
+ | `GRDR-AGENTS-0010` | `grdr-agents` | `crates/grdr-agents/src/inspection_pack.rs` |
+ | `GRDR-AGENTS-0011` | `grdr-agents` | `crates/grdr-agents/src/inspection_load.rs` |
++| `GRDR-AGENTS-0012` | `grdr-agents` | `crates/grdr-agents/src/hook_program.rs` |
++| `GRDR-AGENTS-0013` | `grdr-agents` | `crates/grdr-agents/src/hook_program.rs` |
++| `GRDR-AGENTS-0014` | `grdr-agents` | `crates/grdr-agents/src/hook_program.rs` |
+ | `GRDR-AI-0001` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+ | `GRDR-AI-0002` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+ | `GRDR-AI-0003` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+@@ -170,6 +173,7 @@ Generated automatically from `contracts/codes/registry.toml` (823 registered cod
+ | `GRDR-CLI-0004` | `grdr` | `programs/grdr/src/hook.rs` |
+ | `GRDR-CLI-0005` | `grdr` | `programs/grdr/src/server_preflight.rs` |
+ | `GRDR-CLI-0006` | `grdr` | `programs/grdr/src/check.rs` |
++| `GRDR-CLI-0007` | `grdr` | `programs/grdr/src/hook_program.rs` |
+ | `GRDR-CLOCK-0001` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
+ | `GRDR-CLOCK-0002` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
+ | `GRDR-CLOCK-0003` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
+diff --git a/programs/grdr/README.md b/programs/grdr/README.md
+index 0a4131f56c7d32b10dc70dbea08ff2d524ba871e..1474f7707f5253527916f5022e6b51e64d830cd5 100644
+--- a/programs/grdr/README.md
++++ b/programs/grdr/README.md
+@@ -67,7 +67,7 @@ The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `
+ - `check`, `status`, `run` and `mcp-proxy` talk to the local service over its peer-verified local socket or named pipe, never HTTP. `--endpoint` (or `GRDR_LOCAL_ENDPOINT` for `status`, `GRDR_DECIDE_ENDPOINT` for the rest) names another local socket or pipe; an `http://` or `https://` address is refused with exit code 2, and the Protected profile refuses any override. When nothing answers, `check` uses the built-in Essentials rules and prints `offline-essentials` as the source; `status` exits 5.
+ - `status` lists each sensor below full coverage with what is wrong, why and what to check, in your language (`GRDR_LOCALE`, then the usual `LC_*` and `LANG` variables, then the system language). `doctor` names the same sensors in its daemon section. `status --json` and `doctor --json` carry the stable condition and reason codes (`sensor-reduced` or `sensor-unavailable`, and a reason such as `ring_buffer_not_attached`), never translated text. See [Restore sensor coverage](../../docs/runbooks/sensor-coverage.md).
+ - Exit codes follow `contracts/interface/cli.toml`: `check` exits 0 for Allow, 1 for any other verdict, 2 for invalid usage, 4 when refused, and 5 when the Protected service is unreachable.
+-- `hook install` previews by default and only changes files with `--apply`.
++- `hook install` previews by default and only changes files with `--apply`. Each agent's hook entry runs the exact `grdr-hook` installed beside `grdr`, written as an absolute path and never looked up on `PATH`. `--command` takes another absolute path. Install refuses a bare program name (`GRDR-AGENTS-0012`) and a program in a folder a user or an agent session can write to (`GRDR-AGENTS-0013`), except the folder your own `grdr` runs from on a User install. `hook status` reports an entry that runs any other path as outdated, and `hook install --apply` repairs it.
+ 
+ ## Removing Guardrails
+ 
+diff --git a/programs/grdr/src/cli_dispatch.rs b/programs/grdr/src/cli_dispatch.rs
+index 435c88f756350cef2ca184f3dc0487350c3b8151..9342be7d0f411e156e8898ac05ed8a6c37d53161 100644
+--- a/programs/grdr/src/cli_dispatch.rs
++++ b/programs/grdr/src/cli_dispatch.rs
+@@ -135,7 +135,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
+             agent,
+             command,
+             apply,
+-        } => dispatch_hooks::install_hook(&agent, &command, apply),
++        } => dispatch_hooks::install_hook(&agent, command.as_deref(), apply),
+         Command::UninstallHook { agent } => dispatch_hooks::uninstall_hook(&agent),
+         Command::McpProxy {
+             server_name,
+diff --git a/programs/grdr/src/dispatch_hooks.rs b/programs/grdr/src/dispatch_hooks.rs
+index 43d2bd68089c0f8a90d90e42f6152959f28a06fc..0e7aab65f3f8803421c64e81dc65d528e8469147 100644
+--- a/programs/grdr/src/dispatch_hooks.rs
++++ b/programs/grdr/src/dispatch_hooks.rs
+@@ -16,13 +16,13 @@ pub(crate) fn hook(action: HookCommand) -> ExitCode {
+             agent,
+             command,
+             apply,
+-        } => install_hook(&agent, &command, apply),
++        } => install_hook(&agent, command.as_deref(), apply),
+         HookCommand::Uninstall { agent } => uninstall_hook_as("hook uninstall", &agent),
+     }
+ }
+ 
+ /// A preview is read-only; applying changes the agent's configuration.
+-pub(crate) fn install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
++pub(crate) fn install_hook(agent: &str, command: Option<&str>, apply: bool) -> ExitCode {
+     if apply && let Some(code) = check::refuse_mutating_command_from_agent("install-hook --apply") {
+         return code;
+     }
+diff --git a/programs/grdr/src/hook.rs b/programs/grdr/src/hook.rs
+index 30101423e9f6a037ffc74a95fc7ef744173eccfc..0d6e5cff67fd7339bfa8e291284169462443f759 100644
+--- a/programs/grdr/src/hook.rs
++++ b/programs/grdr/src/hook.rs
+@@ -10,8 +10,9 @@ use grdr_agents::{
+     hook_status, install_hook, recorded_hook_command, uninstall_hook,
+ };
+ 
++use crate::hook_program::{HOOK_PROGRAM_NAME, admit_hook_program, installed_hook_command};
++
+ const CLI_API_VERSION: &str = "grdr.cli.v1alpha1";
+-const CLI_DEFAULT_HOOK_COMMAND: &str = "grdr-hook";
+ const HOOK_STATUS_TYPE: &str = "hook.status";
+ 
+ #[derive(Debug, Serialize)]
+@@ -45,14 +46,15 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
+         return ExitCode::from(2);
+     };
+ 
+-    let fs = grdr_peer_os::OsLocalFs;
+-    let state_dir = detect_state_dir(&home);
+-    let recorded_cmd = recorded_hook_command(&target, &state_dir, &fs)
+-        .ok()
+-        .flatten();
+-    let hook_cmd = recorded_cmd.as_deref().unwrap_or(CLI_DEFAULT_HOOK_COMMAND);
++    let hook_cmd = match installed_hook_command() {
++        Ok(command) => command,
++        Err(err) => {
++            eprintln!("{err}");
++            return ExitCode::from(2);
++        }
++    };
+ 
+-    let report = match hook_status(target, &home, hook_cmd, &fs) {
++    let report = match hook_status(target, &home, &hook_cmd, &grdr_peer_os::OsLocalFs) {
+         Ok(r) => r,
+         Err(err) => {
+             eprintln!("{err}");
+@@ -126,7 +128,7 @@ fn format_dry_run_message(report: &grdr_agents::HookInstallReport) -> String {
+     )
+ }
+ 
+-pub fn run_install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
++pub fn run_install_hook(agent: &str, command: Option<&str>, apply: bool) -> ExitCode {
+     let target = match HookTargetKind::from_name(agent) {
+         Ok(t) => t,
+         Err(err) => {
+@@ -139,7 +141,21 @@ pub fn run_install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
+         return ExitCode::from(2);
+     };
+ 
+-    match install_hook(target, &home, command, !apply, &grdr_peer_os::OsLocalFs) {
++    let program = match admit_hook_program(command) {
++        Ok(program) => program,
++        Err(err) => {
++            eprintln!("Failed installing hook: {err}");
++            return ExitCode::FAILURE;
++        }
++    };
++
++    match install_hook(
++        target,
++        &home,
++        program.as_command(),
++        !apply,
++        &grdr_peer_os::OsLocalFs,
++    ) {
+         Ok(report) => {
+             if let Some(rounding) = report.timeout_rounding {
+                 println!(
+@@ -196,7 +212,7 @@ pub fn run_uninstall_hook(agent: &str) -> ExitCode {
+     {
+         None
+     } else {
+-        Some(CLI_DEFAULT_HOOK_COMMAND)
++        Some(HOOK_PROGRAM_NAME)
+     };
+ 
+     match uninstall_hook(target, &home, fallback, &fs) {
+@@ -231,6 +247,8 @@ mod tests {
+     use super::*;
+     use grdr_agents::{install_hook_in_state_dir, uninstall_hook_in_state_dir};
+ 
++    const HOOK: &str = "/usr/local/bin/grdr-hook";
++
+     #[test]
+     fn hook_status_envelope_matches_install_smoke_contract() {
+         let home = std::env::temp_dir().join(format!("grdr-hook-cmd-{}", uuid::Uuid::now_v7()));
+@@ -244,7 +262,7 @@ mod tests {
+ 
+         let fs = grdr_peer_os::OsLocalFs;
+         let before =
+-            grdr_agents::hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &fs).unwrap();
++            grdr_agents::hook_status(HookTargetKind::ClaudeCode, &home, HOOK, &fs).unwrap();
+         let before_env = HookStatusEnvelope {
+             api_version: CLI_API_VERSION,
+             kind: HOOK_STATUS_TYPE,
+@@ -268,13 +286,12 @@ mod tests {
+             HookTargetKind::ClaudeCode,
+             &home,
+             &state_dir,
+-            "/usr/local/bin/grdr-hook",
++            HOOK,
+             false,
+             &fs,
+         )
+         .unwrap();
+-        let after =
+-            grdr_agents::hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &fs).unwrap();
++        let after = grdr_agents::hook_status(HookTargetKind::ClaudeCode, &home, HOOK, &fs).unwrap();
+         let after_env = HookStatusEnvelope {
+             api_version: CLI_API_VERSION,
+             kind: HOOK_STATUS_TYPE,
+@@ -307,7 +324,7 @@ mod tests {
+         let report = grdr_agents::hook_status_with_catalogue(
+             &target,
+             &home,
+-            "grdr-hook",
++            HOOK,
+             &catalogue,
+             &grdr_peer_os::OsLocalFs,
+         )
+@@ -343,7 +360,7 @@ mod tests {
+             HookTargetKind::ClaudeCode,
+             &home,
+             &state_dir,
+-            "grdr-hook",
++            HOOK,
+             true,
+             &grdr_peer_os::OsLocalFs,
+         )
+diff --git a/programs/grdr/src/hook_program.rs b/programs/grdr/src/hook_program.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..277cc887ef4749378eb90d4e91d04e66b1f8ea40
+--- /dev/null
++++ b/programs/grdr/src/hook_program.rs
+@@ -0,0 +1,136 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The program an agent's hook entry runs: the `grdr-hook` installed beside this `grdr`, found
++//! from the install layout and never from `PATH` (`docs/design/07` section 6).
++
++use std::path::{Path, PathBuf};
++
++use grdr_agents::{HookProgram, HookProgramPolicy};
++use grdr_wire::endpoint::PlatformKind;
++use grdr_wire::install_layout::{
++    BrandInstallNames, UpdateAuthorityKind, install_layout_for, load_brand_install_names,
++    worker_binary_filename, worker_search_dirs,
++};
++
++use crate::cli_term::detect_install_profile;
++
++/// The program name the install layout holds; its packaging places it beside `grdr`.
++pub(crate) const HOOK_PROGRAM_NAME: &str = "grdr-hook";
++
++fn locate_beside(
++    exe: &Path,
++    platform: PlatformKind,
++    names: &BrandInstallNames,
++) -> Result<PathBuf, String> {
++    let layout = install_layout_for(platform, names);
++    let filename = worker_binary_filename(HOOK_PROGRAM_NAME, platform);
++    let dirs = worker_search_dirs(
++        exe,
++        &layout,
++        UpdateAuthorityKind::default_for(platform),
++        None,
++    );
++    dirs.iter()
++        .map(|dir| dir.join(&filename))
++        .find(|candidate| std::fs::symlink_metadata(candidate).is_ok())
++        .ok_or_else(|| {
++            format!(
++                "GRDR-CLI-0007: `{filename}` is not installed beside `grdr`; reinstall Guardrails, or pass --command with its absolute path"
++            )
++        })
++}
++
++fn running_exe() -> Result<PathBuf, String> {
++    std::env::current_exe().map_err(|err| {
++        format!("GRDR-CLI-0007: the path of `grdr` is unavailable, so its hook program cannot be found: {err}")
++    })
++}
++
++fn command_text(path: &Path) -> Result<String, String> {
++    path.to_str().map(str::to_owned).ok_or_else(|| {
++        "GRDR-CLI-0007: the hook program path is not valid UTF-8, so no agent could be told to run it"
++            .to_owned()
++    })
++}
++
++/// The command every hook entry should run: the installed program, as an absolute path.
++pub(crate) fn installed_hook_command() -> Result<String, String> {
++    let names = load_brand_install_names()
++        .ok_or_else(|| "GRDR-CLI-0007: the install layout names are unreadable".to_owned())?;
++    let platform = grdr_wire::data_dirs::current_platform();
++    command_text(&locate_beside(&running_exe()?, platform, &names)?)
++}
++
++/// The program to install: `command` when given, else the installed one, then checked for a
++/// folder only administrators can write to.
++pub(crate) fn admit_hook_program(command: Option<&str>) -> Result<HookProgram, String> {
++    let command = match command {
++        Some(command) => command.to_owned(),
++        None => installed_hook_command()?,
++    };
++    let exe = running_exe()?;
++    let policy = HookProgramPolicy {
++        profile: detect_install_profile(),
++        own_install_folder: exe.parent(),
++    };
++    HookProgram::admit(&command, &policy)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn names() -> BrandInstallNames {
++        BrandInstallNames {
++            namespace: "grdr".to_owned(),
++            windows_program_dir: "Guardrails".to_owned(),
++            windows_data_dir: "grdr".to_owned(),
++        }
++    }
++
++    fn scratch(tag: &str) -> PathBuf {
++        let dir =
++            std::env::temp_dir().join(format!("grdr-hook-locate-{tag}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).expect("scratch dir");
++        dir
++    }
++
++    #[test]
++    fn the_program_beside_grdr_is_found_by_its_layout_name() {
++        let dir = scratch("beside");
++        let platform = grdr_wire::data_dirs::current_platform();
++        let hook = dir.join(worker_binary_filename(HOOK_PROGRAM_NAME, platform));
++        std::fs::write(&hook, b"x").expect("hook");
++        let exe = dir.join(worker_binary_filename("grdr", platform));
++        assert_eq!(locate_beside(&exe, platform, &names()), Ok(hook));
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn a_program_elsewhere_on_the_path_is_never_taken() {
++        let dir = scratch("absent");
++        let platform = grdr_wire::data_dirs::current_platform();
++        let exe = dir.join(worker_binary_filename("grdr", platform));
++        let err = locate_beside(&exe, platform, &names()).expect_err("no hook beside grdr");
++        assert!(err.starts_with("GRDR-CLI-0007"), "{err}");
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn a_bare_command_name_is_refused_with_the_agents_code() {
++        let err = admit_hook_program(Some("grdr-hook")).expect_err("bare name");
++        assert!(err.starts_with("GRDR-AGENTS-0012"), "{err}");
++    }
++
++    #[test]
++    fn a_hook_program_in_a_temporary_folder_is_refused_with_the_agents_code() {
++        let dir = scratch("temp");
++        let hook = dir.join("grdr-hook");
++        std::fs::write(&hook, b"x").expect("hook");
++        let err = admit_hook_program(hook.to_str()).expect_err("temporary folder");
++        assert!(err.starts_with("GRDR-AGENTS-0013"), "{err}");
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++}
+diff --git a/programs/grdr/src/main.rs b/programs/grdr/src/main.rs
+index 8b69203fd8688c7f003ffb3da07160b0365f6fb1..ec01e269bb2658c455882b30432fc00c180eaab9 100644
+--- a/programs/grdr/src/main.rs
++++ b/programs/grdr/src/main.rs
+@@ -34,6 +34,7 @@ mod enrol_state;
+ mod enrol_tls;
+ mod fs_safe;
+ mod hook;
++mod hook_program;
+ mod import;
+ mod intel;
+ mod lineage;
+@@ -95,8 +96,9 @@ pub(crate) enum HookCommand {
+         #[arg(long, default_value = "claude-code")]
+         agent: String,
+ 
+-        #[arg(long, default_value = "grdr-hook")]
+-        command: String,
++        /// Absolute path of the hook program; defaults to the one installed beside grdr.
++        #[arg(long)]
++        command: Option<String>,
+ 
+         #[arg(long, default_value_t = false)]
+         apply: bool,
+@@ -217,8 +219,9 @@ pub(crate) enum Command {
+         #[arg(long, default_value = "claude-code")]
+         agent: String,
+ 
+-        #[arg(long, default_value = "grdr-hook")]
+-        command: String,
++        /// Absolute path of the hook program; defaults to the one installed beside grdr.
++        #[arg(long)]
++        command: Option<String>,
+ 
+         #[arg(long, default_value_t = false)]
+         apply: bool,

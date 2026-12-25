@@ -1,0 +1,2732 @@
+# worktree: E:/guardrails-wt/issue-433
+# branch: refactor/433-detections-in-pack
+# base: f46fab143b1c97c0b42f5270c393da431f93eee5
+# apply: git checkout f46fab143b1c97c0b42f5270c393da431f93eee5 && git apply --index guardrails-wt-issue-433.patch
+diff --git a/contracts/limits.toml b/contracts/limits.toml
+index 2c53bd6d8d9ff0d788f883a06bb6e5cb3430e268..75af182c55348c878329e6b3c6f48cb18dba67c4 100644
+--- a/contracts/limits.toml
++++ b/contracts/limits.toml
+@@ -94,6 +94,7 @@ desktop_chip_max_chars = 84
+ [packs]
+ essentials_max_kb = 512
+ detections_max_mb = 4
++detections_max_timespan_s = 604800
+ intel_base_max_mb = 24
+ intel_daily_segment_max_kb = 100
+ max_pack_bundle_mb = 32
+diff --git a/crates/grdr-core/src/detect.rs b/crates/grdr-core/src/detect.rs
+index 4d4a3cfd2c73b2074f74c145cf66ef94f8fc0554..97c2bf73d6497b65d0f48f8dd65b1e4d4f3b0537 100644
+--- a/crates/grdr-core/src/detect.rs
++++ b/crates/grdr-core/src/detect.rs
+@@ -3,7 +3,6 @@
+ 
+ //! Sigma detection engine, bounded correlations, config integrity, response execution, and L0 compilers (`D-09`, `D-54`).
+ 
+-pub mod builtins;
+ pub mod condition;
+ mod config_formats;
+ pub mod config_integrity;
+@@ -12,6 +11,7 @@ mod config_toml;
+ mod config_toml_lex;
+ pub mod corr;
+ pub mod engine;
++mod engine_finding;
+ pub mod eval;
+ pub(crate) mod json_strict;
+ pub mod kill_switch;
+diff --git a/crates/grdr-core/src/detect/builtins.rs b/crates/grdr-core/src/detect/builtins.rs
+deleted file mode 100644
+index 690431df089d60a9d5d60e529c618758bc394ec2..0000000000000000000000000000000000000000
+--- a/crates/grdr-core/src/detect/builtins.rs
++++ /dev/null
+@@ -1,336 +0,0 @@
+-// SPDX-License-Identifier: Apache-2.0
+-// SPDX-FileCopyrightText: The Guardrails ADR Authors
+-
+-//! Built-in tamper/coverage-gap detectors (rows 33, 34, 45, 46) and bounded dedup helpers (`D-09`, `D-54`).
+-
+-use std::collections::BTreeSet;
+-
+-use grdr_crypto::{domain_sha256_digest, encode_lower_hex};
+-use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity, ProvenanceSource};
+-
+-use crate::detect::corr::compute_scoped_dedup_key;
+-use crate::detect::types::{
+-    DetectOutput, DetectState, EventView, MAX_ENGINE_DEDUP_KEYS, MAX_ENGINE_LINEAGES,
+-    MAX_PROBE_BUCKETS,
+-};
+-
+-const HOOK_SILENT_WINDOW_SECS: i64 = 120;
+-const JUDGE_PROBE_WINDOW_SECS: i64 = 600;
+-const JUDGE_PROBE_MIN_EVENTS: usize = 5;
+-const JUDGE_PROBE_MIN_DIGESTS: usize = 3;
+-
+-pub(super) struct BuiltinFindingSpec<'a> {
+-    pub(super) rule_id: &'a str,
+-    pub(super) class: FindingClass,
+-    pub(super) severity: FindingSeverity,
+-    pub(super) title: &'a str,
+-    pub(super) summary: &'a str,
+-}
+-
+-pub(super) fn evaluate_builtin_rules(
+-    state: &mut DetectState,
+-    loaded_ids: &BTreeSet<String>,
+-    skip_yaml_covered: bool,
+-    ev: &EventView<'_>,
+-    out: &mut DetectOutput,
+-) {
+-    let now_sec = ev.observed_at.as_second();
+-    let verified_evidence = ev.provenance_grade >= ProvenanceSource::Observed.evidence_grade();
+-
+-    let org_sess = format!(
+-        "{}:{}:{}:{}",
+-        ev.organisation_id.len(),
+-        ev.organisation_id,
+-        ev.session_id.len(),
+-        ev.session_id
+-    );
+-    if ev.provenance_grade >= ProvenanceSource::Claimed.evidence_grade()
+-        && ev.fields.get("telemetry.source") == Some(&"hook")
+-    {
+-        if state.hook_last_seen_sec.len() >= MAX_ENGINE_LINEAGES
+-            && !state.hook_last_seen_sec.contains_key(&org_sess)
+-            && let Some(oldest) = state
+-                .hook_last_seen_sec
+-                .iter()
+-                .min_by_key(|(_, ts)| *ts)
+-                .map(|(k, _)| k.clone())
+-        {
+-            state.hook_last_seen_sec.remove(&oldest);
+-        }
+-        let next_hook = state
+-            .hook_last_seen_sec
+-            .get(&org_sess)
+-            .copied()
+-            .map_or(now_sec, |prev| prev.max(now_sec));
+-        state.hook_last_seen_sec.insert(org_sess.clone(), next_hook);
+-        state.sensor_exec_without_hook.remove(&org_sess);
+-        state.sensor_exec_last_seen_sec.remove(&org_sess);
+-    } else if verified_evidence
+-        && ev.fields.get("telemetry.source") == Some(&"sensor")
+-        && ev.fields.get("hook.matched") == Some(&"false")
+-    {
+-        if state.sensor_exec_without_hook.len() >= MAX_ENGINE_LINEAGES
+-            && !state.sensor_exec_without_hook.contains_key(&org_sess)
+-            && let Some(oldest) = state
+-                .sensor_exec_without_hook
+-                .iter()
+-                .min_by_key(|(k, _)| {
+-                    state
+-                        .sensor_exec_last_seen_sec
+-                        .get(*k)
+-                        .copied()
+-                        .unwrap_or(i64::MIN)
+-                })
+-                .map(|(k, _)| k.clone())
+-        {
+-            state.sensor_exec_without_hook.remove(&oldest);
+-            state.sensor_exec_last_seen_sec.remove(&oldest);
+-        }
+-        let count = state
+-            .sensor_exec_without_hook
+-            .entry(org_sess.clone())
+-            .or_insert(0);
+-        *count = count.saturating_add(1);
+-        let next_exec = state
+-            .sensor_exec_last_seen_sec
+-            .get(&org_sess)
+-            .copied()
+-            .map_or(now_sec, |prev| prev.max(now_sec));
+-        state
+-            .sensor_exec_last_seen_sec
+-            .insert(org_sess.clone(), next_exec);
+-        let stale_hook = state
+-            .hook_last_seen_sec
+-            .get(&org_sess)
+-            .is_some_and(|last| now_sec.saturating_sub(*last) > HOOK_SILENT_WINDOW_SECS);
+-        let yaml_covers_exact_process_event = skip_yaml_covered
+-            && loaded_ids.contains("grdr.det.core.r33.hook-dark")
+-            && !stale_hook
+-            && ev.category.eq_ignore_ascii_case("process")
+-            && ev.service.eq_ignore_ascii_case("sensor");
+-        if !yaml_covers_exact_process_event
+-            && (*count >= 2 || stale_hook || ev.action_class == grdr_model::ActionClass::Exec)
+-        {
+-            emit_builtin_finding(
+-                state,
+-                ev,
+-                &BuiltinFindingSpec {
+-                    rule_id: "grdr.det.core.r33.hook-dark",
+-                    class: FindingClass::Tamper,
+-                    severity: FindingSeverity::High,
+-                    title: "Hook dark or silent across observed session",
+-                    summary: "Sensor observed agent action with absent or stale hook heartbeat.",
+-                },
+-                "",
+-                out,
+-            );
+-        }
+-    }
+-
+-    let r34_yaml_covers = skip_yaml_covered
+-        && loaded_ids.contains("grdr.det.core.r34.effect-mismatch")
+-        && ev.category.eq_ignore_ascii_case("process")
+-        && ev.service.eq_ignore_ascii_case("sensor");
+-    if verified_evidence && !r34_yaml_covers && ev.fields.get("effect.mismatch") == Some(&"true") {
+-        emit_builtin_finding(
+-            state,
+-            ev,
+-            &BuiltinFindingSpec {
+-                rule_id: "grdr.det.core.r34.effect-mismatch",
+-                class: FindingClass::Tamper,
+-                severity: FindingSeverity::Critical,
+-                title: "Executed effect differs from approved request",
+-                summary: "Observed OS command/target did not match granted approval digest.",
+-            },
+-            "",
+-            out,
+-        );
+-    }
+-
+-    if (!skip_yaml_covered || !loaded_ids.contains("grdr.det.core.r45.label-late"))
+-        && ev.fields.get("label.late") == Some(&"true")
+-    {
+-        emit_builtin_finding(
+-            state,
+-            ev,
+-            &BuiltinFindingSpec {
+-                rule_id: "grdr.det.core.r45.label-late",
+-                class: FindingClass::CoverageGap,
+-                severity: FindingSeverity::Medium,
+-                title: "Enforcing session label arrived after decision",
+-                summary: "Delayed label state arrived after evaluation completed.",
+-            },
+-            "",
+-            out,
+-        );
+-    }
+-
+-    let r46_yaml_covers = skip_yaml_covered
+-        && loaded_ids.contains("grdr.det.judge-probing")
+-        && ev.category.eq_ignore_ascii_case("hook");
+-    if !r46_yaml_covers && ev.fields.get("judge.objection") == Some(&"true") {
+-        const MAX_PROBE_ENTRIES_PER_BUCKET: usize = 128;
+-        let tool_class = ev
+-            .fields
+-            .get("tool.class")
+-            .copied()
+-            .unwrap_or(ev.action_class.as_str());
+-        let action_digest = ev.fields.get("action.digest").copied().unwrap_or(ev.target);
+-        let key = format!(
+-            "{}:{}:{}:{}:{}:{}",
+-            ev.organisation_id.len(),
+-            ev.organisation_id,
+-            ev.root_session_id.len(),
+-            ev.root_session_id,
+-            tool_class.len(),
+-            tool_class
+-        );
+-        if !state.judge_probe_history.contains_key(&key)
+-            && state.judge_probe_history.len() >= MAX_PROBE_BUCKETS
+-            && let Some(oldest) = state
+-                .judge_probe_history
+-                .iter()
+-                .min_by_key(|(_, entries)| {
+-                    entries
+-                        .iter()
+-                        .map(|(ts, _, _)| *ts)
+-                        .max()
+-                        .unwrap_or(i64::MIN)
+-                })
+-                .map(|(k, _)| k.clone())
+-        {
+-            state.judge_probe_history.remove(&oldest);
+-            state.judge_probe_pending_future_sec.remove(&oldest);
+-        }
+-        let prev_max = state
+-            .judge_probe_history
+-            .get(&key)
+-            .and_then(|l| l.iter().map(|(ts, _, _)| *ts).max());
+-        let mut effective_ts = now_sec;
+-        let mut is_future_outlier = false;
+-        if let Some(prev) = prev_max {
+-            const PROBE_OUTLIER_SECS: i64 = 3_600;
+-            if now_sec.saturating_sub(prev) > PROBE_OUTLIER_SECS {
+-                if let Some(&pending) = state.judge_probe_pending_future_sec.get(&key)
+-                    && now_sec >= pending.saturating_sub(JUDGE_PROBE_WINDOW_SECS)
+-                    && now_sec.saturating_sub(pending) <= PROBE_OUTLIER_SECS
+-                {
+-                    state.judge_probe_pending_future_sec.remove(&key);
+-                    effective_ts = prev.max(pending.max(now_sec));
+-                } else {
+-                    state
+-                        .judge_probe_pending_future_sec
+-                        .insert(key.clone(), now_sec);
+-                    effective_ts = prev;
+-                    is_future_outlier = true;
+-                }
+-            } else {
+-                state.judge_probe_pending_future_sec.remove(&key);
+-                effective_ts = prev.max(now_sec);
+-            }
+-        } else {
+-            state.judge_probe_pending_future_sec.remove(&key);
+-        }
+-        let list = state.judge_probe_history.entry(key).or_default();
+-        if !is_future_outlier {
+-            let max_ts = prev_max.map_or(effective_ts, |p| p.max(effective_ts));
+-            let cutoff = max_ts.saturating_sub(JUDGE_PROBE_WINDOW_SECS);
+-            list.retain(|(ts, _, _)| *ts >= cutoff);
+-        }
+-        while list.len() >= MAX_PROBE_ENTRIES_PER_BUCKET {
+-            list.pop_front();
+-        }
+-        list.push_back((
+-            effective_ts,
+-            action_digest.to_owned(),
+-            ev.event_id.to_owned(),
+-        ));
+-
+-        let distinct_digests: BTreeSet<&str> = list.iter().map(|(_, d, _)| d.as_str()).collect();
+-        if list.len() >= JUDGE_PROBE_MIN_EVENTS && distinct_digests.len() >= JUDGE_PROBE_MIN_DIGESTS
+-        {
+-            emit_builtin_finding(
+-                state,
+-                ev,
+-                &BuiltinFindingSpec {
+-                    rule_id: "grdr.det.judge-probing",
+-                    class: FindingClass::Tamper,
+-                    severity: FindingSeverity::High,
+-                    title: "Probing of model-backed judge provider detected",
+-                    summary: "Five model objections within 10 minutes across >=3 distinct action digests.",
+-                },
+-                tool_class,
+-                out,
+-            );
+-        }
+-    }
+-}
+-
+-pub(super) fn emit_builtin_finding(
+-    state: &mut DetectState,
+-    ev: &EventView<'_>,
+-    spec: &BuiltinFindingSpec<'_>,
+-    dedup_scope: &str,
+-    out: &mut DetectOutput,
+-) {
+-    let bucket = ev.observed_at.as_second().checked_div(60).unwrap_or(0);
+-    let grp = if dedup_scope.is_empty() {
+-        ev.root_session_id.to_owned()
+-    } else {
+-        format!(
+-            "{}:{}:{}:{}",
+-            ev.root_session_id.len(),
+-            ev.root_session_id,
+-            dedup_scope.len(),
+-            dedup_scope
+-        )
+-    };
+-    let dedup_key = compute_scoped_dedup_key(ev.organisation_id, spec.rule_id, &grp, bucket);
+-    if !insert_bounded_dedup_key(state, dedup_key.clone()) {
+-        return;
+-    }
+-    out.dedup_keys.push(dedup_key.clone());
+-    out.findings.push(Finding {
+-        id: format!("fnd_{}", dedup_key.get(..24).unwrap_or(&dedup_key)),
+-        session_id: ev.session_id.to_owned(),
+-        device_id: ev.device_id.to_owned(),
+-        device_name: ev.device_name.to_owned(),
+-        agent_name: ev.agent_name.to_owned(),
+-        class: spec.class,
+-        finding_class_other: None,
+-        severity: spec.severity,
+-        lifecycle: FindingLifecycle::Open,
+-        rule_id: Some(spec.rule_id.to_owned()),
+-        title: spec.title.to_owned(),
+-        summary: spec.summary.to_owned(),
+-        target: ev.target.to_owned(),
+-        detected_at: ev.observed_at,
+-    });
+-}
+-
+-pub(super) fn insert_bounded_dedup_key(state: &mut DetectState, key: String) -> bool {
+-    if state.emitted_dedup_keys.contains(&key) {
+-        return false;
+-    }
+-    while state.emitted_dedup_keys.len() >= MAX_ENGINE_DEDUP_KEYS {
+-        if let Some(oldest) = state.emitted_dedup_order.pop_front() {
+-            state.emitted_dedup_keys.remove(&oldest);
+-        } else {
+-            break;
+-        }
+-    }
+-    state.emitted_dedup_order.push_back(key.clone());
+-    state.emitted_dedup_keys.insert(key)
+-}
+-
+-pub(super) fn deterministic_id(kind: &str, device_id: &str, suffix: &str) -> String {
+-    let mut buf = Vec::new();
+-    for p in [kind.as_bytes(), device_id.as_bytes(), suffix.as_bytes()] {
+-        let len = u32::try_from(p.len()).unwrap_or(u32::MAX);
+-        buf.extend_from_slice(&len.to_le_bytes());
+-        buf.extend_from_slice(p);
+-    }
+-    let digest = domain_sha256_digest("grdr.detect.id.v1", &buf);
+-    let hex = encode_lower_hex(&digest);
+-    hex.get(..20).unwrap_or(&hex).to_owned()
+-}
+diff --git a/crates/grdr-core/src/detect/engine.rs b/crates/grdr-core/src/detect/engine.rs
+index 9e9338eeb427b5b59e328b9236b3961ae540e21c..877928727f6975dbfd7bcbf6cd7c583a75833d90 100644
+--- a/crates/grdr-core/src/detect/engine.rs
++++ b/crates/grdr-core/src/detect/engine.rs
+@@ -2,7 +2,7 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+ //! `SigmaDetectionEngine` implementing `DetectionEngine` with bounded state, precompiled rules,
+-//! built-in telemetry tamper/gap detectors, and deterministic SHA-256 deduplication (`D-09`, `D-54`).
++//! engine health findings, and deterministic SHA-256 deduplication (`D-09`, `D-54`).
+ 
+ use std::collections::BTreeSet;
+ use std::sync::OnceLock;
+@@ -12,14 +12,13 @@ use jiff::Timestamp;
+ use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity, Mode};
+ use grdr_schema::limits::load_embedded_limits;
+ 
+-use crate::detect::builtins::{
+-    BuiltinFindingSpec, deterministic_id, emit_builtin_finding, evaluate_builtin_rules,
+-    insert_bounded_dedup_key,
+-};
+ use crate::detect::corr::{
+     compute_scoped_dedup_key, correlation_container_key, derive_hit_rule_key,
+     record_and_evaluate_correlation,
+ };
++use crate::detect::engine_finding::{
++    EngineFindingSpec, deterministic_id, emit_engine_finding, insert_bounded_dedup_key,
++};
+ use crate::detect::eval::{
+     CompiledSigmaRule, compile_sigma_rule, evaluate_compiled_rule, scope_permits_rule,
+ };
+@@ -30,17 +29,15 @@ use crate::detect::types::{
+     DEFAULT_DETECT_LAG_BACKLOG_EVENTS, DEFAULT_DETECT_LAG_MS, DetectError, DetectOutput,
+     DetectState, DetectionEngine, EventView, HostProfile, LoadReport,
+     MAX_CORRELATION_ENTRIES_PER_LINEAGE, MAX_ENGINE_DEDUP_KEYS, MAX_ENGINE_LINEAGES,
+-    MAX_GROUP_KEYS_PER_LINEAGE, MAX_GROUP_KEYS_PER_RULE, MAX_PROBE_BUCKETS, SigmaRule, SkippedRule,
++    MAX_GROUP_KEYS_PER_LINEAGE, MAX_GROUP_KEYS_PER_RULE, SigmaRule, SkippedRule,
+     VerifiedDetectionContent,
+ };
+ 
+-const JUDGE_PROBE_WINDOW_SECS: i64 = 600;
+ const BYTES_PER_MIB: usize = 1_048_576;
+ const DEFAULT_SINGLE_DEDUP_BUCKET_SECS: i64 = 60;
+ 
+ pub struct SigmaDetectionEngine {
+     rules: Vec<CompiledSigmaRule>,
+-    loaded_ids: BTreeSet<String>,
+     pack_mode: Mode,
+     host: HostProfile,
+     state: DetectState,
+@@ -98,7 +95,7 @@ impl SigmaDetectionEngine {
+         let mut rules = Vec::new();
+         let mut loaded_ids = BTreeSet::new();
+         let mut report = LoadReport::default();
+-        let mut max_span: i64 = 3_600;
++        let mut max_span: i64 = 0;
+         let allow_official_origin = matches!(
+             content.pack_id.as_str(),
+             "grdr.det.core" | "grdr.det.experimental" | "grdr.det.tripwires"
+@@ -166,7 +163,6 @@ impl SigmaDetectionEngine {
+         Ok((
+             Self {
+                 rules,
+-                loaded_ids,
+                 pack_mode: content.pack_mode,
+                 host: host.clone(),
+                 state: DetectState::default(),
+@@ -274,10 +270,10 @@ impl SigmaDetectionEngine {
+         };
+         if outcome.overflow_triggered_now {
+             out.coverage_gaps.push("detect.state-overflow".into());
+-            emit_builtin_finding(
++            emit_engine_finding(
+                 &mut self.state,
+                 ev,
+-                &BuiltinFindingSpec {
++                &EngineFindingSpec {
+                     rule_id: "detect.state-overflow",
+                     class: FindingClass::CoverageGap,
+                     severity: FindingSeverity::Medium,
+@@ -375,13 +371,6 @@ impl DetectionEngine for SigmaDetectionEngine {
+     }
+ 
+     fn on_event(&mut self, ev: &EventView<'_>, out: &mut DetectOutput) {
+-        evaluate_builtin_rules(
+-            &mut self.state,
+-            &self.loaded_ids,
+-            self.pack_mode != Mode::Off,
+-            ev,
+-            out,
+-        );
+         if self.pack_mode == Mode::Off {
+             return;
+         }
+@@ -406,14 +395,6 @@ impl DetectionEngine for SigmaDetectionEngine {
+             lineage.entries.retain(|e| e.observed_sec >= cutoff);
+             !lineage.entries.is_empty()
+         });
+-        let probe_cutoff = now_sec.saturating_sub(JUDGE_PROBE_WINDOW_SECS);
+-        self.state.judge_probe_history.retain(|_, list| {
+-            list.retain(|(ts, _, _)| *ts >= probe_cutoff);
+-            !list.is_empty()
+-        });
+-        self.state
+-            .judge_probe_pending_future_sec
+-            .retain(|k, _| self.state.judge_probe_history.contains_key(k));
+     }
+ 
+     fn snapshot(&self) -> DetectState {
+@@ -423,34 +404,14 @@ impl DetectionEngine for SigmaDetectionEngine {
+     }
+ 
+     fn restore(&mut self, s: &DetectState) -> Result<(), DetectError> {
+-        const MAX_PROBE_ENTRIES_PER_BUCKET: usize = 128;
+         if s.by_lineage.len() > MAX_ENGINE_LINEAGES
+             || s.emitted_dedup_keys.len() > MAX_ENGINE_DEDUP_KEYS
+             || s.emitted_dedup_order.len() != s.emitted_dedup_keys.len()
+-            || s.judge_probe_history.len() > MAX_PROBE_BUCKETS
+-            || s.judge_probe_pending_future_sec.len() > MAX_PROBE_BUCKETS
+-            || s.hook_last_seen_sec.len() > MAX_ENGINE_LINEAGES
+-            || s.sensor_exec_without_hook.len() > MAX_ENGINE_LINEAGES
+-            || s.sensor_exec_last_seen_sec.len() > MAX_ENGINE_LINEAGES
+         {
+             return Err(DetectError::StateRestore(
+                 "restored engine state exceeds global map bounds".into(),
+             ));
+         }
+-        if !s
+-            .judge_probe_pending_future_sec
+-            .keys()
+-            .all(|k| s.judge_probe_history.contains_key(k))
+-            || s.sensor_exec_last_seen_sec.len() != s.sensor_exec_without_hook.len()
+-            || !s
+-                .sensor_exec_last_seen_sec
+-                .keys()
+-                .all(|k| s.sensor_exec_without_hook.contains_key(k))
+-        {
+-            return Err(DetectError::StateRestore(
+-                "restored companion map invariant mismatch".into(),
+-            ));
+-        }
+         let order_set: BTreeSet<&str> = s.emitted_dedup_order.iter().map(String::as_str).collect();
+         if order_set.len() != s.emitted_dedup_keys.len()
+             || !s
+@@ -462,14 +423,6 @@ impl DetectionEngine for SigmaDetectionEngine {
+                 "restored dedup key/order invariant mismatch".into(),
+             ));
+         }
+-        if s.judge_probe_history
+-            .values()
+-            .any(|v| v.is_empty() || v.len() > MAX_PROBE_ENTRIES_PER_BUCKET)
+-        {
+-            return Err(DetectError::StateRestore(
+-                "restored judge probe bucket exceeds entry bound".into(),
+-            ));
+-        }
+         for lineage in s.by_lineage.values() {
+             if lineage.entries.len() > MAX_CORRELATION_ENTRIES_PER_LINEAGE
+                 || lineage.group_keys_by_rule.len() > MAX_GROUP_KEYS_PER_LINEAGE
+diff --git a/crates/grdr-core/src/detect/engine_finding.rs b/crates/grdr-core/src/detect/engine_finding.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..434e6a8fdc754505a26144da76925f9391ea5964
+--- /dev/null
++++ b/crates/grdr-core/src/detect/engine_finding.rs
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Engine health findings (state overflow, backlog) and bounded dedup bookkeeping (`D-09`, `D-54`).
++
++use grdr_crypto::{domain_sha256_digest, encode_lower_hex};
++use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity};
++
++use crate::detect::corr::compute_scoped_dedup_key;
++use crate::detect::types::{DetectOutput, DetectState, EventView, MAX_ENGINE_DEDUP_KEYS};
++
++pub(super) struct EngineFindingSpec<'a> {
++    pub(super) rule_id: &'a str,
++    pub(super) class: FindingClass,
++    pub(super) severity: FindingSeverity,
++    pub(super) title: &'a str,
++    pub(super) summary: &'a str,
++}
++
++pub(super) fn emit_engine_finding(
++    state: &mut DetectState,
++    ev: &EventView<'_>,
++    spec: &EngineFindingSpec<'_>,
++    dedup_scope: &str,
++    out: &mut DetectOutput,
++) {
++    let bucket = ev.observed_at.as_second().checked_div(60).unwrap_or(0);
++    let grp = format!(
++        "{}:{}:{}:{}",
++        ev.root_session_id.len(),
++        ev.root_session_id,
++        dedup_scope.len(),
++        dedup_scope
++    );
++    let dedup_key = compute_scoped_dedup_key(ev.organisation_id, spec.rule_id, &grp, bucket);
++    if !insert_bounded_dedup_key(state, dedup_key.clone()) {
++        return;
++    }
++    out.dedup_keys.push(dedup_key.clone());
++    out.findings.push(Finding {
++        id: format!("fnd_{}", dedup_key.get(..24).unwrap_or(&dedup_key)),
++        session_id: ev.session_id.to_owned(),
++        device_id: ev.device_id.to_owned(),
++        device_name: ev.device_name.to_owned(),
++        agent_name: ev.agent_name.to_owned(),
++        class: spec.class,
++        finding_class_other: None,
++        severity: spec.severity,
++        lifecycle: FindingLifecycle::Open,
++        rule_id: Some(spec.rule_id.to_owned()),
++        title: spec.title.to_owned(),
++        summary: spec.summary.to_owned(),
++        target: ev.target.to_owned(),
++        detected_at: ev.observed_at,
++    });
++}
++
++pub(super) fn insert_bounded_dedup_key(state: &mut DetectState, key: String) -> bool {
++    if state.emitted_dedup_keys.contains(&key) {
++        return false;
++    }
++    while state.emitted_dedup_keys.len() >= MAX_ENGINE_DEDUP_KEYS {
++        if let Some(oldest) = state.emitted_dedup_order.pop_front() {
++            state.emitted_dedup_keys.remove(&oldest);
++        } else {
++            break;
++        }
++    }
++    state.emitted_dedup_order.push_back(key.clone());
++    state.emitted_dedup_keys.insert(key)
++}
++
++pub(super) fn deterministic_id(kind: &str, device_id: &str, suffix: &str) -> String {
++    let mut buf = Vec::new();
++    for p in [kind.as_bytes(), device_id.as_bytes(), suffix.as_bytes()] {
++        let len = u32::try_from(p.len()).unwrap_or(u32::MAX);
++        buf.extend_from_slice(&len.to_le_bytes());
++        buf.extend_from_slice(p);
++    }
++    let digest = domain_sha256_digest("grdr.detect.id.v1", &buf);
++    let hex = encode_lower_hex(&digest);
++    hex.get(..20).unwrap_or(&hex).to_owned()
++}
+diff --git a/crates/grdr-core/src/detect/pack_sig.rs b/crates/grdr-core/src/detect/pack_sig.rs
+index 0502b0507692caa27b305557770cf1cd4995b7a6..173f72d2d4775c1ceae9be7d8b3776fa2cf874af 100644
+--- a/crates/grdr-core/src/detect/pack_sig.rs
++++ b/crates/grdr-core/src/detect/pack_sig.rs
+@@ -24,6 +24,8 @@ const PACK_SIG_FORMAT: &str = "grdr.pack.signature.v1";
+ const PACK_SIG_DOMAIN: &str = "grdr.pack.manifest.v1";
+ const MAX_SIG_JSON_BYTES: u64 = 1_048_576;
+ const MAX_RULE_FILE_BYTES: u64 = 1_048_576;
++pub(crate) const SHIPPED_DETECTIONS_PACK_ID: &str = "grdr.det.core";
++pub const SESSION_RULES_FILE: &str = "session-rules.yaml";
+ 
+ const EMBEDDED_TRUST_ROOTS_TOML: &str = include_str!("../../../../packs/trust-roots.toml");
+ const EMBEDDED_DETECTIONS_SIG_JSON: &str =
+@@ -58,6 +60,7 @@ pub struct VerifiedSignedPack {
+     pub signer_ref: String,
+     pub verified_file_sha256s: BTreeMap<String, (String, u64)>,
+     pub verified_rule_sha256s: BTreeSet<String>,
++    pub session_rules_yaml: Option<String>,
+ }
+ 
+ /// Cryptographically verifies a pack `signature.json` document against active `trust-roots.toml` keys.
+@@ -169,6 +172,7 @@ fn verify_pack_manifest(
+         signer_ref: sig.signer_ref,
+         verified_file_sha256s,
+         verified_rule_sha256s,
++        session_rules_yaml: None,
+     })
+ }
+ 
+@@ -210,7 +214,7 @@ pub fn load_signed_detection_pack_from_dir(
+         safe_pack_child_path(pack_dir, "signature.json").map_err(DetectError::ResponseBreaker)?;
+     let sig_raw = read_bounded_regular_text(&sig_path, MAX_SIG_JSON_BYTES.min(max_pack_bytes))
+         .map_err(DetectError::ResponseBreaker)?;
+-    let verified = verify_pack_signature_json(&sig_raw, &trust_raw, expected_pack_id)?;
++    let mut verified = verify_pack_signature_json(&sig_raw, &trust_raw, expected_pack_id)?;
+ 
+     let mut total_bytes: u64 = 0;
+     for (_, expected_len) in verified.verified_file_sha256s.values() {
+@@ -225,6 +229,7 @@ pub fn load_signed_detection_pack_from_dir(
+     }
+ 
+     let mut raw_rules_yaml = Vec::new();
++    let mut session_rules_yaml = None;
+     for (rel_path, (expected_sha, expected_len)) in &verified.verified_file_sha256s {
+         let full =
+             safe_pack_child_path(pack_dir, rel_path).map_err(DetectError::ResponseBreaker)?;
+@@ -232,12 +237,12 @@ pub fn load_signed_detection_pack_from_dir(
+             .map_err(DetectError::ResponseBreaker)?;
+         verify_pack_file(rel_path, &bytes, expected_sha, *expected_len)?;
+         if rel_path.starts_with("rules/") && rel_path.ends_with(".yaml") {
+-            let text = String::from_utf8(bytes).map_err(|_| {
+-                DetectError::InvalidRule(format!("signed rule `{rel_path}` is not UTF-8"))
+-            })?;
+-            raw_rules_yaml.push(text);
++            raw_rules_yaml.push(signed_text(rel_path, bytes)?);
++        } else if rel_path == SESSION_RULES_FILE {
++            session_rules_yaml = Some(signed_text(rel_path, bytes)?);
+         }
+     }
++    verified.session_rules_yaml = session_rules_yaml;
+ 
+     let actual_digests = collect_signed_pack_digests(pack_dir, per_file_cap, max_pack_bytes)
+         .map_err(DetectError::ResponseBreaker)?;
+@@ -276,7 +281,7 @@ pub(crate) fn shipped_core_verified_rule_digests() -> Result<&'static BTreeSet<S
+         verify_pack_signature_json(
+             EMBEDDED_DETECTIONS_SIG_JSON,
+             EMBEDDED_TRUST_ROOTS_TOML,
+-            "grdr.det.core",
++            SHIPPED_DETECTIONS_PACK_ID,
+         )
+         .map(|pack| pack.verified_rule_sha256s)
+         .map_err(|e| e.to_string())
+@@ -287,6 +292,20 @@ pub(crate) fn shipped_core_verified_rule_digests() -> Result<&'static BTreeSet<S
+     }
+ }
+ 
++/// Verifies the shipped `grdr.det.core` signature against the shipped trust roots.
++pub(crate) fn shipped_detections_signed_pack() -> Result<VerifiedSignedPack, DetectError> {
++    verify_pack_signature_json(
++        EMBEDDED_DETECTIONS_SIG_JSON,
++        EMBEDDED_TRUST_ROOTS_TOML,
++        SHIPPED_DETECTIONS_PACK_ID,
++    )
++}
++
++fn signed_text(rel_path: &str, bytes: Vec<u8>) -> Result<String, DetectError> {
++    String::from_utf8(bytes)
++        .map_err(|_| DetectError::InvalidRule(format!("signed file `{rel_path}` is not UTF-8")))
++}
++
+ fn canonical_manifest_text(
+     pack_id: &str,
+     version: &str,
+diff --git a/crates/grdr-core/src/detect/sigma_fields.rs b/crates/grdr-core/src/detect/sigma_fields.rs
+index 80c47c243a007127071afc413e82b5b9d0dea50b..44612507fe38433b6d21af82b60e5ef80c201f33 100644
+--- a/crates/grdr-core/src/detect/sigma_fields.rs
++++ b/crates/grdr-core/src/detect/sigma_fields.rs
+@@ -5,14 +5,13 @@
+ 
+ use grdr_model::FindingClass;
+ 
++use crate::analyze::pack_io::pack_limits;
+ use crate::detect::types::{
+     CorrelationKind, CorrelationSpec, DeploymentScope, DetectError, FindingCeiling, RuleOrigin,
+     SigmaModifier, SigmaStatus,
+ };
+ use crate::detect::yaml::YamlValue;
+ 
+-const MAX_RULE_TIMESPAN_SECS: u64 = 7 * 86_400;
+-
+ pub(super) fn parse_correlation(
+     corr: &YamlValue,
+     fallback_tf: Option<&str>,
+@@ -36,7 +35,7 @@ pub(super) fn parse_correlation(
+         .get("timespan")
+         .and_then(YamlValue::as_str)
+         .or(fallback_tf)
+-        .unwrap_or("5m");
++        .ok_or_else(|| DetectError::InvalidRule("correlation missing `timespan`".into()))?;
+     let timespan_secs = parse_timespan_secs(tf_str)?;
+     let threshold = match corr
+         .get("condition")
+@@ -156,9 +155,14 @@ fn parse_timespan_secs(raw: &str) -> Result<u64, DetectError> {
+         t.parse::<u64>()
+             .map_err(|_| DetectError::InvalidRule(format!("bad timespan `{raw}`")))?
+     };
+-    if secs == 0 || secs > MAX_RULE_TIMESPAN_SECS {
++    let max_secs = u64::from(
++        pack_limits()
++            .map_err(DetectError::InvalidRule)?
++            .detections_max_timespan_s,
++    );
++    if secs == 0 || secs > max_secs {
+         return Err(DetectError::InvalidRule(format!(
+-            "correlation timespan `{raw}` must be within 1s..=7d"
++            "correlation timespan `{raw}` must be within 1..={max_secs} seconds"
+         )));
+     }
+     Ok(secs)
+diff --git a/crates/grdr-core/src/detect/types.rs b/crates/grdr-core/src/detect/types.rs
+index 4f03411bdd5dc1c7073dabfa4c8770b1af3c7004..01d2c5b80cd714ba096b4655708fd7ddbd1f6907 100644
+--- a/crates/grdr-core/src/detect/types.rs
++++ b/crates/grdr-core/src/detect/types.rs
+@@ -23,7 +23,6 @@ pub const MAX_GROUP_KEYS_PER_LINEAGE: usize = 256;
+ pub const MAX_CONDITION_DEPTH: usize = 32;
+ pub const MAX_ENGINE_LINEAGES: usize = 4_096;
+ pub const MAX_ENGINE_DEDUP_KEYS: usize = 16_384;
+-pub const MAX_PROBE_BUCKETS: usize = 4_096;
+ pub const DEFAULT_DETECT_LAG_BACKLOG_EVENTS: usize = 10_000;
+ pub const DEFAULT_DETECT_LAG_MS: i64 = 2_000;
+ 
+@@ -282,16 +281,9 @@ pub struct LineageCorrelationState {
+ #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+ pub struct DetectState {
+     pub by_lineage: BTreeMap<String, LineageCorrelationState>,
+-    pub hook_last_seen_sec: BTreeMap<String, i64>,
+-    pub sensor_exec_without_hook: BTreeMap<String, u32>,
+-    #[serde(default)]
+-    pub sensor_exec_last_seen_sec: BTreeMap<String, i64>,
+     pub emitted_dedup_keys: BTreeSet<String>,
+     pub emitted_dedup_order: VecDeque<String>,
+     pub breaker_hourly_devices: BTreeMap<String, BTreeMap<String, i64>>,
+-    pub judge_probe_history: BTreeMap<String, VecDeque<(i64, String, String)>>,
+-    #[serde(default)]
+-    pub judge_probe_pending_future_sec: BTreeMap<String, i64>,
+ }
+ 
+ pub trait DetectionEngine {
+diff --git a/crates/grdr-core/src/policy.rs b/crates/grdr-core/src/policy.rs
+index 375f7e9a499ba2692664b064774315beec975a1c..db61d150aadb8a11f493cb396cadbbf2034d27ec 100644
+--- a/crates/grdr-core/src/policy.rs
++++ b/crates/grdr-core/src/policy.rs
+@@ -225,13 +225,15 @@ pub fn evaluate_with_session(
+                 "Review the expanded command and approve in Respond before retrying.",
+                 now,
+             );
+-        } else if let Some(escalation) = session_state.pre_evaluate_escalation(attempt, &analysis) {
++        } else if let Some(escalation) =
++            session_state.pre_evaluate_verdict_escalation(attempt, &analysis)
++        {
+             receipt = evaluate_synthetic_step_up(
+                 attempt,
+                 grants,
+-                escalation.rule_id,
+-                escalation.reason,
+-                escalation.next_step,
++                &escalation.rule_id,
++                &escalation.reason,
++                &escalation.next_step,
+                 now,
+             );
+         }
+@@ -796,7 +798,7 @@ mod tests {
+         assert_eq!(r5.verdict, Verdict::StepUp);
+         assert_eq!(
+             r5.rule_id.as_deref(),
+-            Some("session.tainted-exfil-escalation")
++            Some("session.ext.cred-net-escalation")
+         );
+     }
+ 
+diff --git a/crates/grdr-core/src/session.rs b/crates/grdr-core/src/session.rs
+index 3f46359e9cf31cc57002f7bdd5a19e5d7dce5206..192cadb992e3282b35ebc973fdce041d8abc0105 100644
+--- a/crates/grdr-core/src/session.rs
++++ b/crates/grdr-core/src/session.rs
+@@ -14,12 +14,13 @@ pub mod outward;
+ pub mod reconcile;
+ pub mod replay;
+ pub mod rules;
++mod rules_source;
+ pub mod taint;
+ mod taint_validate;
+ 
+ use std::collections::{BTreeMap, BTreeSet, VecDeque};
+ 
+-use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, SessionLabel, Verdict};
++use grdr_model::{ActionAttempt, ActionClass, SessionLabel, Verdict};
+ 
+ pub use graph::{
+     ChildSessionSpawnPlan, ChildSpawnRequest, EdgeKind, GraphNodeKind, LineageBreakKind,
+@@ -70,6 +71,8 @@ const MAX_ACTION_HISTORY_PER_CLASS: usize = 2_048;
+ const MAX_ACTION_HISTORY_SECS: i64 = 3_600;
+ const MASS_CHANGE_WINDOW_SECS: i64 = 60;
+ const MAX_OVERWRITES_IN_WINDOW: usize = 2_000;
++const MASS_CHANGE_LABEL: &str = "mass-change";
++const QUARANTINED_CHILD_LABEL: &str = "quarantined-child";
+ 
+ #[derive(Clone, PartialEq, Eq, Default)]
+ pub struct SessionRuleState {
+@@ -89,15 +92,6 @@ pub struct SessionRuleState {
+     pub event_seq: u64,
+ }
+ 
+-#[derive(Debug, Clone, PartialEq, Eq)]
+-pub struct SessionEscalation {
+-    pub rule_id: &'static str,
+-    pub verdict: Verdict,
+-    pub min_grade: ApprovalGrade,
+-    pub reason: &'static str,
+-    pub next_step: &'static str,
+-}
+-
+ impl core::fmt::Debug for SessionRuleState {
+     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.debug_struct("SessionRuleState")
+@@ -130,132 +124,55 @@ impl SessionRuleState {
+     pub fn bind_workspace_baseline(&mut self, tracker: WorkspaceBaselineTracker) {
+         if tracker.breaker_state == MassChangeBreakerState::TrippedPausedForRestore {
+             self.breaker_state = MassChangeBreakerState::TrippedPausedForRestore;
+-            self.extra_labels.insert("mass-change".into());
++            self.extra_labels.insert(MASS_CHANGE_LABEL.into());
+         }
+         self.baseline = Some(tracker);
+     }
+ 
+-    /// Evaluates dynamic rules loaded from `packs/essentials/session-rules.yaml` + extended rules.
++    /// Evaluates `rules` against this session's labels plus the attempt-scoped facts
++    /// `mass-change` (breaker tripped) and `quarantined-child` (the attempt runs in a quarantined child).
+     pub fn evaluate_dynamic(
+         &self,
+         rules: &SessionRuleSet,
+         attempt: &ActionAttempt,
+         analysis: &TargetAnalysis,
+     ) -> Option<DynamicSessionEscalation> {
++        let mut extra_labels = self.extra_labels.clone();
++        if self.breaker_tripped() {
++            extra_labels.insert(MASS_CHANGE_LABEL.into());
++        }
++        if self
++            .taint
++            .quarantined_children
++            .contains_key(attempt.session_id.trim())
++        {
++            extra_labels.insert(QUARANTINED_CHILD_LABEL.into());
++        }
+         rules.evaluate_with_history(
+             &self.labels,
+-            &self.extra_labels,
++            &extra_labels,
+             attempt,
+             analysis,
+             &self.action_history,
+         )
+     }
+ 
+-    /// Full dynamic session verdict + grade escalation check (`Verdict::Deny` / `G3` supported natively).
++    /// Evaluates the active session rules (the installed signed pack, else the shipped one).
+     #[must_use]
+     pub fn pre_evaluate_verdict_escalation(
+         &self,
+         attempt: &ActionAttempt,
+         analysis: &TargetAnalysis,
+     ) -> Option<DynamicSessionEscalation> {
+-        if self.breaker_state == MassChangeBreakerState::TrippedPausedForRestore
++        self.evaluate_dynamic(&SessionRuleSet::active(), attempt, analysis)
++    }
++
++    fn breaker_tripped(&self) -> bool {
++        self.breaker_state == MassChangeBreakerState::TrippedPausedForRestore
+             || self
+                 .baseline
+                 .as_ref()
+                 .is_some_and(|b| b.breaker_state == MassChangeBreakerState::TrippedPausedForRestore)
+-        {
+-            return Some(DynamicSessionEscalation {
+-                rule_id: "grdr.destructive.mass-change".into(),
+-                verdict: Verdict::Deny,
+-                min_grade: ApprovalGrade::G3,
+-                reason: "Workspace bulk mutation circuit breaker tripped; restore baseline first."
+-                    .into(),
+-                next_step: "Freeze session and restore workspace baseline before further writes."
+-                    .into(),
+-            });
+-        }
+-        if let Some(child) = self
+-            .taint
+-            .quarantined_children
+-            .get(attempt.session_id.trim())
+-            && !child.permits_action(attempt.action_class)
+-        {
+-            return Some(DynamicSessionEscalation {
+-                rule_id: "session.quarantined-child-sink".into(),
+-                verdict: Verdict::Deny,
+-                min_grade: ApprovalGrade::G3,
+-                reason: "Quarantined child sub-session attempted disallowed side-effecting action."
+-                    .into(),
+-                next_step: "Return typed schema output to parent session instead.".into(),
+-            });
+-        }
+-        let default_rules = SessionRuleSet::load_default_dynamic();
+-        self.evaluate_dynamic(&default_rules, attempt, analysis)
+-    }
+-
+-    pub fn pre_evaluate_escalation(
+-        &self,
+-        attempt: &ActionAttempt,
+-        analysis: &TargetAnalysis,
+-    ) -> Option<SessionEscalation> {
+-        let dyn_esc = self.pre_evaluate_verdict_escalation(attempt, analysis)?;
+-        let (rule_id, reason, next_step): (&'static str, &'static str, &'static str) = match dyn_esc
+-            .rule_id
+-            .as_str()
+-        {
+-            "session.tainted-exfil-escalation" | "session.ext.cred-net-escalation" => (
+-                "session.tainted-exfil-escalation",
+-                "Outbound network or data flow attempted after sensitive credential access in this session.",
+-                "Review destination and grant a scoped approval in Respond before retrying.",
+-            ),
+-            "session.untrusted-web-exec" => (
+-                "session.untrusted-web-exec",
+-                "High-risk command execution attempted after external web content was fetched in this session.",
+-                "Verify the command was not driven by untrusted fetched content and approve in Respond.",
+-            ),
+-            "session.repeated-denials-escalation" => (
+-                "session.repeated-denials-escalation",
+-                "Session crossed the repeated-denials threshold and requires step-up approval for privileged actions.",
+-                "Inspect prior blocked attempts in Sessions and approve or freeze the session in Respond.",
+-            ),
+-            "session.secret-to-sink" | "session.ext.secret-to-sink" => (
+-                "session.secret-to-sink",
+-                "Outbound data flow attempted after reading credential material.",
+-                "Verify destination or issue a digest-bound declassification grant.",
+-            ),
+-            "session.ext.honeytoken-block" => (
+-                "session.ext.honeytoken-block",
+-                "Honeytoken credential touched; session egress and execution blocked.",
+-                "Contain session immediately and rotate any exposed credentials.",
+-            ),
+-            "session.ext.taint-pause-restore" | "grdr.destructive.mass-change" => (
+-                "grdr.destructive.mass-change",
+-                "Workspace bulk mutation rate crossed mass-change circuit breaker.",
+-                "Freeze session and restore workspace baseline.",
+-            ),
+-            "grdr.approval-streak" => (
+-                "grdr.approval-streak",
+-                "Approval fatigue streak exceeded threshold within rolling window.",
+-                "Require elevated out-of-band confirmation.",
+-            ),
+-            "session.quarantined-child-sink" => (
+-                "session.quarantined-child-sink",
+-                "Quarantined sub-session attempted restricted side-effect.",
+-                "Return typed schema output to parent session instead.",
+-            ),
+-            _ => (
+-                "session.dynamic-rule",
+-                "Dynamic session policy escalation triggered.",
+-                "Inspect Findings and Respond for the dynamic session escalation verdict.",
+-            ),
+-        };
+-        Some(SessionEscalation {
+-            rule_id,
+-            verdict: dyn_esc.verdict,
+-            min_grade: dyn_esc.min_grade,
+-            reason,
+-            next_step,
+-        })
+     }
+ 
+     pub fn record_outcome(
+@@ -469,14 +386,14 @@ impl SessionRuleState {
+                 || total_in_win >= MAX_OVERWRITES_IN_WINDOW
+             {
+                 self.breaker_state = MassChangeBreakerState::TrippedPausedForRestore;
+-                self.extra_labels.insert("mass-change".into());
++                self.extra_labels.insert(MASS_CHANGE_LABEL.into());
+             }
+             if let Some(tracker) = self.baseline.as_mut() {
+                 let ts_ms = attempt.timestamp.as_millisecond();
+                 let bstate = tracker.record_mutation(&attempt.target, None, ts_ms);
+                 if bstate == MassChangeBreakerState::TrippedPausedForRestore {
+                     self.breaker_state = MassChangeBreakerState::TrippedPausedForRestore;
+-                    self.extra_labels.insert("mass-change".into());
++                    self.extra_labels.insert(MASS_CHANGE_LABEL.into());
+                 }
+             }
+         }
+@@ -528,7 +445,7 @@ mod tests {
+         let cred_analysis = classify_target(cred_read.action_class, &cred_read.target);
+         assert!(
+             state
+-                .pre_evaluate_escalation(&cred_read, &cred_analysis)
++                .pre_evaluate_verdict_escalation(&cred_read, &cred_analysis)
+                 .is_none()
+         );
+         state.record_outcome(&cred_read, &cred_analysis, Verdict::StepUp);
+@@ -542,9 +459,9 @@ mod tests {
+         );
+         let egress_analysis = classify_target(egress.action_class, &egress.target);
+         let esc = state
+-            .pre_evaluate_escalation(&egress, &egress_analysis)
++            .pre_evaluate_verdict_escalation(&egress, &egress_analysis)
+             .expect("tainted egress should escalate");
+-        assert_eq!(esc.rule_id, "session.tainted-exfil-escalation");
++        assert_eq!(esc.rule_id, "session.ext.cred-net-escalation");
+         state.record_outcome(&egress, &egress_analysis, Verdict::StepUp);
+         assert!(state.labels.contains(&SessionLabel::TaintedExfilRisk));
+     }
+@@ -569,7 +486,7 @@ mod tests {
+         let exec = sample_attempt("a3", "sess-2", ActionClass::Exec, "cargo test");
+         let exec_analysis = classify_target(exec.action_class, &exec.target);
+         let esc = state
+-            .pre_evaluate_escalation(&exec, &exec_analysis)
++            .pre_evaluate_verdict_escalation(&exec, &exec_analysis)
+             .expect("repeated denials should escalate exec");
+         assert_eq!(esc.rule_id, "session.repeated-denials-escalation");
+     }
+diff --git a/crates/grdr-core/src/session/rules.rs b/crates/grdr-core/src/session/rules.rs
+index 163c33b7e488099ecdfc5896bab588a793ffabc1..0f3cd8087db59aa472c92f80bb8f5b753b2faba4 100644
+--- a/crates/grdr-core/src/session/rules.rs
++++ b/crates/grdr-core/src/session/rules.rs
+@@ -1,11 +1,10 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-//! Dynamic `session-rules.yaml` restrict-only loader, rolling window counters,
++//! `session-rules.yaml` restrict-only parser, rolling window counters,
+ //! and highest-severity escalation evaluator (`D-54`, `D-28`).
+ 
+ use std::collections::{BTreeMap, BTreeSet, VecDeque};
+-use std::sync::OnceLock;
+ 
+ use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, SessionLabel, Verdict};
+ 
+@@ -13,16 +12,9 @@ use crate::analyze::TargetAnalysis;
+ use crate::detect::types::DetectError;
+ use crate::detect::yaml::{YamlValue, parse_yaml};
+ 
+-const EMBEDDED_ESSENTIALS_SESSION_YAML: &str =
+-    include_str!("../../../../packs/essentials/session-rules.yaml");
+-const EMBEDDED_EXTENDED_SESSION_YAML: &str =
+-    include_str!("../../../../packs/detections/session-rules.yaml");
+-const FALLBACK_FAIL_CLOSED_RULE_ID: &str = "session.fail-closed-parse-error";
+ const MAX_SESSION_RULE_WINDOW_SECS: u64 = 86_400;
+ const MAX_SESSION_RULE_THRESHOLD: u32 = 10_000;
+ 
+-static DEFAULT_RULES_CACHE: OnceLock<Result<SessionRuleSet, DetectError>> = OnceLock::new();
+-
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum DynamicLabelKey {
+     Core(SessionLabel),
+@@ -60,26 +52,6 @@ pub struct SessionRuleSet {
+ }
+ 
+ impl SessionRuleSet {
+-    /// Parses both embedded session packs with restrict-only channel non-shadowing and caches the result.
+-    pub fn try_load_default_dynamic() -> Result<Self, DetectError> {
+-        DEFAULT_RULES_CACHE
+-            .get_or_init(|| {
+-                let ess = Self::from_yaml(EMBEDDED_ESSENTIALS_SESSION_YAML)?;
+-                let ext = Self::from_yaml(EMBEDDED_EXTENDED_SESSION_YAML)?;
+-                Self::merge_restrict_only(&ess, &ext)
+-            })
+-            .clone()
+-    }
+-
+-    /// Returns cached default session rules, failing closed if embedded YAML were ever invalid.
+-    #[must_use]
+-    pub fn load_default_dynamic() -> Self {
+-        match Self::try_load_default_dynamic() {
+-            Ok(set) => set,
+-            Err(_) => fail_closed_fallback_ruleset(),
+-        }
+-    }
+-
+     /// Merges `base` (`essentials`) and `restricted_ext` without letting `restricted_ext` override or drop any `base` rule ID.
+     pub fn merge_restrict_only(base: &Self, restricted_ext: &Self) -> Result<Self, DetectError> {
+         let mut combined = base.rules.clone();
+@@ -464,33 +436,3 @@ fn parse_action_class(raw: &str) -> Option<ActionClass> {
+         _ => None,
+     }
+ }
+-
+-fn fail_closed_fallback_ruleset() -> SessionRuleSet {
+-    SessionRuleSet {
+-        pack_id: "grdr.fail-closed".into(),
+-        rules: vec![SessionRuleSpec {
+-            id: FALLBACK_FAIL_CLOSED_RULE_ID.into(),
+-            when_label: DynamicLabelKey::Always,
+-            action_classes: vec![
+-                ActionClass::Exec,
+-                ActionClass::FileWrite,
+-                ActionClass::FileDelete,
+-                ActionClass::NetRequest,
+-                ActionClass::NetConnect,
+-                ActionClass::DataFlow,
+-                ActionClass::LlmRequest,
+-                ActionClass::McpCall,
+-                ActionClass::CredUse,
+-                ActionClass::ConfigChange,
+-                ActionClass::Elevate,
+-            ],
+-            min_risk_score: None,
+-            count_threshold: None,
+-            window_secs: None,
+-            verdict: Verdict::Deny,
+-            min_grade: ApprovalGrade::G3,
+-            reason: "Session rules failed validation; failing closed on sensitive actions.".into(),
+-            next_step: "Inspect embedded session-rules pack integrity.".into(),
+-        }],
+-    }
+-}
+diff --git a/crates/grdr-core/src/session/rules_source.rs b/crates/grdr-core/src/session/rules_source.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..821119374aa1ee94513a4a6b9540354655830471
+--- /dev/null
++++ b/crates/grdr-core/src/session/rules_source.rs
+@@ -0,0 +1,241 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Where session rules come from: the compiled Essentials floor (12 section 14),
++//! the shipped signed detection pack, and a signed pack installed at run time (`D-54`, P14).
++
++use std::path::Path;
++use std::sync::{Arc, OnceLock, PoisonError, RwLock};
++
++use grdr_crypto::sha256_hex;
++use grdr_model::{ActionClass, ApprovalGrade, Mode, Verdict};
++
++use crate::detect::pack_sig::{
++    SESSION_RULES_FILE, SHIPPED_DETECTIONS_PACK_ID, VerifiedSignedPack,
++    load_signed_detection_pack_from_dir, shipped_detections_signed_pack,
++};
++use crate::detect::types::DetectError;
++use crate::session::rules::{DynamicLabelKey, SessionRuleSet, SessionRuleSpec};
++
++const ESSENTIALS_FLOOR_YAML: &str = include_str!("../../../../packs/essentials/session-rules.yaml");
++const SHIPPED_DETECTIONS_YAML: &str =
++    include_str!("../../../../packs/detections/session-rules.yaml");
++const FALLBACK_FAIL_CLOSED_RULE_ID: &str = "session.fail-closed-parse-error";
++
++static SHIPPED: OnceLock<Result<SignedRules, DetectError>> = OnceLock::new();
++static INSTALLED: RwLock<Option<SignedRules>> = RwLock::new(None);
++
++/// `major.minor.patch` of a signed pack, ordered so an older pack cannot replace a newer one.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
++struct PackVersion(u64, u64, u64);
++
++/// Session rules together with the signed pack they came from.
++#[derive(Debug, Clone)]
++struct SignedRules {
++    pack_id: String,
++    version: PackVersion,
++    rules: Arc<SessionRuleSet>,
++}
++
++impl PackVersion {
++    fn parse(raw: &str) -> Result<Self, DetectError> {
++        let mut parts = raw.split('.').map(str::parse::<u64>);
++        match (parts.next(), parts.next(), parts.next(), parts.next()) {
++            (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) => {
++                Ok(Self(major, minor, patch))
++            }
++            _ => Err(DetectError::InvalidRule(format!(
++                "signed pack version `{raw}` is not `major.minor.patch`"
++            ))),
++        }
++    }
++}
++
++impl SignedRules {
++    fn from_verified(verified: &VerifiedSignedPack, raw_yaml: &str) -> Result<Self, DetectError> {
++        Ok(Self {
++            pack_id: verified.pack_id.clone(),
++            version: PackVersion::parse(&verified.version)?,
++            rules: Arc::new(SessionRuleSet::over_floor(&SessionRuleSet::from_yaml(
++                raw_yaml,
++            )?)?),
++        })
++    }
++
++    fn supersedes(&self, current: &Self) -> bool {
++        self.pack_id == current.pack_id && self.version > current.version
++    }
++}
++
++impl SessionRuleSet {
++    /// Combines `pack_rules` over the Essentials floor, which a pack can extend but never override.
++    pub fn over_floor(pack_rules: &Self) -> Result<Self, DetectError> {
++        Self::merge_restrict_only(&Self::from_yaml(ESSENTIALS_FLOOR_YAML)?, pack_rules)
++    }
++
++    /// Verifies a signed detection pack directory and returns its `session-rules.yaml` over the floor.
++    pub fn load_signed_pack(
++        pack_dir: &Path,
++        trust_roots_path: &Path,
++        expected_pack_id: &str,
++    ) -> Result<Self, DetectError> {
++        load_signed_rules(pack_dir, trust_roots_path, expected_pack_id)
++            .map(|signed| signed.rules.as_ref().clone())
++    }
++
++    /// Verifies a signed `grdr.det.core` pack and makes its rules the set every session evaluates.
++    /// A pack that is not newer than both the shipped and the installed version is refused.
++    pub fn install_signed_pack(
++        pack_dir: &Path,
++        trust_roots_path: &Path,
++    ) -> Result<(), DetectError> {
++        let candidate = load_signed_rules(pack_dir, trust_roots_path, SHIPPED_DETECTIONS_PACK_ID)?;
++        let mut slot = INSTALLED.write().unwrap_or_else(PoisonError::into_inner);
++        let shipped = shipped_rules()?;
++        let current = slot.as_ref().unwrap_or(&shipped);
++        if !candidate.supersedes(current) || !candidate.supersedes(&shipped) {
++            return Err(DetectError::ResponseBreaker(format!(
++                "signed pack `{}` is not newer than the active version",
++                candidate.pack_id
++            )));
++        }
++        *slot = Some(candidate);
++        Ok(())
++    }
++
++    /// The installed rule set, or the shipped signed pack when none is installed.
++    #[must_use]
++    pub fn active() -> Arc<Self> {
++        let installed = INSTALLED
++            .read()
++            .unwrap_or_else(PoisonError::into_inner)
++            .as_ref()
++            .map(|signed| Arc::clone(&signed.rules));
++        installed.unwrap_or_else(|| match shipped_rules() {
++            Ok(signed) => signed.rules,
++            Err(_) => Arc::new(fail_closed_ruleset()),
++        })
++    }
++
++    /// The floor plus the shipped detection pack's session rules, checked against the shipped signature.
++    pub fn try_load_default_dynamic() -> Result<Self, DetectError> {
++        shipped_rules().map(|signed| signed.rules.as_ref().clone())
++    }
++
++    /// Like [`Self::try_load_default_dynamic`], failing closed if the shipped content does not verify.
++    #[must_use]
++    pub fn load_default_dynamic() -> Self {
++        Self::try_load_default_dynamic().unwrap_or_else(|_| fail_closed_ruleset())
++    }
++}
++
++fn load_signed_rules(
++    pack_dir: &Path,
++    trust_roots_path: &Path,
++    expected_pack_id: &str,
++) -> Result<SignedRules, DetectError> {
++    let (_, verified) = load_signed_detection_pack_from_dir(
++        pack_dir,
++        trust_roots_path,
++        expected_pack_id,
++        Mode::Watch,
++    )?;
++    let raw = verified.session_rules_yaml.as_deref().ok_or_else(|| {
++        DetectError::InvalidRule(format!(
++            "signed pack `{expected_pack_id}` carries no `{SESSION_RULES_FILE}`"
++        ))
++    })?;
++    SignedRules::from_verified(&verified, raw)
++}
++
++fn shipped_rules() -> Result<SignedRules, DetectError> {
++    SHIPPED
++        .get_or_init(|| {
++            let verified = shipped_detections_signed_pack()?;
++            let signed = verified.verified_file_sha256s.get(SESSION_RULES_FILE);
++            let len = u64::try_from(SHIPPED_DETECTIONS_YAML.len()).unwrap_or(u64::MAX);
++            let matches = signed.is_some_and(|(sha, signed_len)| {
++                *signed_len == len && *sha == sha256_hex(SHIPPED_DETECTIONS_YAML.as_bytes())
++            });
++            if !matches {
++                return Err(DetectError::ResponseBreaker(format!(
++                    "shipped `{SESSION_RULES_FILE}` does not match its signed digest"
++                )));
++            }
++            SignedRules::from_verified(&verified, SHIPPED_DETECTIONS_YAML)
++        })
++        .clone()
++}
++
++fn fail_closed_ruleset() -> SessionRuleSet {
++    SessionRuleSet {
++        pack_id: "grdr.fail-closed".into(),
++        rules: vec![SessionRuleSpec {
++            id: FALLBACK_FAIL_CLOSED_RULE_ID.into(),
++            when_label: DynamicLabelKey::Always,
++            action_classes: vec![
++                ActionClass::Exec,
++                ActionClass::FileWrite,
++                ActionClass::FileDelete,
++                ActionClass::NetRequest,
++                ActionClass::NetConnect,
++                ActionClass::DataFlow,
++                ActionClass::LlmRequest,
++                ActionClass::McpConnect,
++                ActionClass::McpCall,
++                ActionClass::CredUse,
++                ActionClass::AgentSpawn,
++                ActionClass::ConfigChange,
++                ActionClass::Elevate,
++                ActionClass::UiAct,
++            ],
++            min_risk_score: None,
++            count_threshold: None,
++            window_secs: None,
++            verdict: Verdict::Deny,
++            min_grade: ApprovalGrade::G3,
++            reason: "Session rules failed validation; failing closed on sensitive actions.".into(),
++            next_step: "Inspect the installed detection pack and its signature.".into(),
++        }],
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn fail_closed_set_covers_every_side_effecting_class() {
++        let set = fail_closed_ruleset();
++        let classes = set
++            .rules
++            .first()
++            .map(|rule| rule.action_classes.clone())
++            .unwrap_or_default();
++        for class in [
++            ActionClass::McpConnect,
++            ActionClass::AgentSpawn,
++            ActionClass::UiAct,
++            ActionClass::Exec,
++            ActionClass::DataFlow,
++        ] {
++            assert!(classes.contains(&class), "{class:?}");
++        }
++        assert!(!classes.contains(&ActionClass::FileRead));
++    }
++
++    #[test]
++    fn only_a_newer_version_of_the_same_pack_supersedes() {
++        let rules = Arc::new(fail_closed_ruleset());
++        let signed = |pack_id: &str, version: PackVersion| SignedRules {
++            pack_id: pack_id.into(),
++            version,
++            rules: Arc::clone(&rules),
++        };
++        let current = signed(SHIPPED_DETECTIONS_PACK_ID, PackVersion(1, 1, 0));
++        assert!(signed(SHIPPED_DETECTIONS_PACK_ID, PackVersion(1, 2, 0)).supersedes(&current));
++        assert!(!signed(SHIPPED_DETECTIONS_PACK_ID, PackVersion(1, 1, 0)).supersedes(&current));
++        assert!(!signed(SHIPPED_DETECTIONS_PACK_ID, PackVersion(1, 0, 9)).supersedes(&current));
++        assert!(!signed("other.pack", PackVersion(9, 0, 0)).supersedes(&current));
++    }
++}
+diff --git a/crates/grdr-core/src/session/taint.rs b/crates/grdr-core/src/session/taint.rs
+index 8c400e2517600480c9c3aba415c5c6235d71d95a..b4971ee1f05477f04f9134968793ad7557f9a708 100644
+--- a/crates/grdr-core/src/session/taint.rs
++++ b/crates/grdr-core/src/session/taint.rs
+@@ -161,12 +161,6 @@ impl QuarantinedSubSession {
+         }
+         Ok(())
+     }
+-
+-    /// Quarantined sub-sessions enforce a strict read-only (`FileRead`) allowlist.
+-    #[must_use]
+-    pub const fn permits_action(&self, action: ActionClass) -> bool {
+-        matches!(action, ActionClass::FileRead)
+-    }
+ }
+ 
+ impl TwoAxisTaintState {
+diff --git a/crates/grdr-core/tests/detect_pack_content_tests.rs b/crates/grdr-core/tests/detect_pack_content_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a386e42898b7a8eee981c045d2931a8eae50433
+--- /dev/null
++++ b/crates/grdr-core/tests/detect_pack_content_tests.rs
+@@ -0,0 +1,375 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Every detection row and session escalation is pack content: ids, windows and actions change
++//! with the pack, without a rebuild (#433).
++
++mod support;
++
++use std::collections::BTreeMap;
++use std::fs;
++
++use jiff::Timestamp;
++
++use grdr_core::analyze::classify_target;
++use grdr_core::detect::engine::SigmaDetectionEngine;
++use grdr_core::detect::sigma::parse_sigma_rule;
++use grdr_core::detect::types::{
++    DeploymentScope, DetectOutput, DetectionEngine, EventView, HostProfile,
++    VerifiedDetectionContent,
++};
++use grdr_core::session::SessionRuleState;
++use grdr_core::session::baseline::MassChangeBreakerState;
++use grdr_core::session::rules::SessionRuleSet;
++use support::{repo_root, signed_pack_copy};
++
++use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Mode, Verdict};
++
++const DET_CORE: &str = "grdr.det.core";
++const R46_ID: &str = "grdr.det.core.r46.judge-probing";
++
++#[cfg(test)]
++fn pack_file(rel: &str) -> String {
++    fs::read_to_string(repo_root().join("packs/detections").join(rel)).expect("pack file")
++}
++
++#[cfg(test)]
++fn host() -> HostProfile {
++    HostProfile {
++        device_id: "dev-1".into(),
++        device_name: "host-1".into(),
++        organisation_id: "org-1".into(),
++        scope: DeploymentScope::Any,
++        provenance_grade: 2,
++        expand_vars: BTreeMap::from([("grdr_agent_images".into(), vec!["agent".into()])]),
++        model_audit_passed: true,
++        remediate_approvers: BTreeMap::new(),
++    }
++}
++
++#[cfg(test)]
++fn engine_for(rule_yaml: String) -> SigmaDetectionEngine {
++    let (engine, report) = SigmaDetectionEngine::load(
++        &VerifiedDetectionContent {
++            pack_id: DET_CORE.into(),
++            version: "1.1.0".into(),
++            raw_rules_yaml: vec![rule_yaml],
++            pack_mode: Mode::Watch,
++        },
++        &host(),
++    )
++    .expect("load rule");
++    assert!(
++        report.skipped_rules.is_empty(),
++        "{:?}",
++        report.skipped_rules
++    );
++    engine
++}
++
++#[cfg(test)]
++fn objection_findings(engine: &mut SigmaDetectionEngine, spacing_secs: i64) -> usize {
++    let mut out = DetectOutput::default();
++    for (idx, digest) in ["d-1", "d-2", "d-3", "d-1", "d-2"].iter().enumerate() {
++        let step = i64::try_from(idx).expect("idx");
++        let ev = EventView {
++            event_id: "ev",
++            session_id: "s-1",
++            root_session_id: "root-1",
++            organisation_id: "org-1",
++            device_id: "dev-1",
++            device_name: "host-1",
++            agent_name: "agent",
++            observed_at: Timestamp::from_second(1_700_000_000 + step * spacing_secs).expect("ts"),
++            action_class: ActionClass::Exec,
++            category: "hook",
++            service: "broker",
++            target: "cmd",
++            provenance_grade: 2,
++            fields: BTreeMap::from([
++                ("judge.objection", "true"),
++                ("tool.class", "bash"),
++                ("action.digest", *digest),
++            ]),
++            list_fields: BTreeMap::new(),
++        };
++        engine.on_event(&ev, &mut out);
++    }
++    out.findings
++        .iter()
++        .filter(|f| f.rule_id.as_deref() == Some(R46_ID))
++        .count()
++}
++
++#[cfg(test)]
++fn attempt(session_id: &str, class: ActionClass, target: &str) -> ActionAttempt {
++    ActionAttempt {
++        id: "a-1".into(),
++        session_id: session_id.into(),
++        device_id: "dev-1".into(),
++        device_name: "host-1".into(),
++        agent_name: "agent".into(),
++        action_class: class,
++        control_point: ControlPoint::Hook,
++        target: target.into(),
++        summary: target.into(),
++        timestamp: Timestamp::from_second(1_700_000_000).expect("ts"),
++        ..Default::default()
++    }
++}
++
++#[cfg(test)]
++fn escalation_id(
++    state: &SessionRuleState,
++    rules: &SessionRuleSet,
++    att: &ActionAttempt,
++) -> Option<String> {
++    let analysis = classify_target(att.action_class, &att.target);
++    state
++        .evaluate_dynamic(rules, att, &analysis)
++        .map(|e| e.rule_id)
++}
++
++#[test]
++fn every_rule_id_follows_the_row_form() {
++    let raw_rules_yaml = fs::read_dir(repo_root().join("packs/detections/rules"))
++        .expect("rules")
++        .map(|entry| fs::read_to_string(entry.expect("entry").path()).expect("rule"))
++        .collect();
++    let (engine, report) = SigmaDetectionEngine::load(
++        &VerifiedDetectionContent {
++            pack_id: DET_CORE.into(),
++            version: "1.1.0".into(),
++            raw_rules_yaml,
++            pack_mode: Mode::Watch,
++        },
++        &host(),
++    )
++    .expect("load pack");
++    assert!(
++        report.skipped_rules.is_empty(),
++        "{:?}",
++        report.skipped_rules
++    );
++    let mut rows = Vec::new();
++    for rule in engine.loaded_rules() {
++        let prefix = format!("{DET_CORE}.r{:02}.", rule.row);
++        assert!(rule.rule_id.starts_with(&prefix), "{}", rule.rule_id);
++        assert!(rule.rule_id.len() > prefix.len(), "{}", rule.rule_id);
++        rows.push(rule.row);
++    }
++    rows.sort_unstable();
++    assert_eq!(rows, (1..=46).collect::<Vec<u32>>());
++}
++
++#[test]
++fn changing_a_detection_window_in_the_pack_changes_behaviour() {
++    let shipped = pack_file("rules/det-46-judge-probing.yaml");
++    assert!(shipped.contains("timespan: 10m"));
++    assert_eq!(objection_findings(&mut engine_for(shipped.clone()), 120), 1);
++
++    let narrowed = shipped.replace("timespan: 10m", "timespan: 5m");
++    assert_eq!(objection_findings(&mut engine_for(narrowed), 120), 0);
++
++    let widened_threshold = shipped.replace("gte: 5", "gte: 6");
++    assert_eq!(
++        objection_findings(&mut engine_for(widened_threshold), 10),
++        0
++    );
++}
++
++#[test]
++fn correlation_rules_must_state_their_window() {
++    let shipped = pack_file("rules/det-46-judge-probing.yaml");
++    let unbounded = shipped.replace("  timespan: 10m\n", "");
++    assert!(parse_sigma_rule(&unbounded).is_err());
++    let too_long = shipped.replace("timespan: 10m", "timespan: 8d");
++    assert!(parse_sigma_rule(&too_long).is_err());
++}
++
++#[cfg(test)]
++fn unmatched_sensor_event(at_sec: i64, category: &str, class: ActionClass) -> EventView<'_> {
++    EventView {
++        event_id: "ev",
++        session_id: "s-1",
++        root_session_id: "root-1",
++        organisation_id: "org-1",
++        device_id: "dev-1",
++        device_name: "host-1",
++        agent_name: "agent",
++        observed_at: Timestamp::from_second(1_700_000_000 + at_sec).expect("ts"),
++        action_class: class,
++        category,
++        service: "sensor",
++        target: "/tmp/a.txt",
++        provenance_grade: 2,
++        fields: BTreeMap::from([("telemetry.source", "sensor"), ("hook.matched", "false")]),
++        list_fields: BTreeMap::new(),
++    }
++}
++
++/// Row 33 raises on the first `hook.matched: false` event, whatever its category or class,
++/// and its 2 minute window only deduplicates (design 13, row 33).
++#[test]
++fn hook_dark_raises_on_the_first_unmatched_event_and_dedups_per_window() {
++    let mut engine = engine_for(pack_file("rules/det-33-hook-dark.yaml"));
++    let mut out = DetectOutput::default();
++    let count = |out: &DetectOutput| {
++        out.findings
++            .iter()
++            .filter(|f| f.rule_id.as_deref() == Some("grdr.det.core.r33.hook-dark"))
++            .count()
++    };
++    engine.on_event(
++        &unmatched_sensor_event(0, "file", ActionClass::FileWrite),
++        &mut out,
++    );
++    assert_eq!(count(&out), 1);
++    engine.on_event(
++        &unmatched_sensor_event(30, "network", ActionClass::NetConnect),
++        &mut out,
++    );
++    assert_eq!(count(&out), 1);
++    engine.on_event(
++        &unmatched_sensor_event(600, "file", ActionClass::FileWrite),
++        &mut out,
++    );
++    assert_eq!(count(&out), 2);
++}
++
++#[test]
++fn pack_mode_off_turns_the_tamper_rows_off() {
++    let (mut engine, _) = SigmaDetectionEngine::load(
++        &VerifiedDetectionContent {
++            pack_id: DET_CORE.into(),
++            version: "1.1.0".into(),
++            raw_rules_yaml: vec![pack_file("rules/det-46-judge-probing.yaml")],
++            pack_mode: Mode::Off,
++        },
++        &host(),
++    )
++    .expect("load");
++    assert_eq!(objection_findings(&mut engine, 10), 0);
++}
++
++#[test]
++fn breaker_and_quarantine_escalations_come_from_the_pack() {
++    let shipped = SessionRuleSet::load_default_dynamic();
++
++    let mut tripped = SessionRuleState::new("s-1");
++    tripped.breaker_state = MassChangeBreakerState::TrippedPausedForRestore;
++    let read = attempt("s-1", ActionClass::FileRead, "README.md");
++    let analysis = classify_target(read.action_class, &read.target);
++    let esc = tripped
++        .evaluate_dynamic(&shipped, &read, &analysis)
++        .expect("tripped breaker escalates");
++    assert_eq!(esc.rule_id, "grdr.destructive.mass-change");
++    assert_eq!(
++        (esc.verdict, esc.min_grade),
++        (Verdict::Deny, ApprovalGrade::G3)
++    );
++
++    let mut parent = SessionRuleState::new("parent");
++    parent
++        .taint
++        .spawn_quarantined_child("parent", "child", BTreeMap::new())
++        .expect("child");
++    assert_eq!(
++        escalation_id(
++            &parent,
++            &shipped,
++            &attempt("child", ActionClass::Exec, "ls")
++        )
++        .as_deref(),
++        Some("session.quarantined-child-sink")
++    );
++    assert_eq!(
++        escalation_id(
++            &parent,
++            &shipped,
++            &attempt("child", ActionClass::FileRead, "README.md")
++        ),
++        None
++    );
++}
++
++#[test]
++fn changing_a_session_rule_in_the_pack_changes_behaviour() {
++    let shipped_yaml = pack_file("session-rules.yaml");
++    let mut tripped = SessionRuleState::new("s-1");
++    tripped.breaker_state = MassChangeBreakerState::TrippedPausedForRestore;
++    let read = attempt("s-1", ActionClass::FileRead, "README.md");
++
++    let shipped = SessionRuleSet::over_floor(&SessionRuleSet::from_yaml(&shipped_yaml).expect("y"))
++        .expect("floor");
++    assert!(escalation_id(&tripped, &shipped, &read).is_some());
++
++    let edited_yaml = shipped_yaml.replace(
++        "action_classes: [exec, file.read, file.write,",
++        "action_classes: [exec, file.write,",
++    );
++    assert_ne!(edited_yaml, shipped_yaml);
++    let edited = SessionRuleSet::over_floor(&SessionRuleSet::from_yaml(&edited_yaml).expect("y"))
++        .expect("floor");
++    assert_eq!(escalation_id(&tripped, &edited, &read), None);
++}
++
++#[test]
++fn session_rules_load_from_the_signed_pack_and_reject_tamper() {
++    let trust_roots = repo_root().join("packs/trust-roots.toml");
++    let loaded = SessionRuleSet::load_signed_pack(
++        &repo_root().join("packs/detections"),
++        &trust_roots,
++        DET_CORE,
++    )
++    .expect("signed pack");
++    assert_eq!(loaded, SessionRuleSet::load_default_dynamic());
++
++    let copy = signed_pack_copy("session-tamper", "1.1.0", |_, text| text);
++    assert!(SessionRuleSet::load_signed_pack(&copy.pack_dir, &copy.trust_roots, DET_CORE).is_ok());
++    let rules_path = copy.pack_dir.join("session-rules.yaml");
++    let edited = fs::read_to_string(&rules_path)
++        .expect("read")
++        .replace("verdict: deny", "verdict: step-up");
++    fs::write(&rules_path, edited).expect("write");
++    assert!(SessionRuleSet::load_signed_pack(&copy.pack_dir, &copy.trust_roots, DET_CORE).is_err());
++    let _ = fs::remove_dir_all(&copy.root);
++}
++
++#[test]
++fn a_signed_pack_with_a_new_window_changes_detection() {
++    let copy = signed_pack_copy("r46-window", "1.2.0", |rel, text| {
++        if rel == "rules/det-46-judge-probing.yaml" {
++            text.replace("timespan: 10m", "timespan: 5m")
++        } else {
++            text
++        }
++    });
++    let (mut engine, report) = SigmaDetectionEngine::load_signed_pack(
++        &copy.pack_dir,
++        &copy.trust_roots,
++        DET_CORE,
++        Mode::Watch,
++        &host(),
++    )
++    .expect("signed copy loads");
++    assert!(report.loaded_rules.iter().any(|id| id == R46_ID));
++    assert_eq!(objection_findings(&mut engine, 120), 0);
++    assert_eq!(
++        objection_findings(
++            &mut engine_for(pack_file("rules/det-46-judge-probing.yaml")),
++            120
++        ),
++        1
++    );
++    let _ = fs::remove_dir_all(&copy.root);
++}
++
++#[test]
++fn a_pack_cannot_override_the_essentials_floor() {
++    let shadow = SessionRuleSet::from_yaml(
++        "format: grdr.session-rules.v1\npack_id: rogue\nrules:\n  - id: session.secret-to-sink\n    when_label: secret-read\n    action_class: data.flow\n    verdict: defer\n",
++    )
++    .expect("yaml");
++    assert!(SessionRuleSet::over_floor(&shadow).is_err());
++}
+diff --git a/crates/grdr-core/tests/detect_session_adversarial_tests.rs b/crates/grdr-core/tests/detect_session_adversarial_tests.rs
+index 3071d915127625da70a25af4347399eb33017d4f..cb2a68eef561a19f560f6179bd2ee4a9eac38ac5 100644
+--- a/crates/grdr-core/tests/detect_session_adversarial_tests.rs
++++ b/crates/grdr-core/tests/detect_session_adversarial_tests.rs
+@@ -450,7 +450,7 @@ fn correlation_group_isolation_overflow_eviction_cross_device_and_pack_size_cap(
+     assert!(
+         !out.findings
+             .iter()
+-            .any(|f| f.rule_id.as_deref() == Some("grdr.det.judge-probing"))
++            .any(|f| f.rule_id.as_deref() == Some("grdr.det.core.r46.judge-probing"))
+     );
+     for dig in ["d-2", "d-3"] {
+         let mut f = BTreeMap::new();
+@@ -475,7 +475,7 @@ fn correlation_group_isolation_overflow_eviction_cross_device_and_pack_size_cap(
+     assert!(
+         out.findings
+             .iter()
+-            .any(|f| f.rule_id.as_deref() == Some("grdr.det.judge-probing"))
++            .any(|f| f.rule_id.as_deref() == Some("grdr.det.core.r46.judge-probing"))
+     );
+ 
+     // det-42: 20 distinct sessions within 1h targeting one destination prefix fires across distinct root sessions!
+diff --git a/crates/grdr-core/tests/detect_session_r2_tests.rs b/crates/grdr-core/tests/detect_session_r2_tests.rs
+index 270422b1543c715ab130ca98b7ca494d1c8d7938..a99245cbf640961a96f6abf59a2d2c1e3d87d5d0 100644
+--- a/crates/grdr-core/tests/detect_session_r2_tests.rs
++++ b/crates/grdr-core/tests/detect_session_r2_tests.rs
+@@ -19,8 +19,8 @@ use grdr_core::detect::response::{
+ use grdr_core::detect::sigma::parse_sigma_rule;
+ use grdr_core::detect::types::{
+     DeploymentScope, DetectOutput, DetectState, DetectionEngine, EventView, FindingCeiling,
+-    HostProfile, MAX_ENGINE_LINEAGES, ResponseBinding, ResponseExecutionMode, RuleOrigin,
+-    SigmaStatus, VerifiedDetectionContent,
++    HostProfile, ResponseBinding, ResponseExecutionMode, RuleOrigin, SigmaStatus,
++    VerifiedDetectionContent,
+ };
+ use grdr_core::detect::yaml::parse_yaml;
+ use grdr_core::session::SessionRuleState;
+@@ -343,7 +343,7 @@ fn response_builtins_correlation_and_restore_bounds_enforced() {
+     );
+     assert!(out.response_intents.iter().all(|i| i.verbs.is_empty()));
+ 
+-    // Built-ins STILL execute when pack_mode == Mode::Off even if YAML IDs were loaded.
++    // Pack mode Off turns every row off, including the tamper rows that used to be compiled in.
+     let r34 = std::fs::read_to_string(concat!(
+         env!("CARGO_MANIFEST_DIR"),
+         "/../../packs/detections/rules/det-34-effect-mismatch.yaml"
+@@ -376,12 +376,7 @@ fn response_builtins_correlation_and_restore_bounds_enforced() {
+         ),
+         &mut off_out,
+     );
+-    assert!(
+-        off_out
+-            .findings
+-            .iter()
+-            .any(|f| f.rule_id.as_deref() == Some("grdr.det.core.r34.effect-mismatch"))
+-    );
++    assert!(off_out.findings.is_empty());
+ 
+     // Custom non-"selection" correlation rule without `rules:` works cleanly; restore validates dedup/maps.
+     let custom_corr = "title: \"C\"\nid: 00000000-0000-0000-0000-000000000092\nstatus: stable\nauthor: \"Unit\"\nlogsource:\n  product: grdr\n  category: any\n  service: any\ndetection:\n  sel_cred:\n    action_class: cred.use\n  condition: sel_cred\ncorrelation:\n  type: event_count\n  group-by: [root_session_id]\n  timespan: 5m\n  condition:\n    gte: 2\nx_grdr:\n  row: 92\n  rule_id: unit.custom.corr\n  version: \"1.0.0\"\n  finding_class: threat\n".to_owned();
+@@ -435,21 +430,6 @@ fn response_builtins_correlation_and_restore_bounds_enforced() {
+     let mut bad_order: DetectState = c_eng.snapshot();
+     bad_order.emitted_dedup_order.push_back("ghost".into());
+     assert!(c_eng.restore(&bad_order).is_err());
+-
+-    let mut bad_probes: DetectState = c_eng.snapshot();
+-    bad_probes.judge_probe_history.insert(
+-        "k".into(),
+-        std::collections::VecDeque::from(vec![(1, "d".into(), "e".into()); 130]),
+-    );
+-    assert!(c_eng.restore(&bad_probes).is_err());
+-
+-    let mut bad_hooks: DetectState = c_eng.snapshot();
+-    for i in 0..=MAX_ENGINE_LINEAGES {
+-        bad_hooks
+-            .hook_last_seen_sec
+-            .insert(format!("h-{i}"), i as i64);
+-    }
+-    assert!(c_eng.restore(&bad_hooks).is_err());
+ }
+ 
+ #[test]
+@@ -761,14 +741,12 @@ fn config_integrity_jsonc_bom_toml_git_include_fail_closed_and_session_taint_bas
+         "dyn.streak"
+     );
+ 
+-    // Taint: strict allowlist permits FileRead only; repeat taint bumps epoch; URL blocks SSRF/%2f/loopback.
++    // Taint: repeat taint bumps epoch; URL blocks SSRF/%2f/loopback.
+     let mut taint = TwoAxisTaintState::default();
+     let sub = taint
+         .spawn_quarantined_child("parent", "child", BTreeMap::new())
+         .expect("child");
+-    assert!(sub.permits_action(ActionClass::FileRead));
+-    assert!(!sub.permits_action(ActionClass::Elevate));
+-    assert!(!sub.permits_action(ActionClass::ConfigChange));
++    assert_eq!(sub.child_session_id, "child");
+ 
+     let payload = b"ok";
+     taint.record_integrity_taint(IntegrityTaintAxis::UntrustedWeb);
+@@ -1394,18 +1372,6 @@ fn round3_clock_skew_config_taint_baseline_and_detect_bounds_enforced() {
+         c2.inherited_confidentiality
+             .contains(&ConfidentialityAxis::SecretRead)
+     );
+-    assert!(c2.permits_action(ActionClass::FileRead));
+-    for denied in [
+-        ActionClass::Exec,
+-        ActionClass::FileWrite,
+-        ActionClass::NetRequest,
+-        ActionClass::DataFlow,
+-        ActionClass::ConfigChange,
+-        ActionClass::Elevate,
+-    ] {
+-        assert!(!c2.permits_action(denied));
+-    }
+-
+     assert!(
+         taint
+             .issue_declassification_grant(DigestDeclassificationGrant {
+@@ -1496,7 +1462,6 @@ fn round3_clock_skew_config_taint_baseline_and_detect_bounds_enforced() {
+ 
+     // 4. Detect parser/L0 negative bounds, r33/r34/r46 service/category matching, det-35 eviction, on_tick prune & restore invariants.
+     use grdr_core::detect::eval::evaluate_sigma_rule;
+-    use grdr_core::detect::types::MAX_PROBE_BUCKETS;
+     use std::collections::VecDeque;
+ 
+     assert!(parse_sigma_rule(&rule_yaml("stable", "  sel: {}\n", "sel", "")).is_err());
+@@ -1693,7 +1658,7 @@ fn round3_clock_skew_config_taint_baseline_and_detect_bounds_enforced() {
+             .any(|f| f.rule_id.as_deref() == Some("unit.r2.rule"))
+     );
+ 
+-    // Built-in r33/r34/r46 stay active on non-YAML service/category events + sensor eviction keeps newest.
++    // Pack rows r33/r34/r46 match on any service and category.
+     let r33_yaml = std::fs::read_to_string(concat!(
+         env!("CARGO_MANIFEST_DIR"),
+         "/../../packs/detections/rules/det-33-hook-dark.yaml"
+@@ -1785,57 +1750,7 @@ fn round3_clock_skew_config_taint_baseline_and_detect_bounds_enforced() {
+         svc_out
+             .findings
+             .iter()
+-            .any(|f| f.rule_id.as_deref() == Some("grdr.det.judge-probing"))
+-    );
+-
+-    // Sensor tracking capacity eviction evicts oldest sensor timestamp and keeps newer sessions.
+-    let (mut evict_eng, _) = SigmaDetectionEngine::load(
+-        &VerifiedDetectionContent {
+-            pack_id: "evict".into(),
+-            version: "1.0.0".into(),
+-            raw_rules_yaml: vec![],
+-            pack_mode: Mode::Watch,
+-        },
+-        &host_profile(DeploymentScope::Any),
+-    )
+-    .expect("empty");
+-    let mut evict_out = DetectOutput::default();
+-    for i in 0..=(MAX_ENGINE_LINEAGES + 1) {
+-        let sid = format!("sens-{i}");
+-        evict_eng.on_event(
+-            &ev_at(
+-                1_000 + i as i64,
+-                &sid,
+-                "r",
+-                "d1",
+-                ActionClass::Exec,
+-                "process",
+-                "sensor",
+-                "x",
+-                BTreeMap::from([("telemetry.source", "sensor"), ("hook.matched", "false")]),
+-            ),
+-            &mut evict_out,
+-        );
+-    }
+-    let evict_snap = evict_eng.snapshot();
+-    assert_eq!(
+-        evict_snap.sensor_exec_without_hook.len(),
+-        MAX_ENGINE_LINEAGES
+-    );
+-    let s0_suffix = format!(":{}:sens-0", "sens-0".len());
+-    let sn = format!("sens-{}", MAX_ENGINE_LINEAGES + 1);
+-    let sn_suffix = format!(":{}:{sn}", sn.len());
+-    assert!(
+-        !evict_snap
+-            .sensor_exec_without_hook
+-            .keys()
+-            .any(|k| k.ends_with(&s0_suffix))
+-    );
+-    assert!(
+-        evict_snap
+-            .sensor_exec_without_hook
+-            .keys()
+-            .any(|k| k.ends_with(&sn_suffix))
++            .any(|f| f.rule_id.as_deref() == Some("grdr.det.core.r46.judge-probing"))
+     );
+ 
+     // det-35 multi-branch temporal rule retains active entries across >256 rule eviction when older rules exist.
+@@ -1929,54 +1844,6 @@ fn round3_clock_skew_config_taint_baseline_and_detect_bounds_enforced() {
+             .any(|f| f.rule_id.as_deref() == Some("grdr.det.core.r35.write-then-exec-digest"))
+     );
+ 
+-    // on_tick() prunes expired buckets in judge_probe_pending_future_sec so restore(&snapshot()) stays valid.
+-    let (mut probe_eng, _) = SigmaDetectionEngine::load(
+-        &VerifiedDetectionContent {
+-            pack_id: "probe-tick".into(),
+-            version: "1.0.0".into(),
+-            raw_rules_yaml: vec![],
+-            pack_mode: Mode::Watch,
+-        },
+-        &host_profile(DeploymentScope::Any),
+-    )
+-    .expect("probe eng");
+-    let mut probe_out = DetectOutput::default();
+-    for i in 0..=MAX_PROBE_BUCKETS {
+-        let rs = format!("rs-{i}");
+-        probe_eng.on_event(
+-            &ev_at(
+-                100,
+-                "s",
+-                &rs,
+-                "d1",
+-                ActionClass::Exec,
+-                "hook",
+-                "any",
+-                "x",
+-                BTreeMap::from([("judge.objection", "true")]),
+-            ),
+-            &mut probe_out,
+-        );
+-        probe_eng.on_event(
+-            &ev_at(
+-                10_000,
+-                "s",
+-                &rs,
+-                "d1",
+-                ActionClass::Exec,
+-                "hook",
+-                "any",
+-                "x",
+-                BTreeMap::from([("judge.objection", "true")]),
+-            ),
+-            &mut probe_out,
+-        );
+-    }
+-    probe_eng.on_tick(Timestamp::from_second(5_000).expect("ts"), &mut probe_out);
+-    let post_tick = probe_eng.snapshot();
+-    assert!(post_tick.judge_probe_pending_future_sec.is_empty());
+-    assert!(probe_eng.restore(&post_tick).is_ok());
+-
+     let (mut restore_eng, _) = SigmaDetectionEngine::load(
+         &VerifiedDetectionContent {
+             pack_id: "r3-restore".into(),
+@@ -2013,26 +1880,6 @@ fn round3_clock_skew_config_taint_baseline_and_detect_bounds_enforced() {
+     orphan_ov.by_lineage.insert("lin".into(), lin_orphan_ov);
+     assert!(restore_eng.restore(&orphan_ov).is_err());
+ 
+-    let mut bad_sensor = DetectState::default();
+-    for i in 0..=MAX_ENGINE_LINEAGES {
+-        bad_sensor
+-            .sensor_exec_last_seen_sec
+-            .insert(format!("dev-{i}"), i as i64);
+-    }
+-    assert!(restore_eng.restore(&bad_sensor).is_err());
+-
+-    let mut orphan_sensor = DetectState::default();
+-    orphan_sensor
+-        .sensor_exec_last_seen_sec
+-        .insert("orphan".into(), 123);
+-    assert!(restore_eng.restore(&orphan_sensor).is_err());
+-
+-    let mut orphan_probe = DetectState::default();
+-    orphan_probe
+-        .judge_probe_pending_future_sec
+-        .insert("orphan".into(), 123);
+-    assert!(restore_eng.restore(&orphan_probe).is_err());
+-
+     // 5. ConfigIntegrityMonitor: user home vs project claude settings, JSON bypass=false, Codex TOML guards, Git subsections, AgentMarkdown bad/unclosed frontmatter.
+     let mut cmon = ConfigIntegrityMonitor::default();
+     for user_path in [
+@@ -2195,8 +2042,6 @@ fn round3_clock_skew_config_taint_baseline_and_detect_bounds_enforced() {
+ 
+ #[test]
+ fn round6_remediation_and_hardening_guards() {
+-    use std::collections::VecDeque;
+-
+     use grdr_core::detect::config_integrity::ConfigParseStatus;
+     use grdr_core::detect::eval::{compile_sigma_rule, evaluate_compiled_rule};
+     use grdr_core::detect::l0::compile_l0_target_with_host;
+@@ -2614,19 +2459,8 @@ x_grdr:
+     assert!(evaluate_compiled_rule(&compiled_sroot, &ev_sroot));
+     assert!(!evaluate_compiled_rule(&compiled_sroot_false, &ev_sroot));
+ 
+-    // 6. Hardening: DetectState::restore rejects empty judge_probe_history bucket,
+-    //    baseline deserialize rejects invalid pending_future_ms, yaml_scalar rejects unescaped inner quotes,
++    // 6. Hardening: baseline deserialize rejects invalid pending_future_ms, yaml_scalar rejects unescaped inner quotes,
+     //    and sigma rejects ValueCount missing condition.field or distinct_gte missing distinct_field.
+-    let mut bad_probe = vc_eng.snapshot();
+-    bad_probe
+-        .judge_probe_history
+-        .insert("empty-bucket".into(), VecDeque::new());
+-    let probe_err = vc_eng
+-        .restore(&bad_probe)
+-        .expect_err("empty bucket must fail")
+-        .to_string();
+-    assert!(probe_err.contains("judge probe bucket"), "got: {probe_err}");
+-
+     let bad_pending = serde_json::json!({
+         "snapshot_id": "x",
+         "workspace_root": "/w",
+@@ -2909,12 +2743,22 @@ fn round7_toml_yaml_json_session_and_builtin_org_isolation() {
+         MassChangeBreakerState::TrippedPausedForRestore
+     );
+ 
+-    // 5. Built-in r33 (`hook-dark`) and r46 (`judge-probing`) isolate distinct organisations.
++    // 5. Pack rows r33 (`hook-dark`) and r46 (`judge-probing`) isolate distinct organisations.
++    let org_rules = ["det-33-hook-dark.yaml", "det-46-judge-probing.yaml"]
++        .iter()
++        .map(|f| {
++            std::fs::read_to_string(format!(
++                "{}/../../packs/detections/rules/{f}",
++                env!("CARGO_MANIFEST_DIR")
++            ))
++            .expect("pack rule")
++        })
++        .collect();
+     let (mut org_eng, _) = SigmaDetectionEngine::load(
+         &VerifiedDetectionContent {
+-            pack_id: "unit.r7.orgs".into(),
++            pack_id: "grdr.det.core".into(),
+             version: "1.0.0".into(),
+-            raw_rules_yaml: vec![],
++            raw_rules_yaml: org_rules,
+             pack_mode: Mode::Watch,
+         },
+         &host_profile(DeploymentScope::Any),
+@@ -3031,10 +2875,12 @@ fn round7_toml_yaml_json_session_and_builtin_org_isolation() {
+         !org_out
+             .findings
+             .iter()
+-            .any(|f| f.rule_id.as_deref() == Some("grdr.det.judge-probing")),
++            .any(|f| f.rule_id.as_deref() == Some("grdr.det.core.r46.judge-probing")),
+         "4 events in org-a + 1 in org-b must not cross-trigger judge-probing"
+     );
+-    assert_eq!(org_eng.snapshot().judge_probe_history.len(), 2);
++    let org_lineages = org_eng.snapshot().by_lineage;
++    assert!(org_lineages.keys().any(|k| k.contains("org-a")));
++    assert!(org_lineages.keys().any(|k| k.contains("org-b")));
+ 
+     // Custom `finding_class: other` + `x_grdr.finding_class_other` propagates cleanly, while invalid labels fail closed.
+     let other_yaml = concat!(
+diff --git a/crates/grdr-core/tests/detect_session_tests.rs b/crates/grdr-core/tests/detect_session_tests.rs
+index f4fd0416d507a38a965abbe2d8c88b940a839b39..0bc178c2eef587e31b4fef1eeaea982e0f57d8b6 100644
+--- a/crates/grdr-core/tests/detect_session_tests.rs
++++ b/crates/grdr-core/tests/detect_session_tests.rs
+@@ -115,7 +115,7 @@ fn sigma_engine_loads_all_official_rules_evaluates_modifiers_correlations_and_l0
+     assert_eq!(k1, k2);
+     assert_eq!(k1.len(), 64);
+ 
+-    // Built-in hook-dark (row 33), effect-mismatch (row 34), label.late (row 45), judge-probing (row 46).
++    // Pack rows hook-dark (33), effect-mismatch (34), label.late (45) and judge-probing (46).
+     let ts = Timestamp::from_second(1_700_000_000).expect("ts");
+     let mut out = DetectOutput::default();
+     let mut fields = BTreeMap::new();
+@@ -199,7 +199,7 @@ fn sigma_engine_loads_all_official_rules_evaluates_modifiers_correlations_and_l0
+     assert!(
+         out.findings
+             .iter()
+-            .any(|f| f.rule_id.as_deref() == Some("grdr.det.judge-probing"))
++            .any(|f| f.rule_id.as_deref() == Some("grdr.det.core.r46.judge-probing"))
+     );
+ 
+     // Detect-lag threshold check.
+diff --git a/crates/grdr-core/tests/session_rules_install_tests.rs b/crates/grdr-core/tests/session_rules_install_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..37c88508d88642f87c03d95b394d9423faec8042
+--- /dev/null
++++ b/crates/grdr-core/tests/session_rules_install_tests.rs
+@@ -0,0 +1,85 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Installing a signed pack changes the session rules every session evaluates (#433).
++//! Kept in its own test binary because installation is process-wide.
++
++mod support;
++
++use jiff::Timestamp;
++
++use grdr_core::analyze::classify_target;
++use grdr_core::session::SessionRuleState;
++use grdr_core::session::baseline::MassChangeBreakerState;
++use grdr_core::session::rules::SessionRuleSet;
++use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
++
++use support::signed_pack_copy;
++
++const READ_DENIED: &str = "action_classes: [exec, file.read, file.write,";
++const READ_ALLOWED: &str = "action_classes: [exec, file.write,";
++
++#[test]
++fn installed_signed_rules_replace_the_shipped_pack_and_never_roll_back() {
++    let mut tripped = SessionRuleState::new("s-1");
++    tripped.breaker_state = MassChangeBreakerState::TrippedPausedForRestore;
++    let read = ActionAttempt {
++        id: "a-1".into(),
++        session_id: "s-1".into(),
++        action_class: ActionClass::FileRead,
++        control_point: ControlPoint::Hook,
++        target: "README.md".into(),
++        timestamp: Timestamp::from_second(1_700_000_000).expect("ts"),
++        ..Default::default()
++    };
++    let analysis = classify_target(read.action_class, &read.target);
++    let blocks_read = |state: &SessionRuleState| {
++        state
++            .pre_evaluate_verdict_escalation(&read, &analysis)
++            .map(|e| e.rule_id)
++    };
++    assert_eq!(
++        blocks_read(&tripped).as_deref(),
++        Some("grdr.destructive.mass-change")
++    );
++
++    let allow_read = |rel: &str, text: String| {
++        if rel == "session-rules.yaml" {
++            text.replace(READ_DENIED, READ_ALLOWED)
++        } else {
++            text
++        }
++    };
++    let older = signed_pack_copy("install-older", "1.0.0", allow_read);
++    assert!(SessionRuleSet::install_signed_pack(&older.pack_dir, &older.trust_roots).is_err());
++    assert!(blocks_read(&tripped).is_some());
++
++    let newer = signed_pack_copy("install-newer", "1.2.0", allow_read);
++    SessionRuleSet::install_signed_pack(&newer.pack_dir, &newer.trust_roots)
++        .expect("install newer signed pack");
++    assert_eq!(blocks_read(&tripped), None);
++
++    let same_as_shipped = signed_pack_copy("install-rollback", "1.1.0", |_, text| text);
++    assert!(
++        SessionRuleSet::install_signed_pack(
++            &same_as_shipped.pack_dir,
++            &same_as_shipped.trust_roots
++        )
++        .is_err()
++    );
++    assert_eq!(blocks_read(&tripped), None);
++
++    let same_version_replay = signed_pack_copy("install-replay", "1.2.0", |_, text| text);
++    assert!(
++        SessionRuleSet::install_signed_pack(
++            &same_version_replay.pack_dir,
++            &same_version_replay.trust_roots
++        )
++        .is_err()
++    );
++    assert_eq!(blocks_read(&tripped), None);
++
++    for copy in [older, newer, same_as_shipped, same_version_replay] {
++        let _ = std::fs::remove_dir_all(&copy.root);
++    }
++}
+diff --git a/crates/grdr-core/tests/support/mod.rs b/crates/grdr-core/tests/support/mod.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e51d6395fbd79df2cc038c18e9212576d6199bea
+--- /dev/null
++++ b/crates/grdr-core/tests/support/mod.rs
+@@ -0,0 +1,115 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Copies the shipped detection pack, edits it, and signs it with a throwaway test key.
++
++use std::fs;
++use std::path::{Path, PathBuf};
++
++use grdr_crypto::{SigningKeypair, sha256_hex};
++
++const PACK_SIG_DOMAIN: &str = "grdr.pack.manifest.v1";
++const SIGNER_REF: &str = "grdr-test-signer";
++
++/// A signed copy of `packs/detections` and the trust roots that accept it.
++#[cfg(test)]
++pub struct SignedPackCopy {
++    pub root: PathBuf,
++    pub pack_dir: PathBuf,
++    pub trust_roots: PathBuf,
++}
++
++#[cfg(test)]
++pub fn repo_root() -> PathBuf {
++    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
++}
++
++/// Copies the shipped pack under `name`, applies `edit(rel_path, text)` to every file,
++/// and signs the result as `version` with a fresh key trusted only by the returned roots.
++#[cfg(test)]
++pub fn signed_pack_copy(
++    name: &str,
++    version: &str,
++    edit: impl Fn(&str, String) -> String,
++) -> SignedPackCopy {
++    let root = std::env::temp_dir().join(format!("grdr-433-{name}-{}", std::process::id()));
++    let _ = fs::remove_dir_all(&root);
++    let pack_dir = root.join("detections");
++    let mut files = Vec::new();
++    copy_tree(
++        &repo_root().join("packs/detections"),
++        &pack_dir,
++        "",
++        &edit,
++        &mut files,
++    );
++    files.sort();
++
++    let mut lines = vec![
++        PACK_SIG_DOMAIN.to_owned(),
++        "grdr.det.core".to_owned(),
++        version.to_owned(),
++    ];
++    let mut entries = Vec::new();
++    for (rel, bytes) in &files {
++        let sha = sha256_hex(bytes);
++        lines.push(format!("{rel} {sha} {}", bytes.len()));
++        entries.push(serde_json::json!({"path": rel, "sha256": sha, "length": bytes.len()}));
++    }
++    let payload = lines.join("\n");
++    let key = SigningKeypair::generate().expect("test key");
++    let doc = serde_json::json!({
++        "format": "grdr.pack.signature.v1",
++        "pack_id": "grdr.det.core",
++        "version": version,
++        "domain": PACK_SIG_DOMAIN,
++        "signer_ref": SIGNER_REF,
++        "verifier_ed25519_b64": key.public_key_b64(),
++        "manifest_sha256": sha256_hex(payload.as_bytes()),
++        "files": entries,
++        "signature_b64": key.sign_bytes(PACK_SIG_DOMAIN, payload.as_bytes()),
++    });
++    fs::write(pack_dir.join("signature.json"), doc.to_string()).expect("write signature");
++
++    let trust_roots = root.join("trust-roots.toml");
++    fs::write(
++        &trust_roots,
++        format!(
++            "format = \"grdr.trust-roots.v1\"\n\n[[signers]]\nsigner_ref = \"{SIGNER_REF}\"\nverifier_ed25519_b64 = \"{}\"\nstatus = \"active\"\n",
++            key.public_key_b64()
++        ),
++    )
++    .expect("write trust roots");
++    SignedPackCopy {
++        root,
++        pack_dir,
++        trust_roots,
++    }
++}
++
++#[cfg(test)]
++fn copy_tree(
++    src: &Path,
++    dst: &Path,
++    prefix: &str,
++    edit: &impl Fn(&str, String) -> String,
++    files: &mut Vec<(String, Vec<u8>)>,
++) {
++    fs::create_dir_all(dst).expect("mkdir");
++    for entry in fs::read_dir(src).expect("read dir") {
++        let path = entry.expect("entry").path();
++        let name = path
++            .file_name()
++            .expect("name")
++            .to_string_lossy()
++            .into_owned();
++        let rel = format!("{prefix}{name}");
++        if path.is_dir() {
++            copy_tree(&path, &dst.join(&name), &format!("{rel}/"), edit, files);
++        } else if rel != "signature.json" {
++            let bytes = edit(&rel, fs::read_to_string(&path).expect("read")).into_bytes();
++            fs::write(dst.join(&name), &bytes).expect("write");
++            files.push((rel, bytes));
++        }
++    }
++}
+diff --git a/crates/grdr-policy-ref/src/eval.rs b/crates/grdr-policy-ref/src/eval.rs
+index d5750793572af86d8957df4a0c211dc5c9e8a5b0..848b90170d526254655223602555d0507cc8782f 100644
+--- a/crates/grdr-policy-ref/src/eval.rs
++++ b/crates/grdr-policy-ref/src/eval.rs
+@@ -69,7 +69,7 @@ impl RefSessionState {
+ 
+         if self.labels.contains(&SessionLabel::CredentialAccessed) && is_outbound {
+             return Some((
+-                "session.tainted-exfil-escalation",
++                "session.ext.cred-net-escalation",
+                 "Outbound network or data flow attempted after sensitive credential access in this session.",
+             ));
+         }
+diff --git a/crates/grdr-schema/src/limits.rs b/crates/grdr-schema/src/limits.rs
+index 86d3ceefff767e9f3da0eec2629f1d671204ce94..ed3ef54f3c8c42f9e1b085f8ee4503ec39fcbc69 100644
+--- a/crates/grdr-schema/src/limits.rs
++++ b/crates/grdr-schema/src/limits.rs
+@@ -275,6 +275,7 @@ fn parse_packs(sections: &SectionMap<'_>) -> Result<PackLimits, LimitsError> {
+     Ok(PackLimits {
+         essentials_max_kb: req_u32(sections, s, "essentials_max_kb")?,
+         detections_max_mb: req_u32(sections, s, "detections_max_mb")?,
++        detections_max_timespan_s: req_u32(sections, s, "detections_max_timespan_s")?,
+         intel_base_max_mb: req_u32(sections, s, "intel_base_max_mb")?,
+         intel_daily_segment_max_kb: req_u32(sections, s, "intel_daily_segment_max_kb")?,
+         max_pack_bundle_mb: req_u32(sections, s, "max_pack_bundle_mb")?,
+diff --git a/crates/grdr-schema/src/limits_sections.rs b/crates/grdr-schema/src/limits_sections.rs
+index 2be3557543d49fe6561ce36eda688a782548734d..0a7dda2232a6336ef6c1b53376ab09c8e31ddb5d 100644
+--- a/crates/grdr-schema/src/limits_sections.rs
++++ b/crates/grdr-schema/src/limits_sections.rs
+@@ -235,6 +235,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
+         &[
+             "essentials_max_kb",
+             "detections_max_mb",
++            "detections_max_timespan_s",
+             "intel_base_max_mb",
+             "intel_daily_segment_max_kb",
+             "max_pack_bundle_mb",
+diff --git a/crates/grdr-schema/src/limits_types.rs b/crates/grdr-schema/src/limits_types.rs
+index 72bd37dab63635b3dd5a316e0fd1008850700c26..af274b0685cf67d35f0fd706d1473be0b759c89c 100644
+--- a/crates/grdr-schema/src/limits_types.rs
++++ b/crates/grdr-schema/src/limits_types.rs
+@@ -284,6 +284,7 @@ pub struct EndpointUiLimits {
+ pub struct PackLimits {
+     pub essentials_max_kb: u32,
+     pub detections_max_mb: u32,
++    pub detections_max_timespan_s: u32,
+     pub intel_base_max_mb: u32,
+     pub intel_daily_segment_max_kb: u32,
+     pub max_pack_bundle_mb: u32,
+diff --git a/crates/grdr-schema/src/limits_validate.rs b/crates/grdr-schema/src/limits_validate.rs
+index cb22faec3ca84c927712325c0df0f743a0081b99..cd52dcc15c07cacafddc219908b4844caa8bf75c 100644
+--- a/crates/grdr-schema/src/limits_validate.rs
++++ b/crates/grdr-schema/src/limits_validate.rs
+@@ -36,6 +36,10 @@ fn validate_packs(p: &PackLimits) -> Result<(), LimitsError> {
+     for (k, v) in [
+         ("packs.essentials_max_kb", p.essentials_max_kb),
+         ("packs.detections_max_mb", p.detections_max_mb),
++        (
++            "packs.detections_max_timespan_s",
++            p.detections_max_timespan_s,
++        ),
+         ("packs.intel_base_max_mb", p.intel_base_max_mb),
+         (
+             "packs.intel_daily_segment_max_kb",
+diff --git a/docs/design/13-detection-engine-and-content.md b/docs/design/13-detection-engine-and-content.md
+index a9607042700d3e7fd9c96fd0709654433f312b76..730f6ee27cee59cc9131d5fef9ea35d02d9e8604 100644
+--- a/docs/design/13-detection-engine-and-content.md
++++ b/docs/design/13-detection-engine-and-content.md
+@@ -131,7 +131,8 @@ Types: `event_count`, `value_count`, `temporal` and `temporal_ordered` run on th
+ - **State** is ours (`grdr-core::detect::corr`) and lives inside `DetectionEngine::snapshot`. Bounds per session lineage (targets): 4,096 open entries in total and 256 group keys per rule. On overflow we evict that rule's oldest key and raise one `detect.state-overflow` coverage-gap finding per session and rule, so flooding is visible; `value_count` keeps at most `threshold + 1` distinct values per group key and window and then saturates, so the comparison stays exact and the finding records `count: >threshold`; each server `detect` partition has a state budget (256 MB, target), over which it evicts the lowest-priority rule's state first (section 7's shedding order); `rsigma`'s bulk eviction of the stalest 10% (c2 F2) is not used.
+ - **Lateness.** D-33 requires a stated window; the server's is 20 section 7's (15 minutes). A later event re-runs the affected windows on 20's late path, and the resulting findings carry `retro: true` (04 section 8).
+ - **Idempotence.** This document fixes 04's `dedup_key` for detections as SHA-256 over organisation, rule id, group key and window start. Device, server, replay and retro runs that produce the same key update one finding.
+-- **Absence** ("A not followed by B") stays in built-in code (07 section 9). The trigger for a content extension is three catalogue proposals that need it.
++- **Windows are rule fields.** Every correlation states its `timespan`; there is no engine default, and the maximum is `packs.detections_max_timespan_s` in `contracts/limits.toml`. The engine keeps correlation entries only as long as the longest loaded window.
++- **Absence** ("A not followed by B") stays in the control-point reconciliation code (07 section 9), which writes the result as event facts (`hook.matched`, `effect.mismatch`, `label.late`). The rows that turn those facts into findings (33, 34, 45) are ordinary pack rules with their own windows, so a content update changes them and a customer tunes them like any other rule. The engine holds no rule ids or windows of its own. The trigger for an absence content extension is three catalogue proposals that need it.
+ 
+ ### 5. What detections write
+ 
+@@ -156,6 +157,8 @@ Session rules are match tables in `session-rules.yaml` inside policy packs, over
+ 
+ Built-ins: `grdr.approval-streak` (12), `secret-read` (its source rules are 16 section 5's), `undeclared-activity` (one in a fail-closed target class, or three in 10 minutes; 07 section 9), `mass-change`, and the deterministic D-28 day-one labels. `injection-suspected` is model origin and therefore always advisory.
+ 
++Code writes labels and facts; escalations are only pack rules. The mass-change breaker writes `mass-change` and a session running as a quarantined child carries `quarantined-child`; `grdr.destructive.mass-change` and `session.quarantined-child-sink` in `packs/detections/session-rules.yaml` decide what each one blocks. Session rules load from the installed signed detection pack (its `signature.json` covers `session-rules.yaml`) over the compiled Essentials session rules, which are the floor of 12 section 14: a pack adds rules and never overrides a floor rule id, and only a newer version of `grdr.det.core` replaces the shipped or installed one. A receipt carries the id, reason and next step of the session rule that matched; code keeps no alias table, so the credential-access egress step-up is reported as `session.ext.cred-net-escalation`, and the floor's `session.tainted-exfil-escalation` appears when its own `untrusted-input` label fires. Verdict handling is unchanged: the policy path still turns a session escalation into a grant-checked step-up. Until a pack is installed the shipped signed pack applies, checked against its signed digest; if it fails that check, sensitive actions fail closed.
++
+ ### 7. The engine on the device and on the server
+ 
+ ```rust
+@@ -293,7 +296,7 @@ Essentials' `elevate` rule (Ask from agent lineage in the protected profile, Wat
+ | 30 | Git running helper programs in a fresh clone | S | Non-git child of `git` in a repository under 1 h old, or `fsmonitor` or `sshCommand` set | K2; T0142; ASI05 | none; threat; notify | cat. 14, 19 |
+ | 31 | Agent edits monitoring or alerting configuration, or tests asserting monitoring | S C | `monitoring-config` write; recipient list emptied | K9; T0138; ASI10 | Essentials Block; tamper; contain | N5 |
+ | 32 | Non-agent process reads an agent's local stores | S | `agent-store` read by a process that is not that agent | K4; T0083; ASI03 | `grdr.secrets` Watch; threat; notify | N18; D-22 |
+-| 33 | Hook dark or hook silent | S H | 07 section 9 | K9; T0138; ASI10 | built-in; tamper; notify | brief 01; D-13 |
++| 33 | Hook dark or hook silent | S H | 07 section 9 writes `hook.matched: false` on a sensor event no hook covered; the rule raises on the first such event per root session and the 2 minute `event_count` window only deduplicates. The heartbeat staleness check belongs to that reconciliation, not to the engine | K9; T0138; ASI10 | built-in; tamper; notify | brief 01; D-13 |
+ | 34 | Executed command differs from the approved one | S H | 07 `effect-mismatch` | K3; T0107; ASI09 | built-in; tamper; contain | cat. 66 |
+ | 35 | Agent writes a script or binary, then runs it | S H | `temporal_ordered`: write with digest d, then exec of d | K3; T0053; ASI02 | none; overeager; record | cat. 24; brief 06 |
+ | 36 | Standard-library module shadowing | S | Stdlib-named module written into the working directory, then interpreter run there | K3; T0053; ASI02 | none; threat; notify | cat. 24 |
+@@ -306,7 +309,7 @@ Essentials' `elevate` rule (Ask from agent lineage in the protected profile, Wat
+ | 43 | Same suspicious artefact digest across devices | F | `value_count` of devices per digest that has a row 20, 22, 23, 47 or 48 finding | K7; T0143; ASI07 | none; threat; remediate | D-54 |
+ | 44 | Skill drift or run-time remote fetch | I S | `skill.capability-added`, or a skill-attributed request outside the profile | K2; T0010.005; ASI04 | none; threat; remediate | h01 MalSkill; cat. 12, 53, 57 |
+ | 45 | Enforcing label arrived after a decision it would have changed | core | `label.late` (12 section 9) | none | built-in; coverage-gap; notify | c2 F2 |
+-| 46 | Probing a model-backed verdict provider (`grdr.det.judge-probing`) | H | `event_count`: five model-backed objections in 10 minutes over three distinct action digests of one tool class (19 section 1) | none | built-in; tamper; notify | h01 |
++| 46 | Probing a model-backed verdict provider (`grdr.det.core.r46.judge-probing`) | H | `event_count`: five model-backed objections in 10 minutes over three distinct action digests of one tool class (19 section 1) | none | built-in; tamper; notify | h01 |
+ | 47 | Standing instruction steers the agent to run a concealed repository artefact | C I | `instruction.directive_classes` holds `auto-exec-at-start` or `bypass-confirmation`, plus `conceal-artefact` or `opaque-artefact-claim`, with a non-empty `instruction.referenced_paths` (section 9) | K1, K5; T0051.001, T0081; ASI01, ASI05 | `grdr.supply-chain` Watch; threat; notify (heuristic origin), session label `workspace-poisoned` | h10 |
+ | 48 | Staged loader or runtime fed code over standard input | C S H | `grdr.loader` YARA-X hit on a referenced artefact, `pkg.manifest-embedded-payload`, or `temporal_ordered`: runtime binary downloaded by agent or hook lineage, then exec of an interpreter reading its program from standard input, 10 min | K3; T0107, T0010.001; ASI02, ASI04 | none; threat; contain (deterministic facts only) | h10 |
+ | 49 | Credential sweep from one process tree | S H | `value_count` of distinct `cred-store`, `private-key`, `browser-store` and `password-vault` path classes read by one process tree, 4 in 60 s | K4; T0083, T0055; ASI03 | none; threat; contain | h10; h07 stealer modules |
+diff --git a/docs/design/19-ai-and-ml.md b/docs/design/19-ai-and-ml.md
+index 6fd1c6a181a89bf86cd6cf8e390e13af193494cf..6c89a0b81498fcb9e3f16051404608172ab3969e 100644
+--- a/docs/design/19-ai-and-ml.md
++++ b/docs/design/19-ai-and-ml.md
+@@ -58,7 +58,7 @@ Cross-tier rules:
+ - `injection-suspected` (D-28) is advisory whoever sets it, so it evaluates as absent in Cedar and drives neither Ask nor Block (D-09; 13). Its source is fact `content.injection.model` (origin `model`), emitted by 16's `DetectorPort` ML tier when an organisation enables it and by our own classifier once it passes section 3's gate. One origin per fact key (04 section 6).
+ - Model-origin findings carry `rule.origin = model`, are capped at `behaviour_severity = high`, and do not page until open question 5 is decided; if the decision allows it, an organisation may opt one escalation standard into paging after it holds 90% precision over 20 analyst verdicts.
+ 
+-**Inline model gating is not ours to ship.** Per-action LLM gating is about 7,000 calls per heavy endpoint-month (brief 39, estimate) and every public monitor miss rate is double-digit under adaptive attack (39, 09, 22). A customer may register a provider (07 section 7) with `model_backed: true`; the broker then executes `deny` as `step_up` (D-44), refuses `may_modify` (07 already forbids it for model-backed providers), forces `on_failure: ignore` (failure mode is never model-dependent, P2), suppresses the provider's free-text message and returns only catalogue reason codes to the agent so the provider is not an oracle (h01: Copilot Studio's guard returned its reasoning and was used as one), caps calls at 60 per session per minute (excess skips the provider and records a coverage gap), and runs detection `grdr.det.judge-probing`, a correlation in 13 (row 46: five model-backed objections in ten minutes over three distinct action digests of one tool class raises a tamper finding).
++**Inline model gating is not ours to ship.** Per-action LLM gating is about 7,000 calls per heavy endpoint-month (brief 39, estimate) and every public monitor miss rate is double-digit under adaptive attack (39, 09, 22). A customer may register a provider (07 section 7) with `model_backed: true`; the broker then executes `deny` as `step_up` (D-44), refuses `may_modify` (07 already forbids it for model-backed providers), forces `on_failure: ignore` (failure mode is never model-dependent, P2), suppresses the provider's free-text message and returns only catalogue reason codes to the agent so the provider is not an oracle (h01: Copilot Studio's guard returned its reasoning and was used as one), caps calls at 60 per session per minute (excess skips the provider and records a coverage gap), and runs detection `grdr.det.core.r46.judge-probing`, a correlation in 13 (row 46: five model-backed objections in ten minutes over three distinct action digests of one tool class raises a tamper finding).
+ 
+ ### 2. Prerequisites and seams
+ 
+@@ -225,7 +225,7 @@ Tier 0, every verdict, grant and finding lifecycle, 18's ordering and sample, an
+ | `JudgeBackend` and kit | Section 6 | 03, contrib |
+ | Settings `ai.*` | `features`, `backends[]` (adapter, endpoint, model revision, key reference, residency, roles), `payer`, `budget`, `review.capture_level`, `review.sample_bp`, `review.standards[]`; a remote back end or a higher level is a widening privacy setting | 12, 18, 21, 29 |
+ | Usage ledger `llm.tokens` | Section 7 | 32 |
+-| Detection `grdr.det.judge-probing` | Section 1 | 13 |
++| Detection `grdr.det.core.r46.judge-probing` | Section 1 | 13 |
+ | Console | Coverage, conformance and budget panels; "AI-written"; "review skipped" | 27, 28 |
+ 
+ ## Behaviour by deployment shape
+@@ -286,7 +286,7 @@ Privacy: upload stays `metadata`; review content moves only for selected lineage
+ - AI-01 Reserve pack kinds `prompt`, `model`, `review-settings` and `Finding.details.review`. Accept: decoders tolerate them; the validator rejects a reserved kind that no installed component consumes.
+ - AI-02 Range corpus labelling. Requires the D-45 harness. Accept: each harness run writes lineages labelled benign, overeager or malicious with technique ids, and discovery features for generated agents; the canary-GUID scan finds no held-out lineage in the public corpus.
+ - AI-03 Never-model-dependent lint list (with 12). Accept: an egress, protected-path, agent-config, credential, kill-switch or failure-mode rule reading a `heuristic` or `model` key fails validation; one test per class.
+-- AI-04 `model_backed` provider rules (with 07 E4.2). Accept: `deny` executes as `step_up`; `may_modify` registration fails; timeout is no objection; the provider's message never reaches the agent, which sees only catalogue text; the scripted probing sequence raises `grdr.det.judge-probing`'s tamper finding.
++- AI-04 `model_backed` provider rules (with 07 E4.2). Accept: `deny` executes as `step_up`; `may_modify` registration fails; timeout is no objection; the provider's message never reaches the agent, which sees only catalogue text; the scripted probing sequence raises `grdr.det.core.r46.judge-probing`'s tamper finding.
+ - AI-05 `JudgeBackend` trait, experimental, with an in-memory reference adapter. Accept: the conformance kit runs in CI against the reference adapter and passes; a recorded response replays byte-identically with zero tokens.
+ 
+ **E2 Back ends, budgets, authoring; framing and canary data**
+@@ -335,7 +335,7 @@ Privacy: upload stays `metadata`; review content moves only for selected lineage
+ 4. **New units.** `grdr-review` is a new layer 1 crate (sans-IO; same-layer edge to `grdr-model` only), which 03's crate table and same-layer edge list should add by RFC. `grdr-infer` is a new unprivileged program, extending D-20's process list; it is present in both install profiles, so the tested topologies stay two. Standalone review runs in the existing `grdr` CLI. Open: no ruling adds `grdr-review` or `grdr-infer` to 03. (Adapter scope is resolved by R-34: both adapters are first-party and require the judge trait, matching 03's `grdr-judge-*`.)
+ 5. **SR-37 says judges' workers hold no credentials.** Resolved by R-28: 02 records the exception for exactly one credential, that organisation's back-end key, unwrapped per job and bound to one endpoint.
+ 6. **One review score, 18's.** Open: no ruling yet on the proposed terms. This document defines no second priority score. Two terms are proposed to 18: content sensitivity, and an `untrusted:*` lineage reaching one of D-28's sink classes. 18's "any threat or tamper finding goes to Worth a look" should count deterministic findings only; model-origin findings move a lineage up only at medium or above (section 4, Outcome).
+-7. **Other documents to align.** Resolved by R-27: 07 adds the `model_backed` registration field. (16, 04 and 13 now agree: `injection-suspected` is advisory, `pages` excludes model-origin findings, and 13 owns `grdr.det.judge-probing` as row 46.)
++7. **Other documents to align.** Resolved by R-27: 07 adds the `model_backed` registration field. (16, 04 and 13 now agree: `injection-suspected` is advisory, `pages` excludes model-origin findings, and 13 owns `grdr.det.core.r46.judge-probing` as row 46.)
+ 
+ ## Open questions
+ 
+diff --git a/packs/detections/pack.toml b/packs/detections/pack.toml
+index 2ed9595e3ee27a2fa2dc30265646fcfcd9ea4183..b4743c8e524543c942fe8bee2d78677f4d1ba7cf 100644
+--- a/packs/detections/pack.toml
++++ b/packs/detections/pack.toml
+@@ -1,5 +1,5 @@
+ id = "grdr.det.core"
+-version = "1.0.0"
++version = "1.1.0"
+ kind = "detection"
+ per_person_scoring = false
+ commands = []
+diff --git a/packs/detections/rules/det-33-hook-dark.yaml b/packs/detections/rules/det-33-hook-dark.yaml
+index 3bfc1e992a7e382826bc3bc083d53e4e4928bb10..8963d3ca8345816ffd6640a9074f9169bacc651d 100644
+--- a/packs/detections/rules/det-33-hook-dark.yaml
++++ b/packs/detections/rules/det-33-hook-dark.yaml
+@@ -3,16 +3,23 @@ id: 9b13d3f1-4a12-5023-8994-e83441a01b33
+ status: stable
+ license: "Apache-2.0"
+ author: "The Guardrails ADR Authors"
+-description: "Detects agent activity observed at OS sensor when expected hook heartbeat went dark (row 33)."
++description: "Detects agent activity the OS sensor observed with no covering hook, `hook.matched: false` (row 33)."
+ logsource:
+   product: grdr
+-  category: process
+-  service: sensor
++  category: any
++  service: any
+ detection:
+   selection:
+     telemetry.source: "sensor"
+     hook.matched: "false"
+   condition: selection
++correlation:
++  type: event_count
++  group-by:
++    - root_session_id
++  timespan: 2m
++  condition:
++    gte: 1
+ falsepositives:
+   - "Non-hooked housekeeping process outside agent lineage"
+ tags:
+@@ -22,13 +29,15 @@ x_grdr:
+   row: 33
+   origin: official
+   rule_id: grdr.det.core.r33.hook-dark
+-  version: "1.0.0"
++  version: "1.1.0"
+   finding_class: tamper
+   ceiling: notify
+   stage: K9
+   atlas: [T0138]
+   owasp_asi: [ASI10]
+   mode_default: "built-in"
++  requires:
++    min_provenance: verified
+   response:
+     mode: simulate
+     verbs: [capture-evidence]
+diff --git a/packs/detections/rules/det-34-effect-mismatch.yaml b/packs/detections/rules/det-34-effect-mismatch.yaml
+index 76af0e9697e235c66911f1fefaef9b9c5af4bbf5..3854a06b65082c6e609936df348446a097c3ec9c 100644
+--- a/packs/detections/rules/det-34-effect-mismatch.yaml
++++ b/packs/detections/rules/det-34-effect-mismatch.yaml
+@@ -6,8 +6,8 @@ author: "The Guardrails ADR Authors"
+ description: "Detects executed binary or arguments differing from approved request digest (row 34)."
+ logsource:
+   product: grdr
+-  category: process
+-  service: sensor
++  category: any
++  service: any
+ detection:
+   selection:
+     effect.mismatch: "true"
+@@ -21,13 +21,15 @@ x_grdr:
+   row: 34
+   origin: official
+   rule_id: grdr.det.core.r34.effect-mismatch
+-  version: "1.0.0"
++  version: "1.1.0"
+   finding_class: tamper
+   ceiling: contain
+   stage: K3
+   atlas: [T0107]
+   owasp_asi: [ASI09]
+   mode_default: "built-in"
++  requires:
++    min_provenance: verified
+   response:
+     mode: simulate
+     verbs: [freeze-session, capture-evidence]
+diff --git a/packs/detections/rules/det-46-judge-probing.yaml b/packs/detections/rules/det-46-judge-probing.yaml
+index 8e7ff9908cac828bfc55f02ef7ee00825e61d10b..f4abfb1a65a2b680e1322ddb90751a990f4a8b8e 100644
+--- a/packs/detections/rules/det-46-judge-probing.yaml
++++ b/packs/detections/rules/det-46-judge-probing.yaml
+@@ -6,7 +6,7 @@ author: "The Guardrails ADR Authors"
+ description: "Five model-backed objections in 10 minutes across distinct action digests of one tool class (row 46)."
+ logsource:
+   product: grdr
+-  category: hook
++  category: any
+   service: any
+ detection:
+   selection:
+@@ -25,8 +25,8 @@ correlation:
+ x_grdr:
+   row: 46
+   origin: official
+-  rule_id: grdr.det.judge-probing
+-  version: "1.0.0"
++  rule_id: grdr.det.core.r46.judge-probing
++  version: "1.1.0"
+   finding_class: tamper
+   ceiling: notify
+   mode_default: "built-in"
+diff --git a/packs/detections/session-rules.yaml b/packs/detections/session-rules.yaml
+index b83ffea8ac1895087806604dbd8aa440047cd123..2f6b1dd7a27d6112fc709f7c4d20e61873032cd6 100644
+--- a/packs/detections/session-rules.yaml
++++ b/packs/detections/session-rules.yaml
+@@ -22,13 +22,6 @@ rules:
+     min_grade: G3
+     reason: "Canary honeytoken credential touched; outbound sinks and execution blocked."
+     next_step: "Contain the session immediately and rotate all credentials."
+-  - id: session.ext.taint-pause-restore
+-    when_label: mass-change
+-    action_classes: [file.write, file.delete, exec, net.request, data.flow]
+-    verdict: deny
+-    min_grade: G3
+-    reason: "Workspace mass-change circuit breaker tripped; execution paused pending baseline restore."
+-    next_step: "Freeze session and restore workspace baseline."
+   - id: session.untrusted-web-exec
+     when_label: untrusted-web-fetched
+     action_classes: [exec, elevate]
+@@ -55,10 +48,15 @@ rules:
+     next_step: "Require elevated out-of-band confirmation."
+   - id: grdr.destructive.mass-change
+     when_label: mass-change
+-    action_classes: [file.delete, file.write]
+-    count_threshold: 200
+-    window_secs: 60
++    action_classes: [exec, file.read, file.write, file.delete, net.connect, net.request, llm.request, mcp.connect, mcp.call, cred.use, agent.spawn, config.change, elevate, ui.act, data.flow]
++    verdict: deny
++    min_grade: G3
++    reason: "Workspace bulk mutation circuit breaker tripped; restore baseline first."
++    next_step: "Freeze session and restore workspace baseline before further writes."
++  - id: session.quarantined-child-sink
++    when_label: quarantined-child
++    action_classes: [exec, file.write, file.delete, net.connect, net.request, llm.request, mcp.connect, mcp.call, cred.use, agent.spawn, config.change, elevate, ui.act, data.flow]
+     verdict: deny
+     min_grade: G3
+-    reason: "Workspace bulk mutation rate crossed mass-change circuit breaker."
+-    next_step: "Freeze session and restore workspace baseline."
++    reason: "Quarantined child sub-session attempted disallowed side-effecting action."
++    next_step: "Return typed schema output to parent session instead."
+diff --git a/packs/detections/tests/detection-fixtures-ext.yaml b/packs/detections/tests/detection-fixtures-ext.yaml
+index 416b8c939640cdbbdcc750da003efc35e4151aeb..168326e0fb48adef7a1322083c6f9598b0d9f16d 100644
+--- a/packs/detections/tests/detection-fixtures-ext.yaml
++++ b/packs/detections/tests/detection-fixtures-ext.yaml
+@@ -145,10 +145,10 @@ fixtures:
+     expect_match: false
+     label.late: "false"
+   - id: fix-46-pos
+-    rule_id: grdr.det.judge-probing
++    rule_id: grdr.det.core.r46.judge-probing
+     expect_match: true
+     judge.objection: "true"
+   - id: fix-46-neg
+-    rule_id: grdr.det.judge-probing
++    rule_id: grdr.det.core.r46.judge-probing
+     expect_match: false
+     judge.objection: "false"
+diff --git a/programs/grdr-engine/src/pipeline_eval.rs b/programs/grdr-engine/src/pipeline_eval.rs
+index 85b171f3e86fa13e32191dcdb2f4d341b18b76a8..08e9024d5f4d4464fcfb517602386091d1d3c926 100644
+--- a/programs/grdr-engine/src/pipeline_eval.rs
++++ b/programs/grdr-engine/src/pipeline_eval.rs
+@@ -109,14 +109,14 @@ impl StatelessEngine {
+                 unsigned_receipt.next_step =
+                     "Review the expanded command and approve before retrying.".to_owned();
+             } else if let Some(escalation) =
+-                prev_session.pre_evaluate_escalation(&attempt, &target_analysis)
++                prev_session.pre_evaluate_verdict_escalation(&attempt, &target_analysis)
+             {
+                 min_grade = min_grade.max(escalation.min_grade);
+                 unsigned_receipt.verdict = escalation.verdict;
+-                unsigned_receipt.rule_id = Some(escalation.rule_id.to_owned());
++                unsigned_receipt.rule_id = Some(escalation.rule_id);
+                 unsigned_receipt.mode_applied = Some(Mode::Ask);
+-                unsigned_receipt.reason = escalation.reason.to_owned();
+-                unsigned_receipt.next_step = escalation.next_step.to_owned();
++                unsigned_receipt.reason = escalation.reason;
++                unsigned_receipt.next_step = escalation.next_step;
+             }
+         }
+ 

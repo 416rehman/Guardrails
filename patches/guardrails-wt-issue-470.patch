@@ -1,0 +1,1806 @@
+# worktree: E:/guardrails-wt/issue-470
+# branch: fix/470-helm-server-chart-installs
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-470.patch
+diff --git a/.github/workflows/helm-install.yml b/.github/workflows/helm-install.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fb467a13b8becab77fffe632e0dc368757678d9
+--- /dev/null
++++ b/.github/workflows/helm-install.yml
+@@ -0,0 +1,76 @@
++name: helm-install
++
++# Installs the server chart into a kind cluster with one Secret and a hostname and waits for the
++# pod to become Ready, on every change to the chart, the image it runs or the boot settings it
++# renders. A chart that renders but whose pod exits at startup fails here, not at a customer's
++# cluster. The node image and the registry come from security/supply-chain/build-tools.toml.
++
++on:
++  pull_request:
++    paths:
++      - "deploy/helm/**"
++      - "deploy/docker/**"
++      - "deploy/qa/helm-install.sh"
++      - "contracts/server-boot.toml"
++      - "crates/grdr-server-config/**"
++      - "programs/grdr-server/**"
++      - ".github/workflows/helm-install.yml"
++  push:
++    branches: [main]
++    paths:
++      - "deploy/helm/**"
++      - "deploy/docker/**"
++      - "deploy/qa/helm-install.sh"
++      - "contracts/server-boot.toml"
++      - "crates/grdr-server-config/**"
++      - "programs/grdr-server/**"
++      - ".github/workflows/helm-install.yml"
++  workflow_dispatch:
++
++permissions: {}
++
++concurrency:
++  group: helm-install-${{ github.event.pull_request.number || github.ref }}
++  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
++
++jobs:
++  embedded:
++    name: Server chart installs and starts (embedded)
++    runs-on: ubuntu-26.04
++    timeout-minutes: 60
++    permissions:
++      contents: read
++    defaults:
++      run:
++        shell: bash
++    steps:
++      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
++        with:
++          egress-policy: audit
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++      - id: toolchain
++        uses: $/.github/actions/tree-paths
++        with:
++          install: "false"
++      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
++        shell: bash
++        env:
++          CHANNEL: ${{ steps.toolchain.outputs.channel }}
++        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
++      - id: node
++        uses: $/.github/actions/pins
++        with:
++          tool: kind-node
++          keys: image
++      - id: registry
++        uses: $/.github/actions/pins
++        with:
++          tool: registry
++          keys: image
++      - name: Install the chart and wait for the pod to become Ready
++        env:
++          KIND_NODE_IMAGE: ${{ steps.node.outputs.image }}
++          REGISTRY_IMAGE: ${{ steps.registry.outputs.image }}
++        run: deploy/qa/helm-install.sh
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index fadcb259564f246e74964a395aa3d354fed30b34..bad67a89597bcefe34b80b65d5fa4c5295cd1915 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -82,6 +82,7 @@ jobs:
+           python3 -I -B deploy/release/release_tools.py check-fuzz-parity --targets security/fuzz-targets.toml --build-script .clusterfuzzlite/build.sh
+           python3 -I -B deploy/release/test_release_tools.py -v
+           python3 -I -B deploy/release/test_ceremony_tools.py -v
++          python3 -I -B deploy/release/test_chart_tools.py -v
+           python3 -I -B deploy/release/ceremony_tools.py check-committed
+           python3 -I -B deploy/release/ceremony_tools.py check-workflows
+           python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
+@@ -446,8 +447,8 @@ jobs:
+           python3 -I -B deploy/release/release_tools.py check-grype-report --report grype-fips.json
+           if command -v helm >/dev/null 2>&1; then
+             mkdir -p helm-out
+-            helm lint deploy/helm/grdr-server --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
+-            helm lint deploy/helm/grdr-node-sensor --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
++            helm lint deploy/helm/grdr-server
++            helm lint deploy/helm/grdr-node-sensor
+             helm package deploy/helm/grdr-server --destination helm-out
+             helm package deploy/helm/grdr-node-sensor --destination helm-out
+           fi
+diff --git a/.github/workflows/verify.yml b/.github/workflows/verify.yml
+index b3f33465fc0690aea20e829099605956070820e4..dfa6186a58c5e91e9f4d0d0a281d3e92c732f0f2 100644
+--- a/.github/workflows/verify.yml
++++ b/.github/workflows/verify.yml
+@@ -516,14 +516,21 @@ jobs:
+       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+       - name: Fetch main for licence diff baseline
+         run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
++      - id: kubeconform
++        uses: $/.github/actions/pins
++        with:
++          tool: kubeconform
++          keys: image
+       - name: Run architecture, licence, and Helm checks
++        env:
++          KUBECONFORM: docker run --rm -i ${{ steps.kubeconform.outputs.image }}
+         run: |
+           node scripts/check-architecture.mjs
+           node scripts/licence-lint.mjs
+-          if command -v helm >/dev/null 2>&1; then
+-            helm lint deploy/helm/grdr-server --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
+-            helm lint deploy/helm/grdr-node-sensor --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
+-          fi
++          helm lint deploy/helm/grdr-server
++          helm lint deploy/helm/grdr-node-sensor
++          node scripts/verify-helm-kubeconform.mjs
++          python3 -I -B deploy/qa/test_helm_server_chart.py -v
+ 
+   cargo-vet-and-unsafe:
+     needs: plan
+diff --git a/deploy/airgap/README.md b/deploy/airgap/README.md
+index 521fc72458a7f67f1bda62a58b81f68aa83e7308..0f59a6ae176bc4499dab81518bacb7de2ad53d92 100644
+--- a/deploy/airgap/README.md
++++ b/deploy/airgap/README.md
+@@ -10,7 +10,7 @@ This directory contains offline air-gap distribution and site-mirror configurati
+ - `k3s-import-images.sh`: Offline `k3s`/`RKE2` containerd archive staging script requiring a signed `images.sha256` manifest (`.sigstore.json` via `grdr verify-artefact` or `.asc`/`.gpg` via `gpgv`), strict filename allowlisting (`.tar`, `.tar.gz`, `.tgz`, `.oci.tar`, `.tar.zst`), zero extra unmanifested archives, and symlink rejection.
+ - `terraform-mirror.tfrc`: Filesystem provider mirror configuration forbidding outbound registry lookups (`direct { exclude = ["*/*"] }`).
+ 
+-Before deploying with Zarf, set the site's HTTPS Console origin with `GRDR_CONSOLE_ORIGIN`. Provide existing Secrets in the `guardrails` namespace through `GRDR_CONSOLE_SECRET` (`api-token` and `enroll-token`), `GRDR_OPERATOR_SECRET` (`operator-token`), and `GRDR_DATABASE_SECRET` (`database-url` with `sslmode=verify-full`). Put the site's private CA bundle in the `grdr-airgap-ca` ConfigMap under the `ca.crt` key.
++Before deploying with Zarf, set the site's HTTPS Console origin with `GRDR_CONSOLE_ORIGIN`. Provide existing Secrets in the `guardrails` namespace through `GRDR_SERVER_SECRET` (`api-token`, `enroll-token` and `operator-token`) and `GRDR_DATABASE_SECRET` (`database-url` with `sslmode=verify-full`). Put the site's private CA bundle in the `grdr-airgap-ca` ConfigMap under the `ca.crt` key.
+ 
+ ## CLI Workflow Summary
+ 
+diff --git a/deploy/airgap/values-airgap.yaml b/deploy/airgap/values-airgap.yaml
+index 2b4f820fe0d105b89b9d4871959773a942386dde..e9bb1988bfe4f46cc68d9fd1ed4c34d44ef740e8 100644
+--- a/deploy/airgap/values-airgap.yaml
++++ b/deploy/airgap/values-airgap.yaml
+@@ -6,6 +6,8 @@
+ global:
+   imageRegistry: "registry.site.internal:5000/416rehman"
+ 
++profile: "ha"
++
+ image:
+   repository: "grdr-server"
+   digest: ""
+diff --git a/deploy/airgap/zarf.yaml b/deploy/airgap/zarf.yaml
+index 1590e49f5d9eee35719ae07513484ebafb67edc6..11a15eeee4f9947cedde8072fc10b1a05c41c628 100644
+--- a/deploy/airgap/zarf.yaml
++++ b/deploy/airgap/zarf.yaml
+@@ -32,11 +32,8 @@ variables:
+   - name: GRDR_CONSOLE_ORIGIN
+     description: HTTPS Console origin served by the site's reverse proxy
+     prompt: true
+-  - name: GRDR_CONSOLE_SECRET
+-    description: Existing Secret with the Console API and enrolment tokens
+-    prompt: true
+-  - name: GRDR_OPERATOR_SECRET
+-    description: Existing Secret with the Operator token
++  - name: GRDR_SERVER_SECRET
++    description: Existing Secret with the api-token, enroll-token and operator-token keys
+     prompt: true
+   - name: GRDR_DATABASE_SECRET
+     description: Existing Secret with the PostgreSQL connection URI using sslmode=verify-full
+@@ -101,10 +98,8 @@ components:
+             path: image.digest
+           - name: GRDR_CONSOLE_ORIGIN
+             path: publicUrl
+-          - name: GRDR_CONSOLE_SECRET
+-            path: secrets.bootstrapExistingSecret
+-          - name: GRDR_OPERATOR_SECRET
+-            path: operator.existingSecret
++          - name: GRDR_SERVER_SECRET
++            path: existingSecret
+           - name: GRDR_DATABASE_SECRET
+             path: storage.database.existingSecret
+     images:
+diff --git a/deploy/helm/README.md b/deploy/helm/README.md
+index 1e31639c98c35d663f7a1f72f82e5309dc9cdb69..78ead0ac7a67799bf1ae7e3bbf94aa4b56133581 100644
+--- a/deploy/helm/README.md
++++ b/deploy/helm/README.md
+@@ -8,12 +8,13 @@ Platform teams who run the server or the Linux node sensor in a cluster.
+ 
+ ## Charts
+ 
+-- [`grdr-server`](grdr-server/): the server. It has a Console service, a separate Operator service, an optional ingress for each, a pod disruption budget when more than one replica runs, an optional autoscaler and network policies. The default profile is `ha` with one replica, upgraded with the `Recreate` strategy so the old server pod stops before the new one starts. The chart refuses to render when:
++- [`grdr-server`](grdr-server/): the server. It has a Console service, a separate Operator service, an optional ingress for each, a pod disruption budget when more than one replica runs, an optional autoscaler and network policies. The default profile is `embedded`: one server pod with a volume of its own and no database. The `ha` and `distributed` profiles run one replica, upgraded with the `Recreate` strategy so the old server pod stops before the new one starts. The chart refuses to render when:
+   - `replicaCount` is above 1, `autoscaling.enabled` is set, or `upgrade.strategy` is `RollingUpdate` (which can run the new pod beside the stopping one) for a profile that `[platform.replica_safe]` in `contracts/support.toml` does not mark safe for several replicas. No profile is marked safe yet: replicas do not share all their state, so a second one would overwrite the first one's records ([server profiles](../../docs/product/operate/server-profiles.md#server-replicas)),
+-  - `image.digest` is empty, all zeros or not a SHA-256 digest (images are pinned by digest, never by tag),
+-  - `operator.existingSecret` is not set while the Operator plane is on,
+-  - `secrets.bootstrapExistingSecret` is not set for the Console listener,
++  - `image.digest` is empty, all zeros or not a SHA-256 digest (images are pinned by digest, never by tag). The charts in a release carry their image digest; a chart taken from the source tree has none, so set `image.digest`,
++  - `existingSecret` is not set,
+   - `storage.database.existingSecret` is not set for the `ha` and `distributed` profiles,
++  - `networkPolicy.allowEgressNamespaces` and `networkPolicy.allowEgressCidrs` are both empty for the `ha` and `distributed` profiles while the network policy is on (the server could not reach PostgreSQL),
++  - an enabled Operator ingress has neither `operator.ingress.allowCidrs` nor `operator.ingress.allowNamespaces`,
+   - an enabled plane has no TLS Secret containing `tls.crt` and `tls.key`,
+   - an Ingress is missing its hostname, public TLS Secret or upstream TLS Secret (`proxyTlsExistingSecret`),
+   - `storage.nats.url` is missing or is not a `tls://host:port` address for `distributed`,
+@@ -40,16 +41,15 @@ Render a chart to check your values:
+ 
+ ```sh
+ helm template grdr deploy/helm/grdr-server \
+-  --set image.digest=sha256:<64 hex digits of your image> \
+   --set publicUrl=https://grdr.example.internal \
+-  --set secrets.bootstrapExistingSecret=<console credentials secret> \
++  --set existingSecret=<server secret> \
+   --set secrets.tlsExistingSecret=<console TLS secret> \
+-  --set operator.existingSecret=<secret> \
+-  --set operator.tlsExistingSecret=<operator TLS secret> \
+-  --set storage.database.existingSecret=<secret>
++  --set operator.tlsExistingSecret=<operator TLS secret>
+ ```
+ 
+-Get the image digest from the release manifest for the version you install. Create the Secrets in the cluster first. Put separate `api-token` and `enroll-token` values in the Console credentials Secret, and a distinct `operator-token` in the Operator credentials Secret. Put the application DSN in the database Secret's `database-url` key and the migration owner DSN in its `migration-url` key. Give the application role read access to the migration ledger and the privileges required for the application tables.
++Create the Secrets in the cluster first. The server Secret holds three distinct values under these keys: `api-token` (Console sign-in), `enroll-token` (the secret machines use to join) and `operator-token` (Operator plane sign-in, needed while `operator.enabled` is true). The chart maps each key to the variable the server reads. A chart from a release already carries the image digest; with a chart from the source tree, add `--set image.digest=sha256:<digest of your image from release-manifest.json>`.
++
++For `ha` and `distributed`, also set `profile`, `storage.database.existingSecret` and where the server may connect (`networkPolicy.allowEgressNamespaces` or `networkPolicy.allowEgressCidrs`). Put the application DSN in the database Secret's `database-url` key and the migration owner DSN in its `migration-url` key. Give the application role read access to the migration ledger and the privileges required for the application tables.
+ 
+ The chart can use each Ingress TLS Secret as its HTTPS backend identity when a separate backend Secret is omitted. For an enabled Ingress, set `ingress.proxyTlsExistingSecret` or `operator.ingress.proxyTlsExistingSecret` to a Secret containing `ca.crt` for the corresponding backend identity. The backend certificate must cover that Ingress hostname. The chart configures ingress-nginx to verify the backend name and CA over TLS 1.3. With another controller, configure equivalent backend verification or use the chart's Services with your own routes.
+ 
+@@ -61,6 +61,10 @@ For HA and Distributed, create the outbox Secret with a data entry named `key` c
+ 
+ To check every chart and the cases that must fail, run `node scripts/verify-deploy-artifacts.mjs`.
+ 
++## Release digest
++
++`python3 -I -B deploy/release/release_tools.py stamp-chart-digests --manifest release-manifest.json` writes each chart's `image.digest` from the `oci_digest` of its component in the release manifest (the charts and components are listed in `deploy/release/components.toml`). It changes no chart unless every digest is present and valid. Run it before `helm package`.
++
+ ## Status
+ 
+ Metrics are disabled in the chart values; they stay off until the server exposes a metrics listener, which it does not do yet.
+diff --git a/deploy/helm/grdr-node-sensor/templates/_helpers.tpl b/deploy/helm/grdr-node-sensor/templates/_helpers.tpl
+index ef12e2702fd5607cc324bb8f9e65ededa1a19119..b2e73d1e5ee106adb250fa727273e61fc37a530e 100644
+--- a/deploy/helm/grdr-node-sensor/templates/_helpers.tpl
++++ b/deploy/helm/grdr-node-sensor/templates/_helpers.tpl
+@@ -44,7 +44,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
+ {{- define "grdr-node-sensor.image" -}}
+ {{- $zero := "sha256:0000000000000000000000000000000000000000000000000000000000000000" -}}
+ {{- if or (not .Values.image.digest) (eq .Values.image.digest $zero) -}}
+-{{- fail "grdr-node-sensor image.digest must be a valid non-zero sha256 digest (D-59)" -}}
++{{- fail "grdr-node-sensor image.digest is not set: install the chart from a release, which carries the image digest, or set image.digest to the sha256 digest from release-manifest.json (D-59)" -}}
+ {{- end -}}
+ {{- printf "%s/%s@%s" (.Values.global.imageRegistry | trimSuffix "/") .Values.image.repository .Values.image.digest -}}
+ {{- end -}}
+diff --git a/deploy/helm/grdr-node-sensor/values.schema.json b/deploy/helm/grdr-node-sensor/values.schema.json
+index 5c4cec0a7970b5f5a2f4e0fb4124aa6636afde17..04bda5447c3fcc788a8711015dec3d25f8a888bc 100644
+--- a/deploy/helm/grdr-node-sensor/values.schema.json
++++ b/deploy/helm/grdr-node-sensor/values.schema.json
+@@ -30,7 +30,7 @@
+         "repository": { "type": "string", "minLength": 1 },
+         "digest": {
+           "type": "string",
+-          "pattern": "^sha256:[0-9a-f]{64}$",
++          "pattern": "^(sha256:[0-9a-f]{64})?$",
+           "not": {
+             "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+           }
+diff --git a/deploy/helm/grdr-node-sensor/values.yaml b/deploy/helm/grdr-node-sensor/values.yaml
+index 1516950875d2fc3e093fe618419315a55efecbac..0f067f4cd6e90caa357f83e8210636a51fd6ffa9 100644
+--- a/deploy/helm/grdr-node-sensor/values.yaml
++++ b/deploy/helm/grdr-node-sensor/values.yaml
+@@ -1,5 +1,7 @@
+ # Default values for grdr-node-sensor (docs/design/10, docs/design/24 section 6).
+-# Deploy in its own dedicated namespace (e.g. grdr-sensor) with a non-zero immutable image.digest.
++# Deploy in its own dedicated namespace (e.g. grdr-sensor).
++# The release stamps image.digest from release-manifest.json into the packaged chart. A chart
++# taken from the source tree has none: set image.digest to the digest of the release you install.
+ 
+ global:
+   imageRegistry: "ghcr.io/416rehman"
+diff --git a/deploy/helm/grdr-server/templates/_helpers.tpl b/deploy/helm/grdr-server/templates/_helpers.tpl
+index b941b08ec8d54c0e8db8f6e8344bcc8048c5cc1f..802e3166bc5b9272c2062fe9b525efb7c4e414db 100644
+--- a/deploy/helm/grdr-server/templates/_helpers.tpl
++++ b/deploy/helm/grdr-server/templates/_helpers.tpl
+@@ -44,7 +44,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
+ {{- define "grdr-server.image" -}}
+ {{- $zero := "sha256:0000000000000000000000000000000000000000000000000000000000000000" -}}
+ {{- if or (not .Values.image.digest) (eq .Values.image.digest $zero) -}}
+-{{- fail "grdr-server image.digest must be a valid non-zero sha256 digest (D-59)" -}}
++{{- fail "grdr-server image.digest is not set: install the chart from a release, which carries the image digest, or set image.digest to the sha256 digest from release-manifest.json (D-59)" -}}
+ {{- end -}}
+ {{- printf "%s/%s@%s" (.Values.global.imageRegistry | trimSuffix "/") .Values.image.repository .Values.image.digest -}}
+ {{- end -}}
+@@ -76,8 +76,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
+ {{- if or (eq (int .Values.probes.port) (int .Values.service.targetPort)) (eq (int .Values.probes.port) (int .Values.operator.listenPort)) (and .Values.metrics.enabled (eq (int .Values.probes.port) (int .Values.metrics.port))) -}}
+ {{- fail "probes.port must be distinct from the API, operator, and metrics ports" -}}
+ {{- end -}}
+-{{- if and .Values.operator.enabled (not (trim .Values.operator.existingSecret)) -}}
+-{{- fail "operator.existingSecret must be set when operator.enabled is true" -}}
++{{- if not (trim .Values.existingSecret) -}}
++{{- fail "set existingSecret to a Secret with the keys api-token, enroll-token and, while operator.enabled is true, operator-token" -}}
+ {{- end -}}
+ {{- if and (ne .Values.profile "embedded") (not (trim .Values.storage.database.existingSecret)) -}}
+ {{- fail "storage.database.existingSecret must be set for ha and distributed profiles" -}}
+@@ -131,8 +131,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
+ {{- if and (trim .Values.publicUrl) (eq $publicHost $opHost) -}}
+ {{- fail "D-70 violation: publicUrl must use a hostname distinct from operator.ingress.host" -}}
+ {{- end -}}
+-{{- if not .Values.operator.ingress.allowCidrs -}}
+-{{- fail "operator.ingress.allowCidrs must not be empty when operator.ingress.enabled is true" -}}
++{{- if and (not .Values.operator.ingress.allowCidrs) (not .Values.operator.ingress.allowNamespaces) -}}
++{{- fail "set operator.ingress.allowCidrs or operator.ingress.allowNamespaces when operator.ingress.enabled is true" -}}
+ {{- end -}}
+ {{- if not (trim .Values.operator.ingress.proxyTlsExistingSecret) -}}
+ {{- fail "set operator.ingress.proxyTlsExistingSecret to verify the Operator HTTPS backend" -}}
+@@ -150,8 +150,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
+ {{- if and .Values.operator.enabled (not (include "grdr-server.operatorTlsSecret" .)) -}}
+ {{- fail "set operator.tlsExistingSecret or operator.ingress.tls.secretName for Operator HTTPS" -}}
+ {{- end -}}
+-{{- if not (trim .Values.secrets.bootstrapExistingSecret) -}}
+-{{- fail "set secrets.bootstrapExistingSecret with api-token and enroll-token for the Console listener" -}}
++{{- if and .Values.networkPolicy.enabled (ne .Values.profile "embedded") (not .Values.networkPolicy.allowEgressNamespaces) (not .Values.networkPolicy.allowEgressCidrs) -}}
++{{- fail "set networkPolicy.allowEgressNamespaces or networkPolicy.allowEgressCidrs so the server can reach PostgreSQL, or set networkPolicy.enabled to false" -}}
+ {{- end -}}
+ {{- end -}}
+ 
+diff --git a/deploy/helm/grdr-server/templates/_podspec.tpl b/deploy/helm/grdr-server/templates/_podspec.tpl
+index aac4636fcfc569bd349bb943e12045697c9f0001..eb81353a118146edb6c9798f4d0f1ee28b30b4eb 100644
+--- a/deploy/helm/grdr-server/templates/_podspec.tpl
++++ b/deploy/helm/grdr-server/templates/_podspec.tpl
+@@ -282,23 +282,21 @@ volumes:
+ {{- end -}}
+ 
+ {{- define "grdr-server.bootEnv" -}}
+-{{- if (trim .Values.secrets.bootstrapExistingSecret) }}
+ - name: GRDR_API_TOKEN
+   valueFrom:
+     secretKeyRef:
+-      name: {{ trim .Values.secrets.bootstrapExistingSecret }}
++      name: {{ trim .Values.existingSecret }}
+       key: api-token
+ - name: GRDR_ENROLL_TOKEN
+   valueFrom:
+     secretKeyRef:
+-      name: {{ trim .Values.secrets.bootstrapExistingSecret }}
++      name: {{ trim .Values.existingSecret }}
+       key: enroll-token
+-{{- end }}
+-{{- if and .Values.operator.enabled (trim .Values.operator.existingSecret) }}
++{{- if .Values.operator.enabled }}
+ - name: GRDR_OPERATOR_TOKEN
+   valueFrom:
+     secretKeyRef:
+-      name: {{ trim .Values.operator.existingSecret }}
++      name: {{ trim .Values.existingSecret }}
+       key: operator-token
+ {{- end }}
+ {{- if (trim .Values.storage.database.existingSecret) }}
+diff --git a/deploy/helm/grdr-server/templates/ingress-operator.yaml b/deploy/helm/grdr-server/templates/ingress-operator.yaml
+index 24f71dba0a9a1b56979b8b8ed46bab95a477ea16..5055924e3a3eebb410c39be67f8503e8585bda10 100644
+--- a/deploy/helm/grdr-server/templates/ingress-operator.yaml
++++ b/deploy/helm/grdr-server/templates/ingress-operator.yaml
+@@ -11,8 +11,10 @@ metadata:
+   annotations:
+     {{- $cidrs := join "," .Values.operator.ingress.allowCidrs -}}
+     {{- $annotations := include "grdr-server.backendTlsAnnotations" (dict "host" .Values.operator.ingress.host "secret" .Values.operator.ingress.proxyTlsExistingSecret "namespace" .Release.Namespace) | fromYaml -}}
+-    {{- $_ := set $annotations "nginx.ingress.kubernetes.io/whitelist-source-range" $cidrs -}}
+-    {{- $_ := set $annotations "haproxy.org/allow-list" $cidrs -}}
++    {{- if $cidrs -}}
++      {{- $_ := set $annotations "nginx.ingress.kubernetes.io/whitelist-source-range" $cidrs -}}
++      {{- $_ := set $annotations "haproxy.org/allow-list" $cidrs -}}
++    {{- end -}}
+     {{- with (trim .Values.operator.clientCA.existingSecret) -}}
+       {{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-tls-secret" (printf "%s/%s" $.Release.Namespace .) -}}
+       {{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-tls-verify-client" "on" -}}
+diff --git a/deploy/helm/grdr-server/values.schema.json b/deploy/helm/grdr-server/values.schema.json
+index 194399d53b645f29dd82a4cf6a091167afd81d99..5d9201f198cf758c2e087b71d79559b3969d4217 100644
+--- a/deploy/helm/grdr-server/values.schema.json
++++ b/deploy/helm/grdr-server/values.schema.json
+@@ -7,6 +7,7 @@
+     "global",
+     "image",
+     "profile",
++    "existingSecret",
+     "replicaCount",
+     "upgrade",
+     "serviceAccount",
+@@ -57,7 +58,7 @@
+         "repository": { "type": "string", "minLength": 1 },
+         "digest": {
+           "type": "string",
+-          "pattern": "^sha256:[0-9a-f]{64}$",
++          "pattern": "^(sha256:[0-9a-f]{64})?$",
+           "not": {
+             "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+           }
+@@ -77,6 +78,7 @@
+     "nameOverride": { "type": "string" },
+     "fullnameOverride": { "type": "string" },
+     "profile": { "type": "string", "enum": ["embedded", "ha", "distributed"] },
++    "existingSecret": { "type": "string" },
+     "publicUrl": { "type": "string", "pattern": "^(|https://[^/?#@\\s]+/?)$" },
+     "replicaCount": { "type": "integer", "minimum": 1 },
+     "upgrade": {
+@@ -166,7 +168,7 @@
+     "operator": {
+       "type": "object",
+       "additionalProperties": false,
+-      "required": ["enabled", "listenPort", "service", "ingress", "clientCA", "existingSecret"],
++      "required": ["enabled", "listenPort", "service", "ingress", "clientCA"],
+       "properties": {
+         "enabled": { "type": "boolean" },
+         "listenPort": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+@@ -219,8 +221,7 @@
+           "required": ["existingSecret"],
+           "properties": { "existingSecret": { "type": "string" } }
+         },
+-        "tlsExistingSecret": { "type": "string" },
+-        "existingSecret": { "type": "string" }
++        "tlsExistingSecret": { "type": "string" }
+       }
+     },
+     "metrics": {
+@@ -304,9 +305,8 @@
+     "secrets": {
+       "type": "object",
+       "additionalProperties": false,
+-      "required": ["bootstrapExistingSecret", "tlsExistingSecret", "privateCAConfigMap"],
++      "required": ["tlsExistingSecret", "privateCAConfigMap"],
+       "properties": {
+-        "bootstrapExistingSecret": { "type": "string" },
+         "tlsExistingSecret": { "type": "string" },
+         "privateCAConfigMap": { "type": "string" },
+         "outboxExistingSecret": { "type": "string" }
+diff --git a/deploy/helm/grdr-server/values.yaml b/deploy/helm/grdr-server/values.yaml
+index 02d0e1d171e564d7c2622d59a603bf6e66931a78..6bff7f3d3435d1d6acf0aa0c4f65ad6afcd6b410 100644
+--- a/deploy/helm/grdr-server/values.yaml
++++ b/deploy/helm/grdr-server/values.yaml
+@@ -1,5 +1,6 @@
+ # Default values for grdr-server (docs/design/24 section 6, D-70).
+-# Supply a non-zero immutable image.digest from release-manifest.json at install/render time.
++# The release stamps image.digest from release-manifest.json into the packaged chart. A chart
++# taken from the source tree has none: set image.digest to the digest of the release you install.
+ 
+ global:
+   imageRegistry: "ghcr.io/416rehman"
+@@ -13,8 +14,15 @@ imagePullSecrets: []
+ nameOverride: ""
+ fullnameOverride: ""
+ 
+-# Deployment profile: embedded | ha | distributed
+-profile: "ha"
++# Deployment profile: embedded | ha | distributed. embedded keeps its state on a volume of its own
++# and needs no database; ha and distributed need PostgreSQL (storage.database.existingSecret).
++profile: "embedded"
++
++# Secret holding the server's credentials, one key each:
++#   api-token       Console sign-in
++#   enroll-token    the secret machines use to join
++#   operator-token  Operator plane sign-in (needed while operator.enabled is true)
++existingSecret: ""
+ 
+ # Public Console origin. A configured Console ingress supplies its HTTPS origin when empty.
+ publicUrl: ""
+@@ -87,10 +95,8 @@ operator:
+     enabled: false
+     className: ""
+     host: ""
+-    allowCidrs:
+-      - "10.0.0.0/8"
+-      - "172.16.0.0/12"
+-      - "192.168.0.0/16"
++    # Required when the Operator ingress is enabled: name the source networks or namespaces.
++    allowCidrs: []
+     allowNamespaces: []
+     proxyTlsExistingSecret: ""
+     annotations: {}
+@@ -100,7 +106,6 @@ operator:
+   clientCA:
+     existingSecret: ""
+   tlsExistingSecret: ""
+-  existingSecret: ""
+ 
+ metrics:
+   # Keep disabled until grdr-server exposes the --metrics-bind :9090 listener.
+@@ -136,7 +141,6 @@ storage:
+     existingSecret: ""
+ 
+ secrets:
+-  bootstrapExistingSecret: ""
+   tlsExistingSecret: ""
+   privateCAConfigMap: ""
+   outboxExistingSecret: ""
+@@ -155,11 +159,10 @@ autoscaling:
+ networkPolicy:
+   enabled: true
+   allowIngressFromNamespaces: []
++  # Where the server may connect (PostgreSQL, NATS, the object store). Required for the ha and
++  # distributed profiles while the policy is enabled.
+   allowEgressNamespaces: []
+-  allowEgressCidrs:
+-    - "10.0.0.0/8"
+-    - "172.16.0.0/12"
+-    - "192.168.0.0/16"
++  allowEgressCidrs: []
+ 
+ resources:
+   requests:
+diff --git a/deploy/qa/README.md b/deploy/qa/README.md
+index 0f9b64174327e6328a6dce193e51a498a563256f..01ab06c9d7d1b3330a39c4e69d3a6d3405ac8c05 100644
+--- a/deploy/qa/README.md
++++ b/deploy/qa/README.md
+@@ -10,11 +10,13 @@ Contributors and release engineers. The GitHub workflows `lab.yml` and `install-
+ 
+ - `run_slice0_lab.py` and `jobs/e2e-slice0.toml`: the first end-to-end check on Linux, macOS and Windows. It builds the real binaries, installs the hook, confirms risky actions are blocked, sends data to an embedded server and restores the agent's settings byte for byte. `jobs/selftest.toml` and `jobs/selftest-fail.toml` check the lab runner itself (tool versions, and a job that must fail).
+ - `run-slice0-e2e.sh`, `Dockerfile`, `Dockerfile.dockerignore` and `docker-compose.yml`: the same check inside containers (a server container and an endpoint container; the `Dockerfile` also has a browser test stage).
++- `helm-install.sh`: installs the server chart into a kind cluster with one Secret and a hostname, and waits for the pod to become Ready. The `helm-install` workflow runs it.
+ - `run-airgap-s31.sh`: runs the air-gap conformance test, checks that isolated mode refuses destinations outside its allow-list, then builds an air-gap bundle and verifies it offline.
+ - `smoke_cell.py`: the build, install, choose and uninstall steps for the matrix in [`../smoke.toml`](../smoke.toml).
+ - `linux_user_install.py` and `containers/systemd-*.Containerfile`: container verification of the signed Linux user install script (`ubuntu-26.04`, `debian-13`, `fedora`) covering install, `systemd --user` activation, `grdr status`, upgrade re-run, `--uninstall` restoration, tampered archive/bundle rejection, and root refusal.
+ - `dast_start.py`: builds the web apps and the server and starts an embedded server for the security scan configured in [`../ci`](../ci/).
+ - `test_deploy_manifests.py`: unit tests for the packaging, container and Helm files.
++- `test_helm_server_chart.py`: renders the server chart and checks that its defaults lint, that one Secret carries every credential the server reads, and the cases that must not render.
+ - `vm/`: scripts for virtual machines: `vmware-e2e.ps1` (Windows 11, Ubuntu, Rocky and an EDR (endpoint detection and response) test machine, with a snapshot to roll back to), `wsl-e2e.ps1`, `linux-guest-e2e.sh` and `win-guest-e2e.ps1`.
+ 
+ ## Use it
+diff --git a/deploy/qa/helm-install.sh b/deploy/qa/helm-install.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..21dd8ffc164f258f27b515e65b1410f0f48b1e92
+--- /dev/null
++++ b/deploy/qa/helm-install.sh
+@@ -0,0 +1,101 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: The Guardrails ADR Authors
++#
++# Installs the server chart into a kind cluster the way a cluster administrator does, with one
++# Secret and a hostname, and waits for the pod to become Ready. It builds the server image, pushes
++# it to a local registry so the chart can pin it by digest, and removes the cluster and the
++# registry when it ends.
++#
++# Needs docker, kind, kubectl, helm and openssl, and the pinned images in KIND_NODE_IMAGE and
++# REGISTRY_IMAGE (security/supply-chain/build-tools.toml). Run it from the repository root.
++
++set -euo pipefail
++
++: "${KIND_NODE_IMAGE:?set KIND_NODE_IMAGE to the pinned kind node image}"
++: "${REGISTRY_IMAGE:?set REGISTRY_IMAGE to the pinned registry image}"
++
++cluster=grdr-chart
++registry=grdr-chart-registry
++registry_port=5001
++namespace=grdr
++release=grdr
++console_host=grdr.example.invalid
++operator_host="${release}-operator"
++pod_appears_timeout=60
++ready_timeout=300s
++work="$(mktemp -d)"
++
++cleanup() {
++  kind delete cluster --name "$cluster" > /dev/null 2>&1 || true
++  docker rm -f "$registry" > /dev/null 2>&1 || true
++  rm -rf "$work"
++}
++trap cleanup EXIT
++
++issue_cert() {
++  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
++    -subj "/CN=$2" -addext "subjectAltName=DNS:$2" -addext "basicConstraints=critical,CA:FALSE" \
++    -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=serverAuth" \
++    -keyout "$work/$1.key" -out "$work/$1.crt" 2> /dev/null
++}
++
++dump_pod_state() {
++  kubectl --namespace "$namespace" get pods,events --output wide || true
++  kubectl --namespace "$namespace" describe pods || true
++  for pod in $(kubectl --namespace "$namespace" get pods --output name); do
++    kubectl --namespace "$namespace" logs "$pod" --all-containers --prefix || true
++  done
++}
++
++echo "Building the server image"
++docker build --platform linux/amd64 --file deploy/docker/Containerfile.server \
++  --tag "localhost:${registry_port}/grdr-server:ci" .
++
++echo "Creating the cluster and its registry"
++docker run --detach --publish "127.0.0.1:${registry_port}:5000" --name "$registry" "$REGISTRY_IMAGE" > /dev/null
++kind create cluster --name "$cluster" --image "$KIND_NODE_IMAGE" --wait 180s
++docker network connect kind "$registry"
++for node in $(kind get nodes --name "$cluster"); do
++  docker exec "$node" mkdir -p "/etc/containerd/certs.d/localhost:${registry_port}"
++  printf '[host."http://%s:5000"]\n' "$registry" |
++    docker exec --interactive "$node" sh -c "cat > /etc/containerd/certs.d/localhost:${registry_port}/hosts.toml"
++done
++
++docker push "localhost:${registry_port}/grdr-server:ci" > /dev/null
++image_ref="$(docker inspect --format '{{index .RepoDigests 0}}' "localhost:${registry_port}/grdr-server:ci")"
++digest="${image_ref#*@}"
++echo "Pushed grdr-server at ${digest}"
++
++echo "Creating the Secrets"
++issue_cert console "$console_host"
++issue_cert operator "$operator_host"
++kubectl create namespace "$namespace"
++kubectl --namespace "$namespace" create secret generic "$release" \
++  --from-literal=api-token="$(openssl rand -hex 32)" \
++  --from-literal=enroll-token="$(openssl rand -hex 32)" \
++  --from-literal=operator-token="$(openssl rand -hex 32)"
++for plane in console operator; do
++  kubectl --namespace "$namespace" create secret tls "${release}-${plane}-tls" \
++    --cert "$work/${plane}.crt" --key "$work/${plane}.key"
++done
++
++echo "Installing the chart"
++helm install "$release" deploy/helm/grdr-server --namespace "$namespace" \
++  --set fullnameOverride="$release" \
++  --set global.imageRegistry="localhost:${registry_port}" \
++  --set image.digest="$digest" \
++  --set publicUrl="https://${console_host}" \
++  --set existingSecret="$release" \
++  --set secrets.tlsExistingSecret="${release}-console-tls" \
++  --set operator.tlsExistingSecret="${release}-operator-tls"
++
++echo "Waiting for the pod to become Ready"
++list_pods="kubectl --namespace $namespace get pods --selector app.kubernetes.io/instance=$release --output name"
++timeout "$pod_appears_timeout" bash -c "until [ -n \"\$($list_pods)\" ]; do sleep 2; done"
++if ! kubectl --namespace "$namespace" wait --for=condition=Ready pod \
++  --selector "app.kubernetes.io/instance=${release}" --timeout "$ready_timeout"; then
++  dump_pod_state
++  exit 1
++fi
++echo "The server pod is Ready"
+diff --git a/deploy/qa/test_deploy_manifests.py b/deploy/qa/test_deploy_manifests.py
+index 7fe5600e4e7b3f25ba10785f58c04e9087477ae1..fe8018764db8fb1c9c0420d078027b378f5bc1f8 100644
+--- a/deploy/qa/test_deploy_manifests.py
++++ b/deploy/qa/test_deploy_manifests.py
+@@ -24,12 +24,13 @@ TEST_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111
+ CONSOLE_ORIGIN = "https://grdr.example.invalid"
+ SERVER_PUBLIC_URL = f"publicUrl={CONSOLE_ORIGIN}"
+ SERVER_HELM_VALUES = [
++    "--set", "profile=ha",
+     "--set", SERVER_PUBLIC_URL,
+-    "--set", "secrets.bootstrapExistingSecret=api-sec",
++    "--set", "existingSecret=server-sec",
+     "--set", "secrets.tlsExistingSecret=api-tls",
+-    "--set", "operator.existingSecret=op-sec",
+     "--set", "operator.tlsExistingSecret=ops-tls",
+     "--set", "storage.database.existingSecret=db-sec",
++    "--set", "networkPolicy.allowEgressNamespaces[0]=postgres",
+ ]
+ BOOT_DEFAULTS = ROOT / "contracts/server-boot.toml"
+ 
+@@ -1034,7 +1035,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
+                 "--set",
+                 "operator.enabled=false",
+                 "--set",
+-                "secrets.bootstrapExistingSecret=api-sec",
++                "existingSecret=server-sec",
+                 "--set",
+                 "secrets.tlsExistingSecret=api-tls",
+                 "--set",
+@@ -1058,18 +1059,18 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
+             helm_bin, "template", "w5-invalid", "deploy/helm/grdr-server",
+             "--set", f"image.digest={TEST_DIGEST}",
+             "--set", "profile=embedded",
+-            "--set", "secrets.bootstrapExistingSecret=api-sec",
++            "--set", "existingSecret=server-sec",
+             "--set", "secrets.tlsExistingSecret=api-tls",
+             "--set", f"publicUrl={CONSOLE_ORIGIN}",
+         ]
+         for settings, detail in [
+             (["operator.enabled=false", "probes.port=44444"], "probes.port must be distinct"),
+             (["operator.enabled=false", "service.targetPort=44444"], "service.targetPort must be distinct"),
+-            (["operator.existingSecret=op-sec", "operator.tlsExistingSecret=ops-tls", "metrics.enabled=true", "metrics.port=44444"], "metrics.port must be distinct"),
++            (["operator.tlsExistingSecret=ops-tls", "metrics.enabled=true", "metrics.port=44444"], "metrics.port must be distinct"),
+             (["operator.enabled=false", "metrics.enabled=true", "metrics.port=8443"], "metrics.port must be distinct"),
+             (["profile=distributed", "operator.enabled=false", "storage.database.existingSecret=db-sec", "storage.nats.url=tls://name:secret@nats:4222"], "storage.nats.url must be a tls://host:port address"),
+             (["operator.enabled=false", "storage.objectStore.endpoint=https://storage.example.invalid/?token=secret"], "storage.objectStore.endpoint must omit credentials"),
+-            (["operator.existingSecret=op-sec", "operator.ingress.enabled=true", "operator.ingress.host=app.example.invalid", "operator.ingress.tls.secretName=ops-tls", "operator.ingress.proxyTlsExistingSecret=ops-proxy-ca", "publicUrl=https://APP.example.invalid.:443"], "publicUrl must use a hostname distinct"),
++            (["operator.tlsExistingSecret=ops-tls", "operator.ingress.enabled=true", "operator.ingress.host=app.example.invalid", "operator.ingress.tls.secretName=ops-tls", "operator.ingress.proxyTlsExistingSecret=ops-proxy-ca", "publicUrl=https://APP.example.invalid.:443"], "publicUrl must use a hostname distinct"),
+         ]:
+             with self.subTest(settings=settings):
+                 flags = [arg for setting in settings for arg in ("--set", setting)]
+@@ -1083,7 +1084,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
+                 "--set", f"image.digest={TEST_DIGEST}",
+                 "--set", "profile=embedded",
+                 "--set", "operator.enabled=false",
+-                "--set", "secrets.bootstrapExistingSecret=api-sec",
++                "--set", "existingSecret=server-sec",
+                 "--set", f"publicUrl={CONSOLE_ORIGIN}",
+             ],
+             cwd=ROOT,
+@@ -1099,6 +1100,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
+                 "--set", "profile=distributed",
+                 "--set", "operator.enabled=false",
+                 "--set", "storage.database.existingSecret=db-sec",
++                "--set", "networkPolicy.allowEgressNamespaces[0]=postgres",
+                 "--set", "storage.nats.url=tls://nats.example.invalid:4222",
+                 "--set", "storage.nats.existingSecret=bus-auth",
+             ],
+@@ -1153,9 +1155,8 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
+                 "--values", "deploy/airgap/values-airgap.yaml",
+                 "--set", f"image.digest={TEST_DIGEST}",
+                 "--set", SERVER_PUBLIC_URL,
+-                "--set", "secrets.bootstrapExistingSecret=site-console",
++                "--set", "existingSecret=site-server",
+                 "--set", "secrets.tlsExistingSecret=site-tls",
+-                "--set", "operator.existingSecret=site-operator",
+                 "--set", "operator.tlsExistingSecret=site-ops-tls",
+                 "--set", "storage.database.existingSecret=site-db",
+             ],
+@@ -1176,8 +1177,9 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
+             self.assertEqual(main_txt.count("{"), main_txt.count("}"))
+             self.assertEqual(vars_txt.count("{"), vars_txt.count("}"))
+             self.assertEqual(test_txt.count("{"), test_txt.count("}"))
+-            self.assertIn("operator_existing_secret", vars_txt)
+-            self.assertIn("existingSecret = var.operator_existing_secret", main_txt)
++            self.assertIn("server_existing_secret", vars_txt)
++            self.assertIn("existingSecret = var.server_existing_secret", main_txt)
++            self.assertIn("allowEgressCidrs           = var.egress_allow_cidrs", main_txt)
+             self.assertIn('dir            = "/var/lib/grdr-objects"', main_txt)
+             self.assertIn("trimsuffix(lower(trimspace(", main_txt)
+             self.assertIn("precondition", main_txt)
+diff --git a/deploy/qa/test_helm_server_chart.py b/deploy/qa/test_helm_server_chart.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..28db49c720b3ee4e5a0a3895e85eb236d789d93b
+--- /dev/null
++++ b/deploy/qa/test_helm_server_chart.py
+@@ -0,0 +1,165 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: The Guardrails ADR Authors
++"""The server chart installs from its defaults plus one Secret, and the old secret values are gone."""
++
++import pathlib
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import unittest
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++sys.path.insert(0, str(ROOT / "deploy/release"))
++import chart_tools  # noqa: E402
++
++SERVER = "deploy/helm/grdr-server"
++SENSOR = "deploy/helm/grdr-node-sensor"
++DIGEST = "sha256:" + "1" * 64
++CONSOLE_ORIGIN = "https://grdr.example.invalid"
++HELM = shutil.which("helm")
++HOSTNAME_AND_TLS = [
++    "--set", f"publicUrl={CONSOLE_ORIGIN}",
++    "--set", "secrets.tlsExistingSecret=console-tls",
++    "--set", "operator.tlsExistingSecret=operator-tls",
++]
++MINIMAL_INSTALL = ["--set", "existingSecret=grdr", *HOSTNAME_AND_TLS]
++OPERATOR_INGRESS = [
++    "--set", "operator.ingress.enabled=true",
++    "--set", "operator.ingress.host=ops.grdr.example.invalid",
++    "--set", "operator.ingress.tls.secretName=operator-tls",
++    "--set", "operator.ingress.proxyTlsExistingSecret=operator-backend",
++]
++
++
++def helm(*args: str, cwd: pathlib.Path = ROOT) -> subprocess.CompletedProcess:
++    return subprocess.run([HELM, *args], cwd=cwd, capture_output=True, text=True, check=False)
++
++
++def template(*args: str, chart: pathlib.Path | str = SERVER, cwd: pathlib.Path = ROOT) -> subprocess.CompletedProcess:
++    return helm("template", "t", str(chart), *args, cwd=cwd)
++
++
++def secret_refs(rendered: str) -> dict[str, tuple[str, str]]:
++    refs = re.findall(r"- name: (GRDR_\w+)\n\s+valueFrom:\n\s+secretKeyRef:\n\s+name: (\S+)\n\s+key: (\S+)", rendered)
++    return {env: (name, key) for env, name, key in refs}
++
++
++@unittest.skipIf(HELM is None, "helm CLI not available")
++class ServerChartInstallTests(unittest.TestCase):
++    def test_both_charts_lint_with_their_default_values(self) -> None:
++        for chart in (SERVER, SENSOR):
++            with self.subTest(chart=chart):
++                result = helm("lint", chart)
++                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++
++    def test_an_unstamped_chart_asks_for_the_release_digest(self) -> None:
++        for chart, extra in ((SERVER, MINIMAL_INSTALL), (SENSOR, [])):
++            with self.subTest(chart=chart):
++                result = template(*extra, chart=chart)
++                self.assertNotEqual(result.returncode, 0)
++                self.assertIn("image.digest is not set", result.stderr)
++
++    def test_a_stamped_chart_renders_without_any_digest_value(self) -> None:
++        with tempfile.TemporaryDirectory() as tmp:
++            root = pathlib.Path(tmp)
++            manifest = root / "release-manifest.json"
++            manifest.write_text(
++                '{"components": {"grdr-server": {"oci_digest": "%s"}, "grdr-node-sensor": {"oci_digest": "%s"}}}'
++                % (DIGEST, "sha256:" + "2" * 64),
++                "utf-8",
++            )
++            (root / "deploy/release").mkdir(parents=True)
++            shutil.copy(ROOT / "deploy/release/components.toml", root / "deploy/release/components.toml")
++            for chart in (SERVER, SENSOR):
++                shutil.copytree(ROOT / chart, root / chart)
++            chart_tools.stamp_chart_digests(manifest, root)
++            for chart, digest in ((SERVER, DIGEST), (SENSOR, "sha256:" + "2" * 64)):
++                with self.subTest(chart=chart):
++                    self.assertEqual(helm("lint", str(root / chart)).returncode, 0)
++                    extra = ["--set", "profile=embedded", *MINIMAL_INSTALL] if chart == SERVER else []
++                    result = template(*extra, chart=root / chart)
++                    self.assertEqual(result.returncode, 0, result.stderr)
++                    self.assertIn(f"@{digest}", result.stdout)
++
++    def test_one_secret_carries_every_credential_the_server_reads(self) -> None:
++        result = template("--set", f"image.digest={DIGEST}", *MINIMAL_INSTALL)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        refs = secret_refs(result.stdout)
++        self.assertEqual(refs["GRDR_API_TOKEN"], ("grdr", "api-token"))
++        self.assertEqual(refs["GRDR_ENROLL_TOKEN"], ("grdr", "enroll-token"))
++        self.assertEqual(refs["GRDR_OPERATOR_TOKEN"], ("grdr", "operator-token"))
++
++    def test_the_operator_token_is_only_asked_for_while_the_operator_plane_is_on(self) -> None:
++        result = template("--set", f"image.digest={DIGEST}", *MINIMAL_INSTALL, "--set", "operator.enabled=false")
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertNotIn("GRDR_OPERATOR_TOKEN", result.stdout)
++        self.assertIn("GRDR_ENROLL_TOKEN", result.stdout)
++
++    def test_a_missing_secret_name_stops_the_render_with_the_keys_it_needs(self) -> None:
++        result = template("--set", f"image.digest={DIGEST}", *HOSTNAME_AND_TLS)
++        self.assertNotEqual(result.returncode, 0)
++        for expected in ("existingSecret", "api-token", "enroll-token", "operator-token"):
++            self.assertIn(expected, result.stderr)
++
++    def test_the_removed_secret_values_are_refused(self) -> None:
++        for removed in ("secrets.bootstrapExistingSecret=x", "operator.existingSecret=x"):
++            with self.subTest(removed=removed):
++                result = template("--set", f"image.digest={DIGEST}", *MINIMAL_INSTALL, "--set", removed)
++                self.assertNotEqual(result.returncode, 0)
++
++    def test_the_default_profile_needs_no_database(self) -> None:
++        result = template("--set", f"image.digest={DIGEST}", *MINIMAL_INSTALL)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertIn("kind: StatefulSet", result.stdout)
++        self.assertNotIn("GRDR_POSTGRES_DSN", result.stdout)
++
++    def test_the_operator_ingress_names_its_sources_or_does_not_render(self) -> None:
++        base = ["--set", f"image.digest={DIGEST}", *MINIMAL_INSTALL, *OPERATOR_INGRESS]
++        refused = template(*base)
++        self.assertNotEqual(refused.returncode, 0)
++        self.assertIn("operator.ingress.allowCidrs or operator.ingress.allowNamespaces", refused.stderr)
++        by_cidr = template(*base, "--set", "operator.ingress.allowCidrs[0]=203.0.113.0/24")
++        self.assertEqual(by_cidr.returncode, 0, by_cidr.stderr)
++        self.assertIn("whitelist-source-range: 203.0.113.0/24", by_cidr.stdout)
++        by_namespace = template(*base, "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx")
++        self.assertEqual(by_namespace.returncode, 0, by_namespace.stderr)
++        self.assertNotIn("whitelist-source-range", by_namespace.stdout)
++
++    def test_no_network_range_is_allowed_by_default(self) -> None:
++        values = (ROOT / SERVER / "values.yaml").read_text("utf-8")
++        self.assertRegex(values, r"(?m)^    allowCidrs: \[\]$")
++        self.assertRegex(values, r"(?m)^  allowEgressCidrs: \[\]$")
++        for private_range in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
++            self.assertNotIn(private_range, values)
++
++    def test_a_shared_server_needs_somewhere_to_connect_to(self) -> None:
++        base = [
++            "--set", f"image.digest={DIGEST}", *MINIMAL_INSTALL,
++            "--set", "profile=ha", "--set", "storage.database.existingSecret=db",
++        ]
++        refused = template(*base)
++        self.assertNotEqual(refused.returncode, 0)
++        self.assertIn("networkPolicy.allowEgressNamespaces or networkPolicy.allowEgressCidrs", refused.stderr)
++        allowed = template(*base, "--set", "networkPolicy.allowEgressNamespaces[0]=postgres")
++        self.assertEqual(allowed.returncode, 0, allowed.stderr)
++        opted_out = template(*base, "--set", "networkPolicy.enabled=false")
++        self.assertEqual(opted_out.returncode, 0, opted_out.stderr)
++
++    def test_the_object_store_directory_stays_outside_the_data_directory(self) -> None:
++        base = [
++            "--set", f"image.digest={DIGEST}", *MINIMAL_INSTALL,
++            "--set", "profile=ha", "--set", "storage.database.existingSecret=db",
++            "--set", "networkPolicy.allowEgressNamespaces[0]=postgres",
++        ]
++        rendered = template(*base)
++        self.assertEqual(rendered.returncode, 0, rendered.stderr)
++        self.assertIn('dir = "/var/lib/grdr-objects"', rendered.stdout)
++        overlapping = template(*base, "--set", "storage.objectStore.dir=/var/lib/grdr/objects")
++        self.assertNotEqual(overlapping.returncode, 0)
++        self.assertIn("isolated outside /var/lib/grdr", overlapping.stderr)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/deploy/release/README.md b/deploy/release/README.md
+index 04a0e475741d2328f35abf13ea09530ecab53211..beedafe070b0a0671ff676fe5e1c333fe393eec9 100644
+--- a/deploy/release/README.md
++++ b/deploy/release/README.md
+@@ -11,6 +11,7 @@ Release engineers, and operators who want to know where Guardrails fetches updat
+ - `release-please-config.json` and `.release-please-manifest.json`: settings for release-please, which opens a release pull request and builds the changelog and version numbers from the Conventional Commit messages on `main`. It uses the `rust` release type and tags with a `v` prefix. Before 1.0 a breaking change bumps the minor version and a feature bumps the patch version.
+ - `components.toml`: the data-driven inventory of released endpoint programs, desktop app, shared libraries, server binary, archive formats (`tar.zst` on Linux and macOS, `zip` on Windows), and packaging manifest drift targets.
+ - `dist.toml`: the distribution registry. It lists the release download address, the update metadata and mirror addresses, the container, Helm, crate, apt, RPM, winget and Homebrew locations, the update trust mode (`tuf`) and the update authorities (`self`, `managed` or `image`). It sets `phone_home = false`.
++- `chart_tools.py`: the `stamp-chart-digests` command, which writes the release image digest of each chart listed under `[[charts]]` in `components.toml` into that chart's `values.yaml`.
+ - `release-manifest.schema.json`: the JSON schema of the signed release manifest that lists a release's files, digests and compatibility.
+ 
+ ## Kernel objects
+diff --git a/deploy/release/chart_tools.py b/deploy/release/chart_tools.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad608352feb23c15f1843e4db312967358539887
+--- /dev/null
++++ b/deploy/release/chart_tools.py
+@@ -0,0 +1,81 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++"""Write the released image digest into each Helm chart's values."""
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++import json
++from pathlib import Path
++import re
++import sys
++from typing import Any
++
++_HERE = str(Path(__file__).resolve().parent)
++if _HERE not in sys.path:
++    sys.path.insert(0, _HERE)
++
++from component_tools import ROOT, confine_repo_path, load_components_config
++
++OCI_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
++ZERO_DIGEST = "sha256:" + "0" * 64
++IMAGE_BLOCK_RE = re.compile(r"^image:[ \t]*(?:#.*)?$")
++DIGEST_LINE_RE = re.compile(r"^(?P<indent>[ \t]+)digest:[ \t]*(?:\"[^\"]*\"|'[^']*'|[^#\s]*)[ \t]*(?P<comment>#.*)?$")
++
++
++@dataclass(frozen=True)
++class ChartTarget:
++    path: str
++    component: str
++
++
++def chart_targets(cfg: dict[str, Any]) -> list[ChartTarget]:
++    targets = []
++    for entry in cfg.get("charts", []):
++        path, component = str(entry.get("path", "")), str(entry.get("component", ""))
++        if not path or not component:
++            raise ValueError(f"components.toml [[charts]] entry needs path and component: {entry}")
++        targets.append(ChartTarget(path, component))
++    if not targets:
++        raise ValueError("components.toml declares no [[charts]]")
++    return targets
++
++
++def component_digest(manifest: dict[str, Any], component: str) -> str:
++    entry = manifest.get("components", {}).get(component)
++    if entry is None:
++        raise ValueError(f"release manifest has no component {component!r}")
++    digest = str(entry.get("oci_digest", ""))
++    if not OCI_DIGEST_RE.match(digest) or digest == ZERO_DIGEST:
++        raise ValueError(f"release manifest component {component!r} has no valid oci_digest")
++    return digest
++
++
++def stamp_values_text(text: str, digest: str) -> str:
++    lines = text.split("\n")
++    in_image = False
++    for index, line in enumerate(lines):
++        if IMAGE_BLOCK_RE.match(line):
++            in_image = True
++            continue
++        if in_image and line and not line[0].isspace():
++            break
++        match = DIGEST_LINE_RE.match(line) if in_image else None
++        if match:
++            comment = f" {match['comment']}" if match["comment"] else ""
++            lines[index] = f'{match["indent"]}digest: "{digest}"{comment}'
++            return "\n".join(lines)
++    raise ValueError("values.yaml has no image.digest line to stamp")
++
++
++def stamp_chart_digests(manifest_path: Path, root: Path = ROOT) -> list[Path]:
++    manifest = json.loads(manifest_path.read_text("utf-8"))
++    stamped = {}
++    for target in chart_targets(load_components_config(root)):
++        values = confine_repo_path(root, f"{target.path}/values.yaml")
++        digest = component_digest(manifest, target.component)
++        stamped[values] = stamp_values_text(values.read_text("utf-8"), digest)
++    for values, text in stamped.items():
++        values.write_text(text, "utf-8", newline="")
++    return list(stamped)
+diff --git a/deploy/release/components.toml b/deploy/release/components.toml
+index a3ec69b7b4f5c68a95743726f7e15cb6482fce6f..c4681cea996c6e83ce64a5f80d3c25a10c886d08 100644
+--- a/deploy/release/components.toml
++++ b/deploy/release/components.toml
+@@ -14,6 +14,14 @@ feature = "fips"
+ asset_suffix = "-fips"
+ extra_test_packages = ["grdr-crypto"]
+ 
++[[charts]]
++path = "deploy/helm/grdr-server"
++component = "grdr-server"
++
++[[charts]]
++path = "deploy/helm/grdr-node-sensor"
++component = "grdr-node-sensor"
++
+ [drift_checks]
+ wix_manifests = ["deploy/packaging/wix/Package.wxs"]
+ nfpm_manifests = [
+diff --git a/deploy/release/release_tools.py b/deploy/release/release_tools.py
+index 7933d520d415385b450415490678aba1b1ac0d7c..74d486aa63e0a24c6506555eec6043eabb56cc7f 100644
+--- a/deploy/release/release_tools.py
++++ b/deploy/release/release_tools.py
+@@ -22,6 +22,7 @@ from archive_tools import (
+     stage_release_dist as stage_release_dist,
+     verify_rebuilder_pairs as verify_rebuilder_pairs,
+ )
++from chart_tools import stamp_chart_digests as stamp_chart_digests
+ from component_tools import (
+     REPO_SLUG_RE as REPO_SLUG_RE,
+     ROOT as ROOT,
+@@ -141,6 +142,9 @@ def _build_parser() -> argparse.ArgumentParser:
+     rm.add_argument("--out-manifest", type=Path, required=True)
+     rm.add_argument("--out-upgrade-path", type=Path, required=True)
+ 
++    sc = sub.add_parser("stamp-chart-digests")
++    sc.add_argument("--manifest", type=Path, required=True)
++
+     ca = sub.add_parser("collect-artefacts")
+     ca.add_argument("--dist-dir", type=Path, required=True)
+     ca.add_argument("--version", required=True)
+@@ -315,6 +319,10 @@ def _dispatch(args: argparse.Namespace) -> int:
+         return 0
+     if args.cmd == "build-manifest":
+         return _cmd_build_manifest(args)
++    if args.cmd == "stamp-chart-digests":
++        stamped = stamp_chart_digests(args.manifest)
++        print(f"stamp-chart-digests PASS ({len(stamped)} charts)")
++        return 0
+     if args.cmd == "collect-artefacts":
+         items = collect_release_artefacts(args.dist_dir, args.version, args.repo, args.out)
+         print(f"collect-artefacts PASS ({len(items)} artefacts -> {args.out})")
+diff --git a/deploy/release/test_chart_tools.py b/deploy/release/test_chart_tools.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..21ce34e32df634494b5c74e754f54708aece5595
+--- /dev/null
++++ b/deploy/release/test_chart_tools.py
+@@ -0,0 +1,122 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++"""Tests for stamping release image digests into Helm chart values."""
++
++from __future__ import annotations
++
++import json
++from pathlib import Path
++import shutil
++import sys
++import tempfile
++import unittest
++
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++import chart_tools as ch
++import release_tools as rt
++
++ROOT = Path(__file__).resolve().parents[2]
++SERVER_DIGEST = "sha256:" + "a" * 64
++SENSOR_DIGEST = "sha256:" + "b" * 64
++
++
++def manifest(**components: dict) -> dict:
++    return {"components": components}
++
++
++class StampValuesTextTests(unittest.TestCase):
++    def test_replaces_only_the_image_digest_and_keeps_the_rest(self) -> None:
++        text = 'global:\n  digest: "keep"\nimage:\n  repository: "x"\n  digest: ""\n  pullPolicy: "IfNotPresent"\nother:\n  digest: ""\n'
++        stamped = ch.stamp_values_text(text, SERVER_DIGEST)
++        self.assertEqual(
++            stamped,
++            f'global:\n  digest: "keep"\nimage:\n  repository: "x"\n  digest: "{SERVER_DIGEST}"\n  pullPolicy: "IfNotPresent"\nother:\n  digest: ""\n',
++        )
++
++    def test_restamping_replaces_the_previous_digest(self) -> None:
++        once = ch.stamp_values_text('image:\n  digest: ""\n', SERVER_DIGEST)
++        twice = ch.stamp_values_text(once, SENSOR_DIGEST)
++        self.assertEqual(twice, f'image:\n  digest: "{SENSOR_DIGEST}"\n')
++
++    def test_a_values_file_without_an_image_digest_is_refused(self) -> None:
++        for text in ("image:\n  repository: x\n", "other:\n  digest: \"\"\n", "image:\nnext:\n  digest: \"\"\n"):
++            with self.subTest(text=text), self.assertRaises(ValueError):
++                ch.stamp_values_text(text, SERVER_DIGEST)
++
++
++class ComponentDigestTests(unittest.TestCase):
++    def test_reads_the_component_oci_digest(self) -> None:
++        doc = manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST}})
++        self.assertEqual(ch.component_digest(doc, "grdr-server"), SERVER_DIGEST)
++
++    def test_missing_malformed_or_zero_digests_are_refused(self) -> None:
++        for doc in (
++            manifest(),
++            manifest(**{"grdr-server": {}}),
++            manifest(**{"grdr-server": {"oci_digest": "sha256:abc"}}),
++            manifest(**{"grdr-server": {"oci_digest": ch.ZERO_DIGEST}}),
++            manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST.upper()}}),
++        ):
++            with self.subTest(doc=doc), self.assertRaises(ValueError):
++                ch.component_digest(doc, "grdr-server")
++
++
++class StampChartDigestsTests(unittest.TestCase):
++    def setUp(self) -> None:
++        self.tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.tmp.cleanup)
++        self.root = Path(self.tmp.name)
++        (self.root / "deploy/release").mkdir(parents=True)
++        shutil.copy(ROOT / "deploy/release/components.toml", self.root / "deploy/release/components.toml")
++        for chart in ("grdr-server", "grdr-node-sensor"):
++            target = self.root / "deploy/helm" / chart
++            target.mkdir(parents=True)
++            shutil.copy(ROOT / "deploy/helm" / chart / "values.yaml", target / "values.yaml")
++
++    def write_manifest(self, doc: dict) -> Path:
++        path = self.root / "release-manifest.json"
++        path.write_text(json.dumps(doc), "utf-8")
++        return path
++
++    def test_both_charts_are_stamped_from_the_manifest(self) -> None:
++        path = self.write_manifest(
++            manifest(
++                **{
++                    "grdr-server": {"oci_digest": SERVER_DIGEST},
++                    "grdr-node-sensor": {"oci_digest": SENSOR_DIGEST},
++                }
++            )
++        )
++        stamped = ch.stamp_chart_digests(path, self.root)
++        self.assertEqual(len(stamped), 2)
++        server = (self.root / "deploy/helm/grdr-server/values.yaml").read_text("utf-8")
++        sensor = (self.root / "deploy/helm/grdr-node-sensor/values.yaml").read_text("utf-8")
++        self.assertIn(f'digest: "{SERVER_DIGEST}"', server)
++        self.assertIn(f'digest: "{SENSOR_DIGEST}"', sensor)
++
++    def test_a_manifest_missing_one_chart_digest_changes_neither_chart(self) -> None:
++        before = {
++            chart: (self.root / "deploy/helm" / chart / "values.yaml").read_text("utf-8")
++            for chart in ("grdr-server", "grdr-node-sensor")
++        }
++        path = self.write_manifest(manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST}}))
++        with self.assertRaises(ValueError):
++            ch.stamp_chart_digests(path, self.root)
++        for chart, text in before.items():
++            self.assertEqual((self.root / "deploy/helm" / chart / "values.yaml").read_text("utf-8"), text)
++
++    def test_the_release_cli_has_the_stamp_command(self) -> None:
++        parsed = rt._build_parser().parse_args(["stamp-chart-digests", "--manifest", "m.json"])
++        self.assertEqual(parsed.cmd, "stamp-chart-digests")
++
++    def test_the_repository_declares_both_charts_with_stampable_values(self) -> None:
++        targets = ch.chart_targets(rt.load_components_config(ROOT))
++        self.assertEqual({t.component for t in targets}, {"grdr-server", "grdr-node-sensor"})
++        for target in targets:
++            text = (ROOT / target.path / "values.yaml").read_text("utf-8")
++            self.assertIn(f'digest: "{SERVER_DIGEST}"', ch.stamp_values_text(text, SERVER_DIGEST))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/deploy/terraform/aws/main.tf b/deploy/terraform/aws/main.tf
+index 8b7ab29fd9a0a655b2a172e232ae8a75c4574443..4509393f1ee011190b647da13171ef37eba166bf 100644
+--- a/deploy/terraform/aws/main.tf
++++ b/deploy/terraform/aws/main.tf
+@@ -337,8 +337,9 @@ resource "helm_release" "grdr_server" {
+ 
+   values = [
+     yamlencode({
+-      profile = "ha"
+-      image   = { digest = var.server_image_digest }
++      profile        = "ha"
++      existingSecret = var.server_existing_secret
++      image          = { digest = var.server_image_digest }
+       serviceAccount = {
+         name = var.service_account_name
+       }
+@@ -355,12 +356,10 @@ resource "helm_release" "grdr_server" {
+           existingSecret = var.object_store_existing_secret
+         }
+       }
+-      secrets = {
+-        bootstrapExistingSecret = var.bootstrap_existing_secret
+-      }
+       networkPolicy = {
+         enabled                    = true
+         allowIngressFromNamespaces = var.api_ingress_namespaces
++        allowEgressCidrs           = var.egress_allow_cidrs
+       }
+       ingress = {
+         enabled                = true
+@@ -372,8 +371,7 @@ resource "helm_release" "grdr_server" {
+         }
+       }
+       operator = {
+-        enabled        = true
+-        existingSecret = var.operator_existing_secret
++        enabled = true
+         clientCA = {
+           existingSecret = var.operator_client_ca_existing_secret
+         }
+diff --git a/deploy/terraform/aws/tests/module.tftest.hcl b/deploy/terraform/aws/tests/module.tftest.hcl
+index ee800f9fdd9d9898ad7be2c04acb389350356548..7bfe892f3b0b9ab9965537159cebf873f50df9f5 100644
+--- a/deploy/terraform/aws/tests/module.tftest.hcl
++++ b/deploy/terraform/aws/tests/module.tftest.hcl
+@@ -61,17 +61,17 @@ run "reject_same_operator_host_d70" {
+   expect_failures = [helm_release.grdr_server]
+ }
+ 
+-run "reject_empty_operator_secret" {
++run "reject_empty_server_secret" {
+   command = plan
+ 
+   variables {
+-    ingress_host             = "grdr.example.invalid"
+-    operator_host            = "ops.grdr.example.invalid"
+-    operator_existing_secret = ""
+-    server_image_digest      = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
++    ingress_host           = "grdr.example.invalid"
++    operator_host          = "ops.grdr.example.invalid"
++    server_existing_secret = ""
++    server_image_digest    = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+   }
+ 
+-  expect_failures = [var.operator_existing_secret]
++  expect_failures = [var.server_existing_secret]
+ }
+ 
+ run "reject_case_normalized_operator_host_d70" {
+diff --git a/deploy/terraform/aws/variables.tf b/deploy/terraform/aws/variables.tf
+index 1c2a4ffaf8abb0f89f8894b726f3a10718acb6be..10e3b5aa603a1b61626fdf0cfd87b9faeb551641 100644
+--- a/deploy/terraform/aws/variables.tf
++++ b/deploy/terraform/aws/variables.tf
+@@ -196,20 +196,25 @@ variable "operator_ingress_namespaces" {
+   default     = ["ingress-nginx"]
+ }
+ 
+-variable "bootstrap_existing_secret" {
++variable "server_existing_secret" {
+   type        = string
+-  description = "Existing Kubernetes Secret name holding api-token and enroll-token."
+-  default     = "grdr-bootstrap"
++  description = "Existing Kubernetes Secret name holding the server's api-token, enroll-token and operator-token keys (D-70)."
++  default     = "grdr-server"
++
++  validation {
++    condition     = length(trimspace(var.server_existing_secret)) > 0
++    error_message = "server_existing_secret must not be empty."
++  }
+ }
+ 
+-variable "operator_existing_secret" {
+-  type        = string
+-  description = "Existing Kubernetes Secret name holding operator-token (D-70)."
+-  default     = "grdr-operator"
++variable "egress_allow_cidrs" {
++  type        = list(string)
++  description = "Networks the server may connect to: PostgreSQL, the object store and the message bus."
++  default     = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+ 
+   validation {
+-    condition     = length(trimspace(var.operator_existing_secret)) > 0
+-    error_message = "operator_existing_secret must not be empty when operator plane is non-loopback."
++    condition     = length(var.egress_allow_cidrs) > 0 && alltrue([for c in var.egress_allow_cidrs : can(cidrsubnet(c, 0, 0))])
++    error_message = "egress_allow_cidrs must be a non-empty list of valid CIDRs."
+   }
+ }
+ 
+diff --git a/deploy/terraform/azure/main.tf b/deploy/terraform/azure/main.tf
+index 318dd787fb3a6cffa10c8cca22fde2f079daaaa7..99c8e0139464f4d03f693908523afef397fcf235 100644
+--- a/deploy/terraform/azure/main.tf
++++ b/deploy/terraform/azure/main.tf
+@@ -327,8 +327,9 @@ resource "helm_release" "grdr_server" {
+ 
+   values = [
+     yamlencode({
+-      profile = "ha"
+-      image   = { digest = var.server_image_digest }
++      profile        = "ha"
++      existingSecret = var.server_existing_secret
++      image          = { digest = var.server_image_digest }
+       serviceAccount = {
+         name = var.service_account_name
+         annotations = {
+@@ -347,12 +348,10 @@ resource "helm_release" "grdr_server" {
+           existingSecret = var.object_store_existing_secret
+         }
+       }
+-      secrets = {
+-        bootstrapExistingSecret = var.bootstrap_existing_secret
+-      }
+       networkPolicy = {
+         enabled                    = true
+         allowIngressFromNamespaces = var.api_ingress_namespaces
++        allowEgressCidrs           = var.egress_allow_cidrs
+       }
+       ingress = {
+         enabled                = true
+@@ -364,8 +363,7 @@ resource "helm_release" "grdr_server" {
+         }
+       }
+       operator = {
+-        enabled        = true
+-        existingSecret = var.operator_existing_secret
++        enabled = true
+         clientCA = {
+           existingSecret = var.operator_client_ca_existing_secret
+         }
+diff --git a/deploy/terraform/azure/tests/module.tftest.hcl b/deploy/terraform/azure/tests/module.tftest.hcl
+index b2893926eea18039dd5e5e3b672e782f50470b89..9a3cda33f6d0a3d20ad064953c232e9001e41e9d 100644
+--- a/deploy/terraform/azure/tests/module.tftest.hcl
++++ b/deploy/terraform/azure/tests/module.tftest.hcl
+@@ -72,7 +72,7 @@ run "reject_same_operator_host_d70" {
+   expect_failures = [helm_release.grdr_server]
+ }
+ 
+-run "reject_empty_operator_secret" {
++run "reject_empty_server_secret" {
+   command = plan
+ 
+   variables {
+@@ -80,11 +80,11 @@ run "reject_empty_operator_secret" {
+     postgres_administrator_object_id = "00000000-0000-0000-0000-000000000001"
+     ingress_host                     = "grdr.example.invalid"
+     operator_host                    = "ops.grdr.example.invalid"
+-    operator_existing_secret         = ""
++    server_existing_secret           = ""
+     server_image_digest              = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+   }
+ 
+-  expect_failures = [var.operator_existing_secret]
++  expect_failures = [var.server_existing_secret]
+ }
+ 
+ run "reject_case_normalized_operator_host_d70" {
+diff --git a/deploy/terraform/azure/variables.tf b/deploy/terraform/azure/variables.tf
+index 73266d9aaa6131f04f030b756950230ef15960af..d33198b9d2caa63ed236634404aca4ec2d7f936a 100644
+--- a/deploy/terraform/azure/variables.tf
++++ b/deploy/terraform/azure/variables.tf
+@@ -155,20 +155,25 @@ variable "operator_ingress_namespaces" {
+   default     = ["ingress-nginx"]
+ }
+ 
+-variable "bootstrap_existing_secret" {
++variable "server_existing_secret" {
+   type        = string
+-  description = "Existing Kubernetes Secret name holding api-token and enroll-token."
+-  default     = "grdr-bootstrap"
++  description = "Existing Kubernetes Secret name holding the server's api-token, enroll-token and operator-token keys (D-70)."
++  default     = "grdr-server"
++
++  validation {
++    condition     = length(trimspace(var.server_existing_secret)) > 0
++    error_message = "server_existing_secret must not be empty."
++  }
+ }
+ 
+-variable "operator_existing_secret" {
+-  type        = string
+-  description = "Existing Kubernetes Secret name holding operator-token (D-70)."
+-  default     = "grdr-operator"
++variable "egress_allow_cidrs" {
++  type        = list(string)
++  description = "Networks the server may connect to: PostgreSQL, the object store and the message bus."
++  default     = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+ 
+   validation {
+-    condition     = length(trimspace(var.operator_existing_secret)) > 0
+-    error_message = "operator_existing_secret must not be empty when operator plane is non-loopback."
++    condition     = length(var.egress_allow_cidrs) > 0 && alltrue([for c in var.egress_allow_cidrs : can(cidrsubnet(c, 0, 0))])
++    error_message = "egress_allow_cidrs must be a non-empty list of valid CIDRs."
+   }
+ }
+ 
+diff --git a/deploy/terraform/gcp/main.tf b/deploy/terraform/gcp/main.tf
+index 9f666981d0cb17437192cfecb26710d1df25b3b1..a315a7b9b5517ea0dd33caa2f851ad705db090bb 100644
+--- a/deploy/terraform/gcp/main.tf
++++ b/deploy/terraform/gcp/main.tf
+@@ -209,8 +209,9 @@ resource "helm_release" "grdr_server" {
+ 
+   values = [
+     yamlencode({
+-      profile = "ha"
+-      image   = { digest = var.server_image_digest }
++      profile        = "ha"
++      existingSecret = var.server_existing_secret
++      image          = { digest = var.server_image_digest }
+       serviceAccount = {
+         name = var.service_account_name
+         annotations = {
+@@ -230,12 +231,10 @@ resource "helm_release" "grdr_server" {
+           existingSecret = var.object_store_existing_secret
+         }
+       }
+-      secrets = {
+-        bootstrapExistingSecret = var.bootstrap_existing_secret
+-      }
+       networkPolicy = {
+         enabled                    = true
+         allowIngressFromNamespaces = var.api_ingress_namespaces
++        allowEgressCidrs           = var.egress_allow_cidrs
+       }
+       ingress = {
+         enabled                = true
+@@ -247,8 +246,7 @@ resource "helm_release" "grdr_server" {
+         }
+       }
+       operator = {
+-        enabled        = true
+-        existingSecret = var.operator_existing_secret
++        enabled = true
+         clientCA = {
+           existingSecret = var.operator_client_ca_existing_secret
+         }
+diff --git a/deploy/terraform/gcp/tests/module.tftest.hcl b/deploy/terraform/gcp/tests/module.tftest.hcl
+index 4b5c8eca50d4162bf0fe2edf87d5d6ba7da03754..abc1dedd32e174da83c0692e83c513957f938ebf 100644
+--- a/deploy/terraform/gcp/tests/module.tftest.hcl
++++ b/deploy/terraform/gcp/tests/module.tftest.hcl
+@@ -69,18 +69,18 @@ run "reject_same_operator_host_d70" {
+   expect_failures = [helm_release.grdr_server]
+ }
+ 
+-run "reject_empty_operator_secret" {
++run "reject_empty_server_secret" {
+   command = plan
+ 
+   variables {
+-    project_id               = "grdr-example-project"
+-    ingress_host             = "grdr.example.invalid"
+-    operator_host            = "ops.grdr.example.invalid"
+-    operator_existing_secret = ""
+-    server_image_digest      = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
++    project_id             = "grdr-example-project"
++    ingress_host           = "grdr.example.invalid"
++    operator_host          = "ops.grdr.example.invalid"
++    server_existing_secret = ""
++    server_image_digest    = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+   }
+ 
+-  expect_failures = [var.operator_existing_secret]
++  expect_failures = [var.server_existing_secret]
+ }
+ 
+ run "reject_case_normalized_operator_host_d70" {
+diff --git a/deploy/terraform/gcp/variables.tf b/deploy/terraform/gcp/variables.tf
+index 18b01ee10f1106e5ee6e5bc9f072edefe4ca9a66..3b46333459af7783a6f36b37fa9343b32206a0a9 100644
+--- a/deploy/terraform/gcp/variables.tf
++++ b/deploy/terraform/gcp/variables.tf
+@@ -150,20 +150,25 @@ variable "operator_ingress_namespaces" {
+   default     = ["ingress-nginx"]
+ }
+ 
+-variable "bootstrap_existing_secret" {
++variable "server_existing_secret" {
+   type        = string
+-  description = "Existing Kubernetes Secret name holding api-token and enroll-token."
+-  default     = "grdr-bootstrap"
++  description = "Existing Kubernetes Secret name holding the server's api-token, enroll-token and operator-token keys (D-70)."
++  default     = "grdr-server"
++
++  validation {
++    condition     = length(trimspace(var.server_existing_secret)) > 0
++    error_message = "server_existing_secret must not be empty."
++  }
+ }
+ 
+-variable "operator_existing_secret" {
+-  type        = string
+-  description = "Existing Kubernetes Secret name holding operator-token (D-70)."
+-  default     = "grdr-operator"
++variable "egress_allow_cidrs" {
++  type        = list(string)
++  description = "Networks the server may connect to: PostgreSQL, the object store and the message bus."
++  default     = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+ 
+   validation {
+-    condition     = length(trimspace(var.operator_existing_secret)) > 0
+-    error_message = "operator_existing_secret must not be empty when operator plane is non-loopback."
++    condition     = length(var.egress_allow_cidrs) > 0 && alltrue([for c in var.egress_allow_cidrs : can(cidrsubnet(c, 0, 0))])
++    error_message = "egress_allow_cidrs must be a non-empty list of valid CIDRs."
+   }
+ }
+ 
+diff --git a/scripts/verify-deploy-helm.mjs b/scripts/verify-deploy-helm.mjs
+index ceda70c77137e9742b8d412f507ca585083c87cc..dce3dcc4cc11a7698aec6e6524ec08001e05287c 100644
+--- a/scripts/verify-deploy-helm.mjs
++++ b/scripts/verify-deploy-helm.mjs
+@@ -72,21 +72,24 @@ const BAD_SENSOR_PATH_CASES = [
+   ["daemonset.seccheck.hostDir=run/grdr", "sensor relative seccheck.hostDir"],
+ ];
+ 
++const EGRESS_ARGS = ["--set", "networkPolicy.allowEgressNamespaces[0]=postgres"];
++const OPERATOR_INGRESS_ALLOW_ARGS = ["--set", "operator.ingress.allowCidrs[0]=203.0.113.0/24"];
++
+ function replicaArgs(profile, testDigest) {
+   const args = [
+     "--set", `image.digest=${testDigest}`, "--set", `profile=${profile}`,
+-    "--set", "secrets.bootstrapExistingSecret=console-sec", "--set", "operator.existingSecret=op-sec",
++    "--set", "existingSecret=server-sec",
+     "--set", "secrets.tlsExistingSecret=api-tls", "--set", "operator.tlsExistingSecret=ops-tls",
+     "--set", "publicUrl=https://app.example.invalid",
+   ];
+-  if (profile !== "embedded") args.push("--set", "storage.database.existingSecret=db-sec");
++  if (profile !== "embedded") args.push("--set", "storage.database.existingSecret=db-sec", ...EGRESS_ARGS);
+   if (profile === "distributed") args.push("--set", "storage.nats.url=tls://nats.example.invalid:4222");
+   return args;
+ }
+ 
+ export function checkHelmCharts(ctx, errors) {
+   const { root, testDigest, zeroDigest, readRel, walkFiles, mustCommand, assertCommandFails } = ctx;
+-  const consoleCredentials = ["--set", "secrets.bootstrapExistingSecret=api-sec"];
++  const consoleCredentials = ["--set", "existingSecret=server-sec"];
+   const consoleTlsArgs = ["--set", "secrets.tlsExistingSecret=api-tls"];
+   const serverTlsArgs = [...consoleTlsArgs, "--set", "operator.tlsExistingSecret=ops-tls"];
+   const publicUrlArgs = ["--set", "publicUrl=https://app.example.invalid"];
+@@ -115,11 +118,10 @@ export function checkHelmCharts(ctx, errors) {
+       }
+     }
+ 
++    mustCommand("helm", ["lint", base]);
+     const lintArgs = ["lint", base, "--set", `image.digest=${testDigest}`];
+     if (chart === "grdr-server") {
+       lintArgs.push(
+-        "--set", "operator.existingSecret=op-sec",
+-        "--set", "storage.database.existingSecret=db-sec",
+         ...consoleCredentials,
+         ...serverTlsArgs,
+         ...publicUrlArgs,
+@@ -134,7 +136,7 @@ export function checkHelmCharts(ctx, errors) {
+     "--set", "profile=embedded",
+     "--set", "storage.embedded.persistence.enabled=false",
+     ...consoleCredentials,
+-    "--set", "operator.existingSecret=op-sec",
++    ...OPERATOR_INGRESS_ALLOW_ARGS,
+     "--set", "ingress.enabled=true", "--set", "ingress.host=app.example.invalid",
+     "--set", "ingress.tls.secretName=api-tls",
+     "--set", "ingress.proxyTlsExistingSecret=api-backend-ca",
+@@ -174,9 +176,9 @@ export function checkHelmCharts(ctx, errors) {
+     "template", "test", "deploy/helm/grdr-server",
+     "--set", `image.digest=${testDigest}`,
+     "--set", "profile=ha",
+-    "--set", "secrets.bootstrapExistingSecret=console-sec",
+-    "--set", "operator.existingSecret=op-sec",
++    ...consoleCredentials,
+     "--set", "storage.database.existingSecret=db-sec",
++    ...EGRESS_ARGS,
+     ...serverTlsArgs,
+     ...publicUrlArgs,
+   ]);
+@@ -190,8 +192,10 @@ export function checkHelmCharts(ctx, errors) {
+       !haOut.includes("key: migration-url")) {
+     errors.push("grdr-server ha profile must run schema migrations with separate database credentials");
+   }
+-  if (!haOut.includes("name: console-sec") || !haOut.includes("key: api-token")) {
+-    errors.push("grdr-server ha profile must pass the Console credential to the server");
++  for (const key of ["api-token", "enroll-token", "operator-token"]) {
++    if (!haOut.includes("name: server-sec") || !haOut.includes(`key: ${key}`)) {
++      errors.push(`grdr-server must pass the ${key} from existingSecret to the server`);
++    }
+   }
+   const haNetPol = (haOut.split("kind: NetworkPolicy")[1] || "").split(/\r?\n---/)[0];
+   if (haNetPol.includes("port: 44444")) {
+@@ -201,8 +205,8 @@ export function checkHelmCharts(ctx, errors) {
+     "template", "mtls", "deploy/helm/grdr-server",
+     "--set", `image.digest=${testDigest}`,
+     "--set", "profile=embedded",
+-    "--set", "operator.existingSecret=op-sec",
+     ...consoleCredentials,
++    ...OPERATOR_INGRESS_ALLOW_ARGS,
+     ...serverTlsArgs,
+     ...publicUrlArgs,
+     "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid",
+@@ -232,7 +236,6 @@ export function checkHelmCharts(ctx, errors) {
+     "template", "tls", "deploy/helm/grdr-server",
+     "--set", `image.digest=${testDigest}`,
+     "--set", "profile=embedded",
+-    "--set", "operator.existingSecret=op-sec",
+   ];
+   assertCommandFails(
+     "helm", [...embeddedTlsTemplate, ...publicUrlArgs, ...consoleCredentials], "missing Console TLS secret", errors,
+@@ -245,14 +248,13 @@ export function checkHelmCharts(ctx, errors) {
+   );
+   assertCommandFails(
+     "helm", [...embeddedTlsTemplate, ...publicUrlArgs, ...serverTlsArgs], "missing Console credentials secret", errors,
+-    "set secrets.bootstrapExistingSecret with api-token and enroll-token for the Console listener",
++    "set existingSecret to a Secret with the keys api-token, enroll-token",
+   );
+ 
+   const consoleOnlyOut = mustCommand("helm", [
+     "template", "test", "deploy/helm/grdr-server",
+     "--set", `image.digest=${testDigest}`,
+     "--set", "publicUrl=https://app.example.invalid",
+-    "--set", "storage.database.existingSecret=db-sec",
+     "--set", "operator.enabled=false",
+     ...consoleCredentials,
+     ...consoleTlsArgs,
+@@ -273,21 +275,33 @@ export function checkHelmCharts(ctx, errors) {
+   }
+ 
+   const validEmbedded = [...embeddedTlsTemplate, ...consoleCredentials, ...serverTlsArgs, ...publicUrlArgs];
+-  const haTemplate = [
++  const haWithoutEgress = [
+     "template", "test", "deploy/helm/grdr-server",
+     "--set", `image.digest=${testDigest}`,
+-    "--set", "operator.existingSecret=op-sec",
++    "--set", "profile=ha",
+     "--set", "storage.database.existingSecret=db-sec",
+     ...consoleCredentials,
+     ...serverTlsArgs,
+   ];
++  const haTemplate = [...haWithoutEgress, ...EGRESS_ARGS];
+   assertCommandFails("helm", haTemplate, "missing publicUrl without Console ingress", errors,
+     "Set publicUrl to the HTTPS Console origin when Console ingress is disabled");
+   const validHa = [...haTemplate, ...publicUrlArgs];
+   for (const [digest, description] of [["", "empty image.digest"], [zeroDigest, "zero image.digest"]]) {
+     assertCommandFails("helm", [...validEmbedded, "--set", `image.digest=${digest}`], description, errors);
+   }
+-  assertCommandFails("helm", [...validEmbedded, "--set", "operator.existingSecret="], "missing operator.existingSecret", errors);
++  assertCommandFails("helm", [...validEmbedded, "--set", "existingSecret="], "missing existingSecret", errors,
++    "set existingSecret to a Secret with the keys api-token, enroll-token");
++  assertCommandFails("helm", [...haWithoutEgress, ...publicUrlArgs], "ha without an egress target", errors,
++    "set networkPolicy.allowEgressNamespaces or networkPolicy.allowEgressCidrs");
++  const operatorIngressArgs = [
++    ...validEmbedded, "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid",
++    "--set", "operator.ingress.tls.secretName=ops-tls", "--set", "operator.ingress.proxyTlsExistingSecret=ops-backend-ca",
++  ];
++  assertCommandFails("helm", operatorIngressArgs, "Operator ingress without an allow-list", errors,
++    "set operator.ingress.allowCidrs or operator.ingress.allowNamespaces");
++  mustCommand("helm", [...operatorIngressArgs, "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx"]);
++  mustCommand("helm", [...operatorIngressArgs, ...OPERATOR_INGRESS_ALLOW_ARGS]);
+   assertCommandFails("helm", [...validHa, "--set", "storage.database.existingSecret="], "missing ha database secret", errors);
+   assertCommandFails("helm", [...validHa, "--set", "storage.objectStore.dir=/var/lib/grdr/objects"], "overlapping objectStore.dir", errors);
+   assertCommandFails("helm", [
+diff --git a/scripts/verify-helm-kubeconform.mjs b/scripts/verify-helm-kubeconform.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa4e649f3f87ab4f608c7bf84a856bdad1efc1f3
+--- /dev/null
++++ b/scripts/verify-helm-kubeconform.mjs
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++// Renders both Helm charts for the install shapes they support and validates every manifest with
++// kubeconform against each Kubernetes version in contracts/support.toml.
++//
++// KUBECONFORM is the command that runs kubeconform with the manifests on standard input, for
++// example "kubeconform" or "docker run --rm -i ghcr.io/yannh/kubeconform@sha256:<digest>".
++
++import { execFileSync } from "node:child_process";
++import { readFileSync } from "node:fs";
++import { join, resolve } from "node:path";
++
++import { parseSimpleToml } from "./toml-parse.mjs";
++
++const ROOT = resolve(import.meta.dirname, "..");
++const DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
++const SERVER = "deploy/helm/grdr-server";
++const SENSOR = "deploy/helm/grdr-node-sensor";
++
++const SERVER_INSTALL = [
++  "--set", `image.digest=${DIGEST}`,
++  "--set", "publicUrl=https://grdr.example.invalid",
++  "--set", "existingSecret=grdr",
++  "--set", "secrets.tlsExistingSecret=console-tls",
++  "--set", "operator.tlsExistingSecret=operator-tls",
++];
++const SERVER_HA_WITH_INGRESS = [
++  "--set", "profile=ha",
++  "--set", "storage.database.existingSecret=database",
++  "--set", "networkPolicy.allowEgressNamespaces[0]=postgres",
++  "--set", "metrics.enabled=true",
++  "--set", "ingress.enabled=true", "--set", "ingress.host=grdr.example.invalid",
++  "--set", "ingress.tls.secretName=console-tls", "--set", "ingress.proxyTlsExistingSecret=console-backend-ca",
++  "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.grdr.example.invalid",
++  "--set", "operator.ingress.tls.secretName=operator-tls",
++  "--set", "operator.ingress.proxyTlsExistingSecret=operator-backend-ca",
++  "--set", "operator.ingress.allowCidrs[0]=203.0.113.0/24",
++];
++const SENSOR_INSTALL = ["--set", `image.digest=${DIGEST}`];
++const SENSOR_HYBRID = [
++  "--set", "mode=hybrid",
++  "--set", "sidecar.enabled=true",
++  "--set", "sidecar.validatingPolicy.enabled=true",
++  "--set", "sidecar.mutatingWebhook.enabled=true",
++  "--set", "sidecar.mutatingWebhook.certManagerInjectCAFrom=grdr-sensor/webhook-cert",
++];
++const RENDERS = [
++  { name: "server embedded", chart: SERVER, args: SERVER_INSTALL },
++  { name: "server ha with ingress", chart: SERVER, args: [...SERVER_INSTALL, ...SERVER_HA_WITH_INGRESS] },
++  { name: "node sensor daemonset", chart: SENSOR, args: SENSOR_INSTALL },
++  { name: "node sensor hybrid", chart: SENSOR, args: [...SENSOR_INSTALL, ...SENSOR_HYBRID] },
++];
++
++function supportedKubernetesVersions() {
++  const support = parseSimpleToml(readFileSync(join(ROOT, "contracts/support.toml"), "utf8"));
++  return support.platform.kubernetes.supported_versions.map((version) => `${version}.0`);
++}
++
++function render({ chart, args }) {
++  return execFileSync("helm", ["template", "kubeconform-check", chart, ...args], {
++    cwd: ROOT,
++    encoding: "utf8",
++    stdio: ["ignore", "pipe", "pipe"],
++  });
++}
++
++function validate(command, version, manifests) {
++  const [program, ...flags] = command.split(/\s+/).filter(Boolean);
++  return execFileSync(program, [...flags, "-strict", "-summary", "-kubernetes-version", version, "-"], {
++    cwd: ROOT,
++    encoding: "utf8",
++    input: manifests,
++    stdio: ["pipe", "pipe", "pipe"],
++  });
++}
++
++function main() {
++  const command = process.env.KUBECONFORM;
++  if (!command) {
++    console.error("verify-helm-kubeconform: set KUBECONFORM to the command that runs kubeconform");
++    process.exitCode = 2;
++    return;
++  }
++  const failures = [];
++  for (const entry of RENDERS) {
++    let manifests;
++    try {
++      manifests = render(entry);
++    } catch (err) {
++      failures.push(`${entry.name}: helm template failed: ${err.stderr || err.message}`);
++      continue;
++    }
++    for (const version of supportedKubernetesVersions()) {
++      try {
++        console.log(`${entry.name} on Kubernetes ${version}: ${validate(command, version, manifests).trim()}`);
++      } catch (err) {
++        failures.push(`${entry.name} on Kubernetes ${version}: ${err.stdout || ""}${err.stderr || err.message}`);
++      }
++    }
++  }
++  if (failures.length > 0) {
++    console.error(failures.join("\n"));
++    process.exitCode = 1;
++    return;
++  }
++  console.log("verify-helm-kubeconform: PASS");
++}
++
++main();
+diff --git a/security/supply-chain/build-tools.toml b/security/supply-chain/build-tools.toml
+index 2fbc13a44718e6d19ccb8407e88476cd9cdddf50..244c01c1a214f3bfab9784f91df89a968159073b 100644
+--- a/security/supply-chain/build-tools.toml
++++ b/security/supply-chain/build-tools.toml
+@@ -63,6 +63,30 @@ image = "ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7
+ config = "security/supply-chain/gitleaks.toml"
+ install = "docker pull ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
+ 
++[tool.kubeconform]
++version = "0.8.0"
++licence = "Apache-2.0"
++source = "https://github.com/yannh/kubeconform"
++image = "ghcr.io/yannh/kubeconform@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e"
++install = "docker pull ghcr.io/yannh/kubeconform@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e"
++
++# Runs the Kubernetes node of the chart install job (.github/workflows/helm-install.yml). The kind
++# command comes with the runner image; this pins the cluster it creates.
++[tool.kind-node]
++version = "1.35.8"
++licence = "Apache-2.0"
++source = "https://github.com/kubernetes-sigs/kind"
++image = "docker.io/kindest/node@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"
++install = "docker pull docker.io/kindest/node@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"
++
++# The registry the chart install job pushes the server image to, so the chart can pin it by digest.
++[tool.registry]
++version = "3.0.0"
++licence = "Apache-2.0"
++source = "https://github.com/distribution/distribution"
++image = "docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
++install = "docker pull docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
++
+ [tool.zizmor]
+ version = "1.32.0"
+ licence = "MIT"

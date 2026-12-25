@@ -1,0 +1,293 @@
+# worktree: E:/guardrails-wt/pr-1409
+# branch: dependabot/cargo/cargo-major-d7033b5868
+# base: 60df41dd432813a6c18b6427bbb12ddca1b0be57
+# apply: git checkout 60df41dd432813a6c18b6427bbb12ddca1b0be57 && git apply --index guardrails-wt-pr-1409.patch
+diff --git a/deploy/release/test_release_tools.py b/deploy/release/test_release_tools.py
+index e8d396b689284fed805ecf4435bc25c8db837516..6769d336ca4e16e6582a5af0452ebad6c462f9b9 100644
+--- a/deploy/release/test_release_tools.py
++++ b/deploy/release/test_release_tools.py
+@@ -549,7 +549,14 @@ class ReleaseToolsTests(unittest.TestCase):
+             # Cargo.lock rusqlite version drift must fail.
+             sup_path = fake / "contracts" / "support.toml"
+             orig_sup = sup_path.read_text("utf-8")
+-            sup_path.write_text(orig_sup.replace("rusqlite-0.43.0", "rusqlite-0.31.0"), "utf-8")
++            drifted_sup, replaced = re.subn(
++                r'(?m)^sqlite_embedded_via = ".*"$',
++                'sqlite_embedded_via = "rusqlite-0.0.0"',
++                orig_sup,
++            )
++            self.assertEqual(replaced, 1)
++            self.assertNotEqual(drifted_sup, orig_sup)
++            sup_path.write_text(drifted_sup, "utf-8")
+             with self.assertRaises(ValueError):
+                 rt.check_lifecycle_and_support_drift(fake)
+             sup_path.write_text(orig_sup, "utf-8")
+diff --git a/programs/grdr-server/src/bff/saml.rs b/programs/grdr-server/src/bff/saml.rs
+index 3cdd9e565aba209fd8df48eddc8efd5321c1bcb9..913047d4be03fd7d76d7a5ce0804f42924a6f622 100644
+--- a/programs/grdr-server/src/bff/saml.rs
++++ b/programs/grdr-server/src/bff/saml.rs
+@@ -15,10 +15,10 @@ use jiff::Timestamp;
+ use saml_rs::constants::CertUse;
+ use saml_rs::{
+     AcsEndpoint, AssertionSignaturePolicy, AudienceValidationPolicy, EntityId, FormField,
+-    IdpDescriptor, Inbound, MetadataTrustPolicy, NameIdFormat, PendingAuthnRequest,
+-    PendingAuthnRequestSnapshot, RelayState, ReplayCache, ReplayKey, ReplayPolicy, SamlError,
+-    SamlValidationContext, ServiceProvider, SpConfig, SpValidationPolicy, StartSso,
+-    XmlSignatureProfile,
++    IdpDescriptor, Inbound, MetadataTrustPolicy, NameIdCreationPolicy, NameIdFormat,
++    PendingAuthnRequest, PendingAuthnRequestSnapshot, RelayState, ReplayCache, ReplayKey,
++    ReplayPolicy, SamlError, SamlValidationContext, ServiceProvider, SpConfig, SpValidationPolicy,
++    StartSso, XmlSignatureProfile,
+ };
+ use serde::{Deserialize, Serialize};
+ 
+@@ -97,6 +97,7 @@ impl Service {
+         let mut policy = SpValidationPolicy::default();
+         policy.assertion_signatures = AssertionSignaturePolicy::RequireSigned;
+         policy.audience = AudienceValidationPolicy::RequireRestriction;
++        policy.name_id_creation = NameIdCreationPolicy::DoNotAllowCreate;
+         policy.xml_signatures = XmlSignatureProfile::StrictRsaSha2;
+         let sp = SpConfig::builder(entity.clone(), endpoint)
+             .name_id_format(NameIdFormat::Persistent)
+diff --git a/programs/grdr-server/src/bff/tests.rs b/programs/grdr-server/src/bff/tests.rs
+index a0bbb278a148f059d6d6d3d9c7b0412e412868d7..d33d2b0ccdcdcb14c480ade3864cd581fb729e8f 100644
+--- a/programs/grdr-server/src/bff/tests.rs
++++ b/programs/grdr-server/src/bff/tests.rs
+@@ -787,16 +787,20 @@ pub(super) mod security_audit_e2e {
+     use axum::http::{Method, Request, StatusCode, header};
+     use axum::routing::{get, post};
+     use axum::{Json, Router};
++    use base64::Engine as _;
++    use base64::engine::general_purpose::STANDARD as BASE64;
+     use grdr_crypto::approver_test_keys::generate_rsa_test_x509_pem;
+     use grdr_crypto::{SigningKeypair, sha256_digest, sha256_hex};
+     use grdr_identity::jwt_keys::TokenKeyRing;
+     use grdr_proto::api::operator::{ApplyConfigRevisionRequest, StageConfigRevisionRequest};
+     use jiff::Timestamp;
+     use saml_rs::{
+-        AlgorithmPolicy, AssertionId, AuthnRequest, CertificatePem, Credentials, EntityId,
+-        IdentityProvider, IdpConfig, IdpValidationPolicy, Inbound, MetadataTrustPolicy, NameId,
+-        PrivateKeyPem, ReplayCache as _, ReplayKey, ReplayPolicy, RespondSso,
+-        SamlValidationContext, SignatureAlgorithm, SpDescriptor, SsoAssertion, SsoEndpoint,
++        AcsEndpoint, AlgorithmPolicy, AssertionId, AuthnRequest, CertificatePem, Credentials,
++        EntityId, FormField, IdentityProvider, IdpConfig, IdpDescriptor, IdpValidationPolicy,
++        Inbound, MetadataTrustPolicy, NameId, NameIdCreationRequest, Outbound, PrivateKeyPem,
++        ReplayCache as _, ReplayKey, ReplayPolicy, RespondSso, SamlValidationContext,
++        ServiceProvider, SignatureAlgorithm, SpConfig, SpDescriptor, SsoAssertion, SsoEndpoint,
++        StartSso,
+     };
+     use serde_json::{Value, json};
+     use tokio::net::TcpListener;
+@@ -926,8 +930,101 @@ pub(super) mod security_audit_e2e {
+         fin_json["proof"].as_str().unwrap().to_owned()
+     }
+ 
++    fn form_value<Message>(outbound: &Outbound<Message>, name: &str) -> String {
++        let form = outbound.post_form().unwrap();
++        let field = form.fields().iter().find(|f| f.name() == name).unwrap();
++        field.value().to_owned()
++    }
++
++    async fn begin_saml_login(router: &Router) -> (String, url::Url) {
++        let resp = send(
++            router,
++            Request::builder()
++                .uri("/auth/saml/login")
++                .header(header::HOST, SHOP)
++                .header(FETCH_SITE, "same-origin"),
++            Body::empty(),
++        )
++        .await;
++        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
++        let cookie = first_cookie(resp.headers(), "__Host-grdr_console_saml=");
++        let location = resp.headers()[header::LOCATION]
++            .to_str()
++            .unwrap()
++            .parse()
++            .unwrap();
++        (cookie, location)
++    }
++
++    /// A signed response whose only wrong field is the Audience: the AuthnRequest
++    /// keeps the pending request ID, RelayState and ACS, and names `audience` as
++    /// the requesting service provider.
++    async fn login_for_audience(
++        router: &Router,
++        idp: &IdentityProvider,
++        idp_desc: &IdpDescriptor,
++        sp_desc: &SpDescriptor,
++        audience: &EntityId,
++    ) -> (String, String, String) {
++        let (cookie, location) = begin_saml_login(router).await;
++        let validation = || SamlValidationContext::new(SystemTime::now(), ReplayPolicy::NoCache);
++        let pending = idp
++            .receive_sso(
++                sp_desc,
++                Inbound::<AuthnRequest>::redirect(location.query().unwrap()),
++                validation(),
++            )
++            .unwrap();
++        let relay = pending.relay_state().unwrap().clone();
++        let acs = AcsEndpoint::post(format!("https://{SHOP}/auth/saml/acs")).unwrap();
++        let requester = SpConfig::builder(audience.clone(), acs)
++            .build()
++            .map(ServiceProvider::new)
++            .unwrap();
++        let requester_desc = SpDescriptor::from_metadata_xml(
++            audience.clone(),
++            requester.metadata_xml(),
++            MetadataTrustPolicy::Unverified,
++        )
++        .unwrap();
++        let started = requester
++            .start_sso(idp_desc, StartSso::post().relay_state(relay.clone()))
++            .unwrap();
++        let issued = BASE64
++            .decode(form_value(&started.outbound, "SAMLRequest"))
++            .unwrap();
++        let request_xml = String::from_utf8(issued).unwrap().replace(
++            started.pending.request_id().as_str(),
++            pending.message().id().as_str(),
++        );
++        let forged = idp
++            .receive_sso(
++                &requester_desc,
++                Inbound::<AuthnRequest>::post(vec![
++                    FormField::new("SAMLRequest", BASE64.encode(request_xml)),
++                    FormField::new("RelayState", relay.as_str()),
++                ]),
++                validation(),
++            )
++            .unwrap();
++        let response = idp
++            .respond_sso(
++                &requester_desc,
++                &forged,
++                SsoAssertion::new(NameId::persistent("saml-alice").unwrap(), SystemTime::now()),
++                RespondSso::post(),
++            )
++            .unwrap();
++        (
++            cookie,
++            form_value(&response, "SAMLResponse"),
++            form_value(&response, "RelayState"),
++        )
++    }
++
+     #[tokio::test]
+-    async fn saml_sp_flow_accepts_sha256_and_rejects_replay_sha1_and_certless_metadata() {
++    async fn saml_sp_flow_accepts_sha256_and_rejects_replay_sha1_wrong_audience_and_certless_metadata()
++     {
+         let app = app();
+         let mut console = Bff::new(
+             app.clone(),
+@@ -956,6 +1053,7 @@ pub(super) mod security_audit_e2e {
+                 EntityId::try_new("https://idp.example.test/metadata").unwrap(),
+                 SsoEndpoint::redirect("https://idp.example.test/sso/redirect").unwrap(),
+             )
++            .sso_endpoint(SsoEndpoint::post("https://idp.example.test/sso/post").unwrap())
+             .credentials(Credentials::signing(
+                 CertificatePem::new(&idp_cert_pem),
+                 PrivateKeyPem::new(&idp_key_pem),
+@@ -1007,37 +1105,29 @@ pub(super) mod security_audit_e2e {
+             MetadataTrustPolicy::Unverified,
+         )
+         .unwrap();
++        let idp_desc = IdpDescriptor::from_metadata_xml(
++            EntityId::try_new("https://idp.example.test/metadata").unwrap(),
++            idp.metadata_xml(),
++            MetadataTrustPolicy::Unverified,
++        )
++        .unwrap();
+         let router_ref = &router;
+         let sp_desc_ref = &sp_desc;
+         let idp_ref = &idp;
+         let sha1_idp_ref = &sha1_idp;
+         let start_login = |sha1: bool| async move {
+-            let router = router_ref;
+             let sp_desc = sp_desc_ref;
+             let idp = if sha1 { sha1_idp_ref } else { idp_ref };
+-            let resp = send(
+-                router,
+-                Request::builder()
+-                    .uri("/auth/saml/login")
+-                    .header(header::HOST, SHOP)
+-                    .header(FETCH_SITE, "same-origin"),
+-                Body::empty(),
+-            )
+-            .await;
+-            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+-            let cookie = first_cookie(resp.headers(), "__Host-grdr_console_saml=");
+-            let loc: url::Url = resp.headers()[header::LOCATION]
+-                .to_str()
+-                .unwrap()
+-                .parse()
+-                .unwrap();
++            let (cookie, location) = begin_saml_login(router_ref).await;
+             let req = idp
+                 .receive_sso(
+                     sp_desc,
+-                    Inbound::<AuthnRequest>::redirect(loc.query().unwrap()),
++                    Inbound::<AuthnRequest>::redirect(location.query().unwrap()),
+                     SamlValidationContext::new(SystemTime::now(), ReplayPolicy::NoCache),
+                 )
+                 .unwrap();
++            let creation = req.message().name_id_policy().map(|p| p.creation_request());
++            assert_eq!(creation, Some(NameIdCreationRequest::DoNotAllowCreate));
+             let sso_resp = idp
+                 .respond_sso(
+                     sp_desc,
+@@ -1046,20 +1136,15 @@ pub(super) mod security_audit_e2e {
+                     RespondSso::post(),
+                 )
+                 .unwrap();
+-            let fields = sso_resp.post_form().unwrap().fields().to_vec();
+-            let saml_response = fields
+-                .iter()
+-                .find(|f| f.name() == "SAMLResponse")
+-                .unwrap()
+-                .value()
+-                .to_owned();
+-            let relay_state = fields
+-                .iter()
+-                .find(|f| f.name() == "RelayState")
+-                .unwrap()
+-                .value()
+-                .to_owned();
+-            (cookie, saml_response, relay_state)
++            (
++                cookie,
++                form_value(&sso_resp, "SAMLResponse"),
++                form_value(&sso_resp, "RelayState"),
++            )
++        };
++        let start_login_for_audience = |audience: EntityId| {
++            let (idp, idp_desc, sp_desc) = (idp_ref, &idp_desc, sp_desc_ref);
++            async move { login_for_audience(router_ref, idp, idp_desc, sp_desc, &audience).await }
+         };
+ 
+         let post_acs = |cookie: Option<&str>, saml_response: &str, relay_state: &str| {
+@@ -1112,6 +1197,23 @@ pub(super) mod security_audit_e2e {
+             post_acs(Some(&flow3), &resp3, &relay3).await.status(),
+             StatusCode::UNAUTHORIZED
+         );
++
++        // 4. A validly signed response for another service provider is rejected,
++        // while the same request path naming this service provider signs in.
++        let own = EntityId::try_new(sp_entity.clone()).unwrap();
++        let (flow_own, resp_own, relay_own) = start_login_for_audience(own).await;
++        assert_eq!(
++            post_acs(Some(&flow_own), &resp_own, &relay_own)
++                .await
++                .status(),
++            StatusCode::SEE_OTHER
++        );
++        let hostile = EntityId::try_new("https://evil.example.test/metadata").unwrap();
++        let (flow4, resp4, relay4) = start_login_for_audience(hostile).await;
++        assert_eq!(
++            post_acs(Some(&flow4), &resp4, &relay4).await.status(),
++            StatusCode::UNAUTHORIZED
++        );
+     }
+ 
+     #[tokio::test]

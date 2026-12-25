@@ -1,0 +1,4246 @@
+# worktree: F:/guardrails-wt/rescue-522-2756
+# branch: fix/522-real-operator-preflight-r2756
+# base: 907dbad986bbe4edf1d78efd422016c16b548066
+# apply: git checkout 907dbad986bbe4edf1d78efd422016c16b548066 && git apply --index guardrails-wt-rescue-522-2756.patch
+diff --git a/contracts/proto/grdr/api/operator/v1alpha1/operator.proto b/contracts/proto/grdr/api/operator/v1alpha1/operator.proto
+index db57d11c15c87fc6860344c08eb083c12942fcac..9352afacecbafa13b65a781c74b8079967d42bcb 100644
+--- a/contracts/proto/grdr/api/operator/v1alpha1/operator.proto
++++ b/contracts/proto/grdr/api/operator/v1alpha1/operator.proto
+@@ -146,6 +146,27 @@ message BackupDrillRecord {
+   string note = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true];
+ }
+ 
++// ReleaseCatalogueEntry record.
++message ReleaseCatalogueEntry {
++  // Field version.
++  string version = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Field channel.
++  string channel = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Field source.
++  string source = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Field released_at.
++  string released_at = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Field avoid.
++  bool avoid = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Field avoid_reason.
++  string avoid_reason = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Field wire_major.
++  uint32 wire_major = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Field schema_rev.
++  uint32 schema_rev = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  reserved 900 to 999;
++}
++
+ // GetOperatorStateRequest record.
+ message GetOperatorStateRequest {}
+ 
+@@ -167,6 +188,8 @@ message GetOperatorStateResponse {
+   repeated BackupDrillRecord drills = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+   // Field revision.
+   grdr.common.v1alpha1.RevisionMeta revision = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Field available_releases.
++  repeated ReleaseCatalogueEntry available_releases = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+   reserved 900 to 999;
+ }
+ 
+diff --git a/crates/grdr-compat/src/catalogue.rs b/crates/grdr-compat/src/catalogue.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..de8e8709cc6be7ece28ca239032a0feaf6a3b69c
+--- /dev/null
++++ b/crates/grdr-compat/src/catalogue.rs
+@@ -0,0 +1,362 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Known release catalogue parsed from mirror manifests or imported offline bundles (`D-59`, `D-71`).
++
++use std::collections::BTreeMap;
++
++use serde::{Deserialize, Serialize};
++
++use super::codes::CompatError;
++use super::support::SupportContract;
++use super::{CompatEntry, CompatMatrix, ProtocolCapability, SemVer, VersionRange};
++
++pub const RELEASE_MANIFEST_SCHEMA: &str = "grdr.release-manifest.v1";
++pub const RELEASE_CATALOGUE_SCHEMA: &str = "grdr.release-catalogue.v1";
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum ReleaseSource {
++    Mirror,
++    OfflineBundle,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum ReleaseChannel {
++    Nightly,
++    Canary,
++    Beta,
++    Broad,
++    Lts,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct ReleaseCompatSpec {
++    pub wire_major: u32,
++    pub schema_rev: u32,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub min_upgrade_from: Option<SemVer>,
++    #[serde(default)]
++    pub required_stops: Vec<SemVer>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub sensor_skew_behind: Option<u32>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub sensor_skew_ahead: Option<u32>,
++    #[serde(default)]
++    pub components: Vec<CompatEntry>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct ReleaseCatalogueEntry {
++    pub version: SemVer,
++    pub channel: ReleaseChannel,
++    pub released_at: String,
++    pub source: ReleaseSource,
++    #[serde(default)]
++    pub avoid: bool,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub avoid_reason: Option<String>,
++    pub compat: ReleaseCompatSpec,
++}
++
++#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub struct ReleaseCatalogue {
++    entries: BTreeMap<SemVer, ReleaseCatalogueEntry>,
++}
++
++#[derive(Debug, Deserialize)]
++struct RawComponentCompat {
++    component: String,
++    min_inclusive: String,
++    #[serde(default)]
++    max_exclusive: Option<String>,
++    #[serde(default)]
++    required_capabilities: Vec<ProtocolCapability>,
++}
++
++#[derive(Debug, Default, Deserialize)]
++struct RawManifestCompat {
++    #[serde(default)]
++    min_upgrade_from: Option<String>,
++    #[serde(default)]
++    required_stops: Vec<String>,
++    #[serde(default)]
++    sensor_skew_behind: Option<u32>,
++    #[serde(default)]
++    sensor_skew_ahead: Option<u32>,
++    #[serde(default)]
++    components: Vec<RawComponentCompat>,
++}
++
++#[derive(Debug, Deserialize)]
++struct RawReleaseManifest {
++    schema_version: String,
++    bundle_version: String,
++    #[serde(default)]
++    released_at: String,
++    #[serde(default = "default_channel_str")]
++    channel: String,
++    #[serde(default)]
++    avoid: bool,
++    #[serde(default)]
++    avoid_reason: Option<String>,
++    wire_major: u32,
++    schema_rev: u32,
++    #[serde(default)]
++    compat: RawManifestCompat,
++}
++
++#[derive(Debug, Deserialize)]
++struct RawCatalogueDocument {
++    schema_version: String,
++    #[serde(default)]
++    releases: Vec<RawReleaseManifest>,
++}
++
++impl ReleaseSource {
++    #[must_use]
++    pub const fn as_str(self) -> &'static str {
++        match self {
++            Self::Mirror => "mirror",
++            Self::OfflineBundle => "offline_bundle",
++        }
++    }
++}
++
++impl ReleaseChannel {
++    #[must_use]
++    pub const fn as_str(self) -> &'static str {
++        match self {
++            Self::Nightly => "nightly",
++            Self::Canary => "canary",
++            Self::Beta => "beta",
++            Self::Broad => "broad",
++            Self::Lts => "lts",
++        }
++    }
++
++    pub fn parse(raw: &str) -> Result<Self, CompatError> {
++        match raw.trim().to_ascii_lowercase().as_str() {
++            "nightly" => Ok(Self::Nightly),
++            "canary" => Ok(Self::Canary),
++            "beta" => Ok(Self::Beta),
++            "broad" | "stable" => Ok(Self::Broad),
++            "lts" => Ok(Self::Lts),
++            other => Err(CompatError::InvalidSupportContract(format!(
++                "unsupported release channel `{other}`"
++            ))),
++        }
++    }
++}
++
++impl ReleaseCatalogueEntry {
++    #[must_use]
++    pub fn effective_component_matrix(&self, support: &SupportContract) -> CompatMatrix {
++        let base_entries = if self.compat.components.is_empty() {
++            support.compatibility_matrix.components.clone()
++        } else {
++            self.compat.components.clone()
++        };
++
++        let skew_behind = self
++            .compat
++            .sensor_skew_behind
++            .unwrap_or(support.compatibility_matrix.sensor_skew_behind);
++        let skew_ahead = self
++            .compat
++            .sensor_skew_ahead
++            .unwrap_or(support.compatibility_matrix.sensor_skew_ahead);
++
++        let skew_min = SemVer::new(
++            self.version.major,
++            self.version.minor.saturating_sub(skew_behind),
++            0,
++        );
++        let skew_max_ex = SemVer::new(
++            self.version.major,
++            self.version
++                .minor
++                .saturating_add(skew_ahead)
++                .saturating_add(1),
++            0,
++        );
++
++        let entries = base_entries
++            .into_iter()
++            .map(|mut entry| {
++                if entry.component == "grdr-daemon" {
++                    let min_v = entry.range.min_inclusive.max(skew_min);
++                    let max_v = match entry.range.max_exclusive {
++                        Some(existing) => Some(existing.min(skew_max_ex)),
++                        None => Some(skew_max_ex),
++                    };
++                    entry.range = VersionRange {
++                        min_inclusive: min_v,
++                        max_exclusive: max_v,
++                    };
++                }
++                entry
++            })
++            .collect();
++
++        CompatMatrix {
++            protocol_version: support.compatibility_matrix.protocol_version,
++            entries,
++            contract_error: None,
++        }
++    }
++}
++
++impl ReleaseCatalogue {
++    #[must_use]
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    pub fn insert(&mut self, entry: ReleaseCatalogueEntry) {
++        self.entries.insert(entry.version, entry);
++    }
++
++    pub fn extend<I: IntoIterator<Item = ReleaseCatalogueEntry>>(&mut self, iter: I) {
++        for entry in iter {
++            self.insert(entry);
++        }
++    }
++
++    #[must_use]
++    pub fn lookup(&self, version: SemVer) -> Option<&ReleaseCatalogueEntry> {
++        self.entries.get(&version)
++    }
++
++    #[must_use]
++    pub fn entries_desc(&self) -> Vec<&ReleaseCatalogueEntry> {
++        self.entries.values().rev().collect()
++    }
++
++    #[must_use]
++    pub fn is_empty(&self) -> bool {
++        self.entries.is_empty()
++    }
++
++    #[must_use]
++    pub fn len(&self) -> usize {
++        self.entries.len()
++    }
++}
++
++pub fn parse_release_manifest_json(
++    raw: &str,
++    source: ReleaseSource,
++) -> Result<ReleaseCatalogueEntry, CompatError> {
++    let doc: RawReleaseManifest = serde_json::from_str(raw).map_err(|e| {
++        CompatError::InvalidSupportContract(format!("invalid release manifest JSON: {e}"))
++    })?;
++    if doc.schema_version != RELEASE_MANIFEST_SCHEMA {
++        return Err(CompatError::InvalidSupportContract(format!(
++            "unsupported release manifest schema `{}` (expected `{RELEASE_MANIFEST_SCHEMA}`)",
++            doc.schema_version
++        )));
++    }
++    convert_raw_manifest(doc, source)
++}
++
++pub fn parse_release_catalogue_json(
++    raw: &str,
++    source: ReleaseSource,
++) -> Result<Vec<ReleaseCatalogueEntry>, CompatError> {
++    let doc: RawCatalogueDocument = serde_json::from_str(raw).map_err(|e| {
++        CompatError::InvalidSupportContract(format!("invalid release catalogue JSON: {e}"))
++    })?;
++    if doc.schema_version != RELEASE_CATALOGUE_SCHEMA {
++        return Err(CompatError::InvalidSupportContract(format!(
++            "unsupported release catalogue schema `{}` (expected `{RELEASE_CATALOGUE_SCHEMA}`)",
++            doc.schema_version
++        )));
++    }
++    let mut out = Vec::with_capacity(doc.releases.len());
++    for item in doc.releases {
++        if item.schema_version != RELEASE_MANIFEST_SCHEMA {
++            return Err(CompatError::InvalidSupportContract(format!(
++                "catalogue item has unsupported schema `{}`",
++                item.schema_version
++            )));
++        }
++        out.push(convert_raw_manifest(item, source)?);
++    }
++    Ok(out)
++}
++
++fn convert_raw_manifest(
++    doc: RawReleaseManifest,
++    source: ReleaseSource,
++) -> Result<ReleaseCatalogueEntry, CompatError> {
++    let version = SemVer::parse(&doc.bundle_version)?;
++    let channel = ReleaseChannel::parse(&doc.channel)?;
++    if doc.wire_major == 0 || doc.schema_rev == 0 {
++        return Err(CompatError::InvalidSupportContract(
++            "release manifest requires positive wire_major and schema_rev".into(),
++        ));
++    }
++
++    let min_upgrade_from = doc
++        .compat
++        .min_upgrade_from
++        .as_deref()
++        .map(str::trim)
++        .filter(|s| !s.is_empty())
++        .map(SemVer::parse)
++        .transpose()?;
++
++    let mut required_stops = Vec::with_capacity(doc.compat.required_stops.len());
++    for raw_stop in &doc.compat.required_stops {
++        required_stops.push(SemVer::parse(raw_stop)?);
++    }
++
++    let mut components = Vec::with_capacity(doc.compat.components.len());
++    for raw_comp in doc.compat.components {
++        let min_inclusive = SemVer::parse(&raw_comp.min_inclusive)?;
++        let max_exclusive = raw_comp
++            .max_exclusive
++            .as_deref()
++            .map(SemVer::parse)
++            .transpose()?;
++        if let Some(max_ex) = max_exclusive
++            && max_ex <= min_inclusive
++        {
++            return Err(CompatError::InvalidRange {
++                component: raw_comp.component,
++            });
++        }
++        components.push(CompatEntry {
++            component: raw_comp.component,
++            range: VersionRange {
++                min_inclusive,
++                max_exclusive,
++            },
++            required_capabilities: raw_comp.required_capabilities,
++        });
++    }
++
++    Ok(ReleaseCatalogueEntry {
++        version,
++        channel,
++        released_at: doc.released_at,
++        source,
++        avoid: doc.avoid,
++        avoid_reason: doc.avoid_reason.filter(|s| !s.trim().is_empty()),
++        compat: ReleaseCompatSpec {
++            wire_major: doc.wire_major,
++            schema_rev: doc.schema_rev,
++            min_upgrade_from,
++            required_stops,
++            sensor_skew_behind: doc.compat.sensor_skew_behind,
++            sensor_skew_ahead: doc.compat.sensor_skew_ahead,
++            components,
++        },
++    })
++}
++
++fn default_channel_str() -> String {
++    "broad".to_owned()
++}
+diff --git a/crates/grdr-compat/src/lib.rs b/crates/grdr-compat/src/lib.rs
+index b403eac9734c2bc0dc5f0fc4ae179548d60d381f..207905da2ed0e19e7703af3446695ce06ce4fe9e 100644
+--- a/crates/grdr-compat/src/lib.rs
++++ b/crates/grdr-compat/src/lib.rs
+@@ -5,8 +5,11 @@
+ 
+ //! Protocol, support contract, upgrade-path, and manifest compatibility evaluator (`D-71`, `E1.7`).
+ 
++pub mod catalogue;
+ pub mod codes;
+ pub mod manifest_compat;
++pub mod preflight;
++pub mod preflight_path;
+ pub mod support;
+ mod support_parse;
+ pub mod upgrade_path;
+@@ -15,6 +18,11 @@ use std::fmt;
+ 
+ use serde::{Deserialize, Serialize};
+ 
++pub use catalogue::{
++    RELEASE_CATALOGUE_SCHEMA, RELEASE_MANIFEST_SCHEMA, ReleaseCatalogue, ReleaseCatalogueEntry,
++    ReleaseChannel, ReleaseCompatSpec, ReleaseSource, parse_release_catalogue_json,
++    parse_release_manifest_json,
++};
+ pub use codes::{
+     CODE_COMPAT_FORBIDDEN_JUMP, CODE_COMPAT_INVALID_CONTRACT, CODE_COMPAT_INVALID_RANGE,
+     CODE_COMPAT_INVALID_SEMVER, CODE_COMPAT_UNSUPPORTED_VERSION, CompatError,
+@@ -23,6 +31,11 @@ pub use manifest_compat::{
+     ComponentDigestDelta, ManifestCompatGraph, ManifestComponentState, ManifestContractRange,
+     diff_component_digests, evaluate_manifest_compat,
+ };
++pub use preflight::{
++    FleetDeviceSnapshot, PreflightCheck, PreflightStatus, UpgradePreflightInput,
++    UpgradePreflightReport, evaluate_upgrade_preflight,
++};
++pub use preflight_path::{TransitionOutcome, plan_transition_from_support};
+ pub use support::{
+     CompatibilityMatrixContract, ContractCompatSpec, EMBEDDED_SUPPORT_TOML, PlatformBaseline,
+     ReleasePolicy, SupportContract, load_embedded_support_contract, parse_support_toml,
+diff --git a/crates/grdr-compat/src/preflight.rs b/crates/grdr-compat/src/preflight.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..71d39d8b11634b17fd6b631db8523305038f5216
+--- /dev/null
++++ b/crates/grdr-compat/src/preflight.rs
+@@ -0,0 +1,507 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Server upgrade preflight evaluator combining upgrade-path rules, target release
++//! compatibility matrices, and real fleet device distributions (`D-58`, `D-71`).
++
++use std::collections::{BTreeMap, BTreeSet};
++
++use serde::{Deserialize, Serialize};
++
++use super::catalogue::{ReleaseCatalogue, ReleaseCatalogueEntry};
++use super::codes::{CODE_COMPAT_FORBIDDEN_JUMP, CODE_COMPAT_UNSUPPORTED_VERSION, CompatError};
++use super::preflight_path::{TransitionOutcome, plan_transition_from_support};
++use super::support::SupportContract;
++use super::{
++    CompatMatrix, NegotiationOutcome, NegotiationRequest, ProtocolCapability, SemVer, VersionRange,
++    negotiate_compatibility,
++};
++
++const MAX_LISTED_HOSTS: usize = 3;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum PreflightStatus {
++    Compatible,
++    CompatibleWithWarnings,
++    Incompatible,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct FleetDeviceSnapshot {
++    pub device_id: String,
++    pub hostname: String,
++    pub daemon_version: String,
++    pub reported_capabilities: Vec<ProtocolCapability>,
++    pub has_mcp_servers: bool,
++    pub mcp_capabilities: Vec<ProtocolCapability>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct UpgradePreflightInput {
++    pub running_version: SemVer,
++    pub running_wire_major: u32,
++    pub running_schema_rev: u32,
++    pub target_version: SemVer,
++    pub devices: Vec<FleetDeviceSnapshot>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct PreflightCheck {
++    pub component: String,
++    pub current_version: String,
++    pub target_version: String,
++    pub supported_range: String,
++    pub status: PreflightStatus,
++    pub agreed_capabilities: Vec<ProtocolCapability>,
++    pub warnings: Vec<String>,
++    pub remediation: String,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct UpgradePreflightReport {
++    pub target_version: SemVer,
++    pub overall_compatible: bool,
++    pub checks: Vec<PreflightCheck>,
++}
++
++pub fn evaluate_upgrade_preflight(
++    support: &SupportContract,
++    catalogue: &ReleaseCatalogue,
++    input: &UpgradePreflightInput,
++) -> Result<UpgradePreflightReport, CompatError> {
++    let Some(target) = catalogue.lookup(input.target_version) else {
++        return Err(CompatError::UnsupportedVersion(format!(
++            "release v{} is not in the server's release catalogue",
++            input.target_version
++        )));
++    };
++
++    let mut checks = Vec::new();
++    checks.push(evaluate_server_transition(support, target, input)?);
++
++    if let Some(schema_chk) = evaluate_schema_and_wire(target, input) {
++        checks.push(schema_chk);
++    }
++
++    let target_matrix = target.effective_component_matrix(support);
++    evaluate_fleet_daemons(&target_matrix, target, &input.devices, &mut checks);
++    evaluate_fleet_mcp(&target_matrix, target, &input.devices, &mut checks);
++
++    let overall_compatible = !checks
++        .iter()
++        .any(|c| c.status == PreflightStatus::Incompatible);
++
++    Ok(UpgradePreflightReport {
++        target_version: target.version,
++        overall_compatible,
++        checks,
++    })
++}
++
++fn evaluate_server_transition(
++    support: &SupportContract,
++    target: &ReleaseCatalogueEntry,
++    input: &UpgradePreflightInput,
++) -> Result<PreflightCheck, CompatError> {
++    let from = input.running_version;
++    let to = target.version;
++    let max_hop = support.release_policy.max_upgrade_minor_hop;
++    let max_direct = SemVer::new(from.major, from.minor.saturating_add(max_hop), 0);
++    let min_rollback = SemVer::new(
++        from.major,
++        from.minor
++            .saturating_sub(support.release_policy.rollback_window_minors),
++        0,
++    );
++    let range_label = format!("[{min_rollback}, {max_direct}]");
++
++    if target.avoid {
++        let reason = target
++            .avoid_reason
++            .as_deref()
++            .unwrap_or("release is marked avoid in the catalogue");
++        return Ok(PreflightCheck {
++            component: "grdr-server".to_owned(),
++            current_version: from.to_string(),
++            target_version: to.to_string(),
++            supported_range: range_label,
++            status: PreflightStatus::Incompatible,
++            agreed_capabilities: Vec::new(),
++            warnings: vec![format!(
++                "{CODE_COMPAT_UNSUPPORTED_VERSION}: release v{to} is marked avoid ({reason})"
++            )],
++            remediation: "Select a non-avoid release from the server catalogue.".to_owned(),
++        });
++    }
++
++    let outcome = plan_transition_from_support(
++        support,
++        from,
++        to,
++        &target.compat.required_stops,
++        target.compat.min_upgrade_from,
++    )?;
++
++    Ok(match outcome {
++        TransitionOutcome::Allowed {
++            is_rollback,
++            warnings,
++            ..
++        } => {
++            let status = if warnings.is_empty() {
++                PreflightStatus::Compatible
++            } else {
++                PreflightStatus::CompatibleWithWarnings
++            };
++            let remediation = if is_rollback {
++                format!("Supported rollback from v{from} to v{to}.")
++            } else if warnings.is_empty() {
++                format!("Direct upgrade path v{from} -> v{to} is supported.")
++            } else {
++                format!("Run a verified backup before upgrading v{from} -> v{to}.")
++            };
++            PreflightCheck {
++                component: "grdr-server".to_owned(),
++                current_version: from.to_string(),
++                target_version: to.to_string(),
++                supported_range: range_label,
++                status,
++                agreed_capabilities: Vec::new(),
++                warnings,
++                remediation,
++            }
++        }
++        TransitionOutcome::Blocked {
++            code,
++            reason,
++            remediation,
++            ..
++        } => PreflightCheck {
++            component: "grdr-server".to_owned(),
++            current_version: from.to_string(),
++            target_version: to.to_string(),
++            supported_range: range_label,
++            status: PreflightStatus::Incompatible,
++            agreed_capabilities: Vec::new(),
++            warnings: vec![format!("{code}: {reason}")],
++            remediation,
++        },
++    })
++}
++
++fn evaluate_schema_and_wire(
++    target: &ReleaseCatalogueEntry,
++    input: &UpgradePreflightInput,
++) -> Option<PreflightCheck> {
++    let run_wire = input.running_wire_major;
++    let tgt_wire = target.compat.wire_major;
++    let run_schema = input.running_schema_rev;
++    let tgt_schema = target.compat.schema_rev;
++
++    if run_wire == tgt_wire && run_schema == tgt_schema {
++        return None;
++    }
++
++    let mut warnings = Vec::new();
++    let mut blocked = false;
++    let mut fixes = Vec::new();
++
++    if run_wire != tgt_wire {
++        blocked = true;
++        warnings.push(format!(
++            "{CODE_COMPAT_UNSUPPORTED_VERSION}: target wire_major {tgt_wire} does not match running wire_major {run_wire}"
++        ));
++        fixes.push(format!(
++            "Upgrade through a bridge release compatible with wire_major {run_wire} before moving to v{}.",
++            target.version
++        ));
++    }
++
++    if tgt_schema < run_schema {
++        blocked = true;
++        warnings.push(format!(
++            "{CODE_COMPAT_FORBIDDEN_JUMP}: target schema_rev {tgt_schema} is older than running schema_rev {run_schema}"
++        ));
++        fixes.push(format!(
++            "Restore a verified backup captured at schema_rev {tgt_schema} instead of downgrading live storage."
++        ));
++    } else if tgt_schema > run_schema.saturating_add(1) {
++        blocked = true;
++        let next_rev = run_schema.saturating_add(1);
++        warnings.push(format!(
++            "{CODE_COMPAT_FORBIDDEN_JUMP}: target schema_rev {tgt_schema} skips intermediate schema_rev {next_rev}"
++        ));
++        fixes.push(format!(
++            "Upgrade first to a release at schema_rev {next_rev} before applying schema_rev {tgt_schema}."
++        ));
++    } else if tgt_schema > run_schema {
++        warnings.push(format!(
++            "Schema revision advances from {run_schema} to {tgt_schema}; rollback across a schema migration requires a pre-upgrade backup"
++        ));
++        fixes.push(format!(
++            "Run a backup check before applying schema_rev {tgt_schema}."
++        ));
++    }
++
++    Some(PreflightCheck {
++        component: "grdr-schema".to_owned(),
++        current_version: format!("wire={run_wire}, schema={run_schema}"),
++        target_version: format!("wire={tgt_wire}, schema={tgt_schema}"),
++        supported_range: format!(
++            "wire={run_wire}, schema={run_schema}..={}",
++            run_schema.saturating_add(1)
++        ),
++        status: if blocked {
++            PreflightStatus::Incompatible
++        } else {
++            PreflightStatus::CompatibleWithWarnings
++        },
++        agreed_capabilities: Vec::new(),
++        warnings,
++        remediation: fixes.join(" "),
++    })
++}
++
++fn evaluate_fleet_daemons(
++    target_matrix: &CompatMatrix,
++    target: &ReleaseCatalogueEntry,
++    devices: &[FleetDeviceSnapshot],
++    out: &mut Vec<PreflightCheck>,
++) {
++    let range = target_matrix
++        .entries
++        .iter()
++        .find(|e| e.component == "grdr-daemon")
++        .map(|e| e.range)
++        .unwrap_or(VersionRange {
++            min_inclusive: SemVer::new(0, 1, 0),
++            max_exclusive: None,
++        });
++    let range_str = format_range(range);
++
++    if devices.is_empty() {
++        out.push(PreflightCheck {
++            component: "grdr-daemon".to_owned(),
++            current_version: "none".to_owned(),
++            target_version: target.version.to_string(),
++            supported_range: range_str,
++            status: PreflightStatus::Compatible,
++            agreed_capabilities: Vec::new(),
++            warnings: Vec::new(),
++            remediation: "No devices enrolled yet.".to_owned(),
++        });
++        return;
++    }
++
++    let mut cohorts: BTreeMap<&str, Vec<&FleetDeviceSnapshot>> = BTreeMap::new();
++    for dev in devices {
++        cohorts
++            .entry(dev.daemon_version.trim())
++            .or_default()
++            .push(dev);
++    }
++
++    for (ver_raw, cohort) in cohorts {
++        let host_summary = summarize_hosts(&cohort);
++        let parsed = match SemVer::parse(ver_raw) {
++            Ok(v) => v,
++            Err(err) => {
++                out.push(PreflightCheck {
++                    component: "grdr-daemon".to_owned(),
++                    current_version: ver_raw.to_owned(),
++                    target_version: target.version.to_string(),
++                    supported_range: range_str.clone(),
++                    status: PreflightStatus::Incompatible,
++                    agreed_capabilities: Vec::new(),
++                    warnings: vec![format!("{err} ({host_summary})")],
++                    remediation: format!(
++                        "Re-enroll or upgrade {host_summary} to a release within {range_str}."
++                    ),
++                });
++                continue;
++            }
++        };
++
++        let shared_caps = intersect_capabilities(&cohort, |d| &d.reported_capabilities);
++        let req = NegotiationRequest {
++            component: "grdr-daemon".to_owned(),
++            client_version: parsed,
++            advertised_capabilities: shared_caps,
++        };
++        let outcome = negotiate_compatibility(target_matrix, &req);
++        out.push(negotiation_to_check(
++            "grdr-daemon",
++            parsed,
++            target.version,
++            range,
++            &range_str,
++            &host_summary,
++            outcome,
++        ));
++    }
++}
++
++fn evaluate_fleet_mcp(
++    target_matrix: &CompatMatrix,
++    target: &ReleaseCatalogueEntry,
++    devices: &[FleetDeviceSnapshot],
++    out: &mut Vec<PreflightCheck>,
++) {
++    let mcp_devices: Vec<&FleetDeviceSnapshot> =
++        devices.iter().filter(|d| d.has_mcp_servers).collect();
++    if mcp_devices.is_empty() {
++        return;
++    }
++
++    let range = target_matrix
++        .entries
++        .iter()
++        .find(|e| e.component == "grdr-mcp")
++        .map(|e| e.range)
++        .unwrap_or(VersionRange {
++            min_inclusive: SemVer::new(0, 1, 0),
++            max_exclusive: None,
++        });
++    let range_str = format_range(range);
++
++    let mut cohorts: BTreeMap<&str, Vec<&FleetDeviceSnapshot>> = BTreeMap::new();
++    for dev in mcp_devices {
++        cohorts
++            .entry(dev.daemon_version.trim())
++            .or_default()
++            .push(dev);
++    }
++
++    for (ver_raw, cohort) in cohorts {
++        let host_summary = summarize_hosts(&cohort);
++        let Ok(parsed) = SemVer::parse(ver_raw) else {
++            continue;
++        };
++        let shared_caps = intersect_capabilities(&cohort, |d| &d.mcp_capabilities);
++        let req = NegotiationRequest {
++            component: "grdr-mcp".to_owned(),
++            client_version: parsed,
++            advertised_capabilities: shared_caps,
++        };
++        let outcome = negotiate_compatibility(target_matrix, &req);
++        out.push(negotiation_to_check(
++            "grdr-mcp",
++            parsed,
++            target.version,
++            range,
++            &range_str,
++            &host_summary,
++            outcome,
++        ));
++    }
++}
++
++fn negotiation_to_check(
++    component: &str,
++    current: SemVer,
++    target: SemVer,
++    range: VersionRange,
++    range_str: &str,
++    host_summary: &str,
++    outcome: NegotiationOutcome,
++) -> PreflightCheck {
++    match outcome {
++        NegotiationOutcome::Compatible {
++            agreed_capabilities,
++        } => PreflightCheck {
++            component: component.to_owned(),
++            current_version: current.to_string(),
++            target_version: target.to_string(),
++            supported_range: range_str.to_owned(),
++            status: PreflightStatus::Compatible,
++            agreed_capabilities,
++            warnings: Vec::new(),
++            remediation: format!("{host_summary} on v{current} within supported window."),
++        },
++        NegotiationOutcome::CompatibleWithWarnings {
++            agreed_capabilities,
++            warnings,
++        } => PreflightCheck {
++            component: component.to_owned(),
++            current_version: current.to_string(),
++            target_version: target.to_string(),
++            supported_range: range_str.to_owned(),
++            status: PreflightStatus::CompatibleWithWarnings,
++            agreed_capabilities,
++            warnings,
++            remediation: format!(
++                "{host_summary} on v{current} within {range_str}; review unobserved optional capabilities."
++            ),
++        },
++        NegotiationOutcome::Incompatible { code, reason } => {
++            let fix = if current < range.min_inclusive {
++                format!(
++                    "Upgrade {host_summary} on v{current} to at least v{} before upgrading server to v{target}.",
++                    range.min_inclusive
++                )
++            } else {
++                format!(
++                    "Align {host_summary} on v{current} within {range_str} or choose a server release supporting v{current}."
++                )
++            };
++            PreflightCheck {
++                component: component.to_owned(),
++                current_version: current.to_string(),
++                target_version: target.to_string(),
++                supported_range: range_str.to_owned(),
++                status: PreflightStatus::Incompatible,
++                agreed_capabilities: Vec::new(),
++                warnings: vec![format!("{code}: {host_summary}: {reason}")],
++                remediation: fix,
++            }
++        }
++    }
++}
++
++fn intersect_capabilities<F>(cohort: &[&FleetDeviceSnapshot], pick: F) -> Vec<ProtocolCapability>
++where
++    F: Fn(&FleetDeviceSnapshot) -> &[ProtocolCapability],
++{
++    let Some((first, rest)) = cohort.split_first() else {
++        return Vec::new();
++    };
++    let mut shared: BTreeSet<ProtocolCapability> = pick(first).iter().copied().collect();
++    for dev in rest {
++        let current: BTreeSet<ProtocolCapability> = pick(dev).iter().copied().collect();
++        shared.retain(|c| current.contains(c));
++    }
++    shared.into_iter().collect()
++}
++
++fn summarize_hosts(cohort: &[&FleetDeviceSnapshot]) -> String {
++    let count = cohort.len();
++    let mut names: Vec<&str> = cohort
++        .iter()
++        .map(|d| {
++            let h = d.hostname.trim();
++            if h.is_empty() {
++                d.device_id.as_str()
++            } else {
++                h
++            }
++        })
++        .collect();
++    names.sort_unstable();
++    let noun = if count == 1 { "device" } else { "devices" };
++    let listed: Vec<&str> = names.iter().copied().take(MAX_LISTED_HOSTS).collect();
++    let extra = count.saturating_sub(listed.len());
++    if extra > 0 {
++        format!("{count} {noun} ({}, +{extra} more)", listed.join(", "))
++    } else {
++        format!("{count} {noun} ({})", listed.join(", "))
++    }
++}
++
++fn format_range(range: VersionRange) -> String {
++    let max_lbl = range
++        .max_exclusive
++        .map(|v| v.to_string())
++        .unwrap_or_else(|| "*".to_owned());
++    format!("[{}, {max_lbl})", range.min_inclusive)
++}
+diff --git a/crates/grdr-compat/src/preflight_path.rs b/crates/grdr-compat/src/preflight_path.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a7e23282b46935ec1ada417e563c006b0457237
+--- /dev/null
++++ b/crates/grdr-compat/src/preflight_path.rs
+@@ -0,0 +1,278 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Single-source transition path planner backed by `SupportContract` (`contracts/support.toml`).
++
++use std::collections::BTreeSet;
++
++use super::SemVer;
++use super::codes::{CODE_COMPAT_FORBIDDEN_JUMP, CompatError};
++use super::support::SupportContract;
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum TransitionOutcome {
++    Allowed {
++        hops: Vec<SemVer>,
++        is_rollback: bool,
++        warnings: Vec<String>,
++    },
++    Blocked {
++        code: &'static str,
++        reason: String,
++        next_hop: Option<SemVer>,
++        remediation: String,
++    },
++}
++
++pub fn plan_transition_from_support(
++    support: &SupportContract,
++    from: SemVer,
++    to: SemVer,
++    extra_required_stops: &[SemVer],
++    min_upgrade_from: Option<SemVer>,
++) -> Result<TransitionOutcome, CompatError> {
++    let policy = &support.release_policy;
++    if policy.max_upgrade_minor_hop == 0 || policy.lts_interval_minors == 0 {
++        return Err(CompatError::InvalidSupportContract(
++            "upgrade minor hop and LTS interval must be positive".into(),
++        ));
++    }
++
++    if from == to {
++        return Ok(TransitionOutcome::Allowed {
++            hops: vec![from],
++            is_rollback: false,
++            warnings: vec![format!("Target v{to} matches the running server version")],
++        });
++    }
++
++    if from.major != to.major {
++        return Ok(plan_cross_major(
++            from,
++            to,
++            policy.max_upgrade_minor_hop,
++            policy.lts_interval_minors,
++            extra_required_stops,
++            min_upgrade_from,
++        ));
++    }
++
++    if to < from {
++        return Ok(plan_rollback(from, to, policy.rollback_window_minors));
++    }
++
++    Ok(plan_upgrade(
++        from,
++        to,
++        policy.max_upgrade_minor_hop,
++        policy.rollback_window_minors,
++        policy.lts_interval_minors,
++        extra_required_stops,
++        min_upgrade_from,
++    ))
++}
++
++fn plan_cross_major(
++    from: SemVer,
++    to: SemVer,
++    max_hop: u32,
++    lts_interval: u32,
++    extra_required_stops: &[SemVer],
++    min_upgrade_from: Option<SemVer>,
++) -> TransitionOutcome {
++    if to < from {
++        return TransitionOutcome::Blocked {
++            code: CODE_COMPAT_FORBIDDEN_JUMP,
++            reason: format!("cross-major rollback {from} -> {to} is not supported"),
++            next_hop: None,
++            remediation: format!(
++                "Restore a verified backup taken on v{to} instead of rolling back across major versions."
++            ),
++        };
++    }
++
++    let Some(min_from) = min_upgrade_from else {
++        return TransitionOutcome::Blocked {
++            code: CODE_COMPAT_FORBIDDEN_JUMP,
++            reason: format!("cross-major transition {from} -> {to} has no declared upgrade bridge"),
++            next_hop: None,
++            remediation: format!(
++                "Select a release in the {}.x series or import a release manifest declaring min_upgrade_from for v{to}.",
++                from.major
++            ),
++        };
++    };
++
++    if from < min_from {
++        let stops = collect_mandatory_stops(from, min_from, lts_interval, extra_required_stops);
++        let first_hop = if min_from.major == from.major {
++            next_step_toward(from, min_from, max_hop, &stops)
++        } else {
++            min_from
++        };
++        return TransitionOutcome::Blocked {
++            code: CODE_COMPAT_FORBIDDEN_JUMP,
++            reason: format!(
++                "release {to} requires upgrading from at least {min_from} (running {from})"
++            ),
++            next_hop: Some(first_hop),
++            remediation: format!("Upgrade to {first_hop} first, then to {to}."),
++        };
++    }
++
++    if let Some(&stop) = extra_required_stops
++        .iter()
++        .filter(|&&s| from < s && s < to)
++        .min()
++    {
++        return TransitionOutcome::Blocked {
++            code: CODE_COMPAT_FORBIDDEN_JUMP,
++            reason: format!("direct upgrade {from} -> {to} skips mandatory stop {stop}"),
++            next_hop: Some(stop),
++            remediation: format!("Upgrade to {stop} first, then to {to}."),
++        };
++    }
++
++    TransitionOutcome::Allowed {
++        hops: vec![from, to],
++        is_rollback: false,
++        warnings: vec![format!(
++            "Major upgrade {from} -> {to}; run a verified backup before switching."
++        )],
++    }
++}
++
++fn plan_rollback(from: SemVer, to: SemVer, rollback_window: u32) -> TransitionOutcome {
++    if from.minor == to.minor {
++        return TransitionOutcome::Allowed {
++            hops: vec![from, to],
++            is_rollback: true,
++            warnings: vec![format!(
++                "Patch rollback {from} -> {to}; confirm no incompatible state change occurred."
++            )],
++        };
++    }
++    let back_span = from.minor.saturating_sub(to.minor);
++    if back_span > rollback_window {
++        let floor = SemVer::new(from.major, from.minor.saturating_sub(rollback_window), 0);
++        return TransitionOutcome::Blocked {
++            code: CODE_COMPAT_FORBIDDEN_JUMP,
++            reason: format!(
++                "rollback {from} -> {to} spans {back_span} minors, exceeding rollback_window_minors ({rollback_window})"
++            ),
++            next_hop: None,
++            remediation: format!(
++                "Restore a verified backup taken on v{to}, or roll back at most {rollback_window} minor(s) to v{floor}."
++            ),
++        };
++    }
++    TransitionOutcome::Allowed {
++        hops: vec![from, to],
++        is_rollback: true,
++        warnings: vec![format!(
++            "Rollback {from} -> {to} is within the {rollback_window}-minor window; verify schema compatibility before reverting."
++        )],
++    }
++}
++
++fn plan_upgrade(
++    from: SemVer,
++    to: SemVer,
++    max_hop: u32,
++    rollback_window: u32,
++    lts_interval: u32,
++    extra_required_stops: &[SemVer],
++    min_upgrade_from: Option<SemVer>,
++) -> TransitionOutcome {
++    let stops = collect_mandatory_stops(from, to, lts_interval, extra_required_stops);
++
++    if let Some(min_from) = min_upgrade_from
++        && from < min_from
++    {
++        let min_stops = collect_mandatory_stops(from, min_from, lts_interval, extra_required_stops);
++        let next_hop = next_step_toward(from, min_from, max_hop, &min_stops);
++        return TransitionOutcome::Blocked {
++            code: CODE_COMPAT_FORBIDDEN_JUMP,
++            reason: format!(
++                "release {to} requires upgrading from at least {min_from} (running {from})"
++            ),
++            next_hop: Some(next_hop),
++            remediation: format!("Upgrade to {next_hop} first, then to {to}."),
++        };
++    }
++
++    if let Some(&first_stop) = stops.iter().next() {
++        let next_hop = next_step_toward(from, first_stop, max_hop, &stops);
++        return TransitionOutcome::Blocked {
++            code: CODE_COMPAT_FORBIDDEN_JUMP,
++            reason: format!("direct upgrade {from} -> {to} skips mandatory stop {first_stop}"),
++            next_hop: Some(next_hop),
++            remediation: format!("Upgrade to {next_hop} first, then to {to}."),
++        };
++    }
++
++    let delta = to.minor.saturating_sub(from.minor);
++    if delta > max_hop {
++        let next_hop = next_step_toward(from, to, max_hop, &stops);
++        return TransitionOutcome::Blocked {
++            code: CODE_COMPAT_FORBIDDEN_JUMP,
++            reason: format!(
++                "direct upgrade {from} -> {to} jumps {delta} minors (max_upgrade_minor_hop is {max_hop})"
++            ),
++            next_hop: Some(next_hop),
++            remediation: format!("Upgrade to {next_hop} first, then to {to}."),
++        };
++    }
++
++    let mut warnings = Vec::new();
++    if delta > rollback_window {
++        warnings.push(format!(
++            "Direct {delta}-minor upgrade ({from} -> {to}) exceeds the {rollback_window}-minor live rollback window; complete a verified backup first."
++        ));
++    }
++    TransitionOutcome::Allowed {
++        hops: vec![from, to],
++        is_rollback: false,
++        warnings,
++    }
++}
++
++fn collect_mandatory_stops(
++    from: SemVer,
++    to: SemVer,
++    lts_interval: u32,
++    extra_required_stops: &[SemVer],
++) -> BTreeSet<SemVer> {
++    let mut stops = BTreeSet::new();
++    if from.major == to.major && to.minor > from.minor {
++        let start = from.minor.saturating_add(1);
++        for minor in start..to.minor {
++            if minor.checked_rem(lts_interval) == Some(0) {
++                stops.insert(SemVer::new(from.major, minor, 0));
++            }
++        }
++    }
++    for &stop in extra_required_stops {
++        if from < stop && stop < to {
++            stops.insert(stop);
++        }
++    }
++    stops
++}
++
++fn next_step_toward(from: SemVer, dest: SemVer, max_hop: u32, stops: &BTreeSet<SemVer>) -> SemVer {
++    if from.major != dest.major {
++        return dest;
++    }
++    let cap_minor = from.minor.saturating_add(max_hop).min(dest.minor);
++    if let Some(&stop) = stops.iter().find(|&&s| {
++        s.major == from.major && s.minor > from.minor && s.minor <= cap_minor && s < dest
++    }) {
++        return stop;
++    }
++    if cap_minor == dest.minor {
++        dest
++    } else {
++        SemVer::new(from.major, cap_minor, 0)
++    }
++}
+diff --git a/crates/grdr-compat/tests/preflight_tests.rs b/crates/grdr-compat/tests/preflight_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ab0182038f2210709dde265073c2f3c273dd0d9
+--- /dev/null
++++ b/crates/grdr-compat/tests/preflight_tests.rs
+@@ -0,0 +1,306 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use grdr_compat::{
++    CODE_COMPAT_FORBIDDEN_JUMP, CODE_COMPAT_UNSUPPORTED_VERSION, FleetDeviceSnapshot,
++    PreflightStatus, ProtocolCapability, ReleaseCatalogue, ReleaseCatalogueEntry, ReleaseChannel,
++    ReleaseCompatSpec, ReleaseSource, SemVer, TransitionOutcome, UpgradePreflightInput,
++    evaluate_upgrade_preflight, load_embedded_support_contract, parse_release_catalogue_json,
++    parse_release_manifest_json, plan_transition_from_support,
++};
++
++fn release_entry(version: SemVer, source: ReleaseSource) -> ReleaseCatalogueEntry {
++    ReleaseCatalogueEntry {
++        version,
++        channel: ReleaseChannel::Broad,
++        released_at: "2026-12-01T00:00:00Z".into(),
++        source,
++        avoid: false,
++        avoid_reason: None,
++        compat: ReleaseCompatSpec {
++            wire_major: 1,
++            schema_rev: 1,
++            min_upgrade_from: None,
++            required_stops: Vec::new(),
++            sensor_skew_behind: None,
++            sensor_skew_ahead: None,
++            components: Vec::new(),
++        },
++    }
++}
++
++#[test]
++fn release_manifest_and_catalogue_parsers_validate_schema_and_reject_bad_input() {
++    let manifest_json = r#"{
++      "schema_version": "grdr.release-manifest.v1",
++      "bundle_version": "0.3.0",
++      "released_at": "2026-12-01T00:00:00Z",
++      "channel": "broad",
++      "avoid": false,
++      "wire_major": 1,
++      "schema_rev": 1,
++      "compat": {
++        "min_upgrade_from": "0.1.0",
++        "required_stops": []
++      }
++    }"#;
++    let entry = parse_release_manifest_json(manifest_json, ReleaseSource::Mirror)
++        .expect("valid manifest parses");
++    assert_eq!(entry.version, SemVer::new(0, 3, 0));
++    assert_eq!(entry.source, ReleaseSource::Mirror);
++    assert_eq!(entry.compat.min_upgrade_from, Some(SemVer::new(0, 1, 0)));
++
++    let catalogue_json = format!(
++        r#"{{
++          "schema_version": "grdr.release-catalogue.v1",
++          "releases": [ {manifest_json} ]
++        }}"#
++    );
++    let list = parse_release_catalogue_json(&catalogue_json, ReleaseSource::OfflineBundle)
++        .expect("catalogue parses");
++    assert_eq!(list.len(), 1);
++    assert_eq!(list[0].source, ReleaseSource::OfflineBundle);
++
++    let bad_schema = manifest_json.replace("grdr.release-manifest.v1", "grdr.unknown.v9");
++    assert!(parse_release_manifest_json(&bad_schema, ReleaseSource::Mirror).is_err());
++
++    let zero_wire = manifest_json.replace("\"wire_major\": 1", "\"wire_major\": 0");
++    assert!(parse_release_manifest_json(&zero_wire, ReleaseSource::Mirror).is_err());
++}
++
++#[test]
++fn upgrade_preflight_enforces_catalogue_hop_limit_lts_and_rollback_rules() {
++    let support = load_embedded_support_contract().expect("support contract");
++    let mut catalogue = ReleaseCatalogue::new();
++    catalogue.insert(release_entry(SemVer::new(0, 3, 0), ReleaseSource::Mirror));
++    catalogue.insert(release_entry(
++        SemVer::new(0, 4, 0),
++        ReleaseSource::OfflineBundle,
++    ));
++
++    // Target 2 minors ahead passes (0.1.0 -> 0.3.0).
++    let two_ahead = evaluate_upgrade_preflight(
++        &support,
++        &catalogue,
++        &UpgradePreflightInput {
++            running_version: SemVer::new(0, 1, 0),
++            running_wire_major: 1,
++            running_schema_rev: 1,
++            target_version: SemVer::new(0, 3, 0),
++            devices: Vec::new(),
++        },
++    )
++    .expect("0.3.0 is in catalogue");
++    assert!(two_ahead.overall_compatible);
++
++    // Target 3 minors ahead fails and names intermediate hop 0.3.0 (0.1.0 -> 0.4.0).
++    let three_ahead = evaluate_upgrade_preflight(
++        &support,
++        &catalogue,
++        &UpgradePreflightInput {
++            running_version: SemVer::new(0, 1, 0),
++            running_wire_major: 1,
++            running_schema_rev: 1,
++            target_version: SemVer::new(0, 4, 0),
++            devices: Vec::new(),
++        },
++    )
++    .expect("0.4.0 is in catalogue");
++    assert!(!three_ahead.overall_compatible);
++    let srv_chk = three_ahead
++        .checks
++        .iter()
++        .find(|c| c.component == "grdr-server")
++        .expect("server check");
++    assert_eq!(srv_chk.status, PreflightStatus::Incompatible);
++    assert!(
++        srv_chk.remediation.contains("0.3.0"),
++        "expected intermediate hop 0.3.0 in remediation, got: {}",
++        srv_chk.remediation
++    );
++
++    // Target absent from catalogue is refused.
++    let missing_err = evaluate_upgrade_preflight(
++        &support,
++        &catalogue,
++        &UpgradePreflightInput {
++            running_version: SemVer::new(0, 1, 0),
++            running_wire_major: 1,
++            running_schema_rev: 1,
++            target_version: SemVer::new(0, 2, 0),
++            devices: Vec::new(),
++        },
++    )
++    .expect_err("version outside catalogue must be refused");
++    assert_eq!(missing_err.code(), CODE_COMPAT_UNSUPPORTED_VERSION);
++
++    // Skipping LTS stop 1.12.0 is blocked naming 1.12.0.
++    let lts_skip = plan_transition_from_support(
++        &support,
++        SemVer::new(1, 11, 0),
++        SemVer::new(1, 13, 0),
++        &[],
++        None,
++    )
++    .expect("plan evaluates");
++    match lts_skip {
++        TransitionOutcome::Blocked {
++            code,
++            next_hop,
++            remediation,
++            ..
++        } => {
++            assert_eq!(code, CODE_COMPAT_FORBIDDEN_JUMP);
++            assert_eq!(next_hop, Some(SemVer::new(1, 12, 0)));
++            assert!(remediation.contains("1.12.0"));
++        }
++        other => panic!("expected LTS block, got {other:?}"),
++    }
++
++    // Rollback within 1 minor is allowed; 2 minors is blocked.
++    assert!(matches!(
++        plan_transition_from_support(
++            &support,
++            SemVer::new(0, 3, 0),
++            SemVer::new(0, 2, 0),
++            &[],
++            None,
++        )
++        .expect("rollback plan"),
++        TransitionOutcome::Allowed {
++            is_rollback: true,
++            ..
++        }
++    ));
++    assert!(matches!(
++        plan_transition_from_support(
++            &support,
++            SemVer::new(0, 3, 0),
++            SemVer::new(0, 1, 0),
++            &[],
++            None,
++        )
++        .expect("rollback plan"),
++        TransitionOutcome::Blocked { .. }
++    ));
++}
++
++#[test]
++fn upgrade_preflight_reports_all_device_versions_flags_out_of_window_and_never_fabricates_caps() {
++    let support = load_embedded_support_contract().expect("support contract");
++    let mut catalogue = ReleaseCatalogue::new();
++    catalogue.insert(release_entry(SemVer::new(0, 3, 0), ReleaseSource::Mirror));
++
++    let report = evaluate_upgrade_preflight(
++        &support,
++        &catalogue,
++        &UpgradePreflightInput {
++            running_version: SemVer::new(0, 1, 0),
++            running_wire_major: 1,
++            running_schema_rev: 1,
++            target_version: SemVer::new(0, 3, 0),
++            devices: vec![
++                FleetDeviceSnapshot {
++                    device_id: "dev-ok".into(),
++                    hostname: "ws-current".into(),
++                    daemon_version: "0.2.0".into(),
++                    reported_capabilities: vec![ProtocolCapability::FastpathFloor],
++                    has_mcp_servers: false,
++                    mcp_capabilities: Vec::new(),
++                },
++                FleetDeviceSnapshot {
++                    device_id: "dev-old".into(),
++                    hostname: "ws-legacy".into(),
++                    daemon_version: "0.0.9".into(),
++                    reported_capabilities: Vec::new(),
++                    has_mcp_servers: false,
++                    mcp_capabilities: Vec::new(),
++                },
++            ],
++        },
++    )
++    .expect("preflight evaluates");
++
++    assert!(!report.overall_compatible);
++    let daemon_rows: Vec<_> = report
++        .checks
++        .iter()
++        .filter(|c| c.component == "grdr-daemon")
++        .collect();
++    assert_eq!(daemon_rows.len(), 2);
++
++    let ok_row = daemon_rows
++        .iter()
++        .find(|c| c.current_version == "0.2.0")
++        .expect("0.2.0 row");
++    assert_ne!(ok_row.status, PreflightStatus::Incompatible);
++    assert_eq!(
++        ok_row.agreed_capabilities,
++        vec![ProtocolCapability::FastpathFloor],
++        "must only include reported capabilities without fabricating others"
++    );
++
++    let bad_row = daemon_rows
++        .iter()
++        .find(|c| c.current_version == "0.0.9")
++        .expect("0.0.9 row");
++    assert_eq!(bad_row.status, PreflightStatus::Incompatible);
++    assert!(bad_row.remediation.contains("ws-legacy"));
++    assert!(bad_row.remediation.contains("0.1.0"));
++}
++
++#[test]
++fn upgrade_preflight_blocks_avoid_releases_and_skipped_schema_revisions() {
++    let support = load_embedded_support_contract().expect("support contract");
++    let mut avoid_entry = release_entry(SemVer::new(0, 2, 0), ReleaseSource::Mirror);
++    avoid_entry.avoid = true;
++    avoid_entry.avoid_reason = Some("regression in SQLite compaction".into());
++
++    let mut schema_jump = release_entry(SemVer::new(0, 3, 0), ReleaseSource::Mirror);
++    schema_jump.compat.schema_rev = 3;
++
++    let mut catalogue = ReleaseCatalogue::new();
++    catalogue.insert(avoid_entry);
++    catalogue.insert(schema_jump);
++
++    let avoid_report = evaluate_upgrade_preflight(
++        &support,
++        &catalogue,
++        &UpgradePreflightInput {
++            running_version: SemVer::new(0, 1, 0),
++            running_wire_major: 1,
++            running_schema_rev: 1,
++            target_version: SemVer::new(0, 2, 0),
++            devices: Vec::new(),
++        },
++    )
++    .expect("avoid entry evaluates");
++    assert!(!avoid_report.overall_compatible);
++    assert!(
++        avoid_report.checks[0]
++            .warnings
++            .iter()
++            .any(|w| w.contains("SQLite compaction"))
++    );
++
++    let schema_report = evaluate_upgrade_preflight(
++        &support,
++        &catalogue,
++        &UpgradePreflightInput {
++            running_version: SemVer::new(0, 1, 0),
++            running_wire_major: 1,
++            running_schema_rev: 1,
++            target_version: SemVer::new(0, 3, 0),
++            devices: Vec::new(),
++        },
++    )
++    .expect("schema jump evaluates");
++    assert!(!schema_report.overall_compatible);
++    let schema_chk = schema_report
++        .checks
++        .iter()
++        .find(|c| c.component == "grdr-schema")
++        .expect("schema check");
++    assert_eq!(schema_chk.status, PreflightStatus::Incompatible);
++    assert!(schema_chk.remediation.contains("schema_rev 2"));
++}
+diff --git a/crates/grdr-proto/descriptors/proto.binpb b/crates/grdr-proto/descriptors/proto.binpb
+index 7de0ed738c9173756e78be22c800f6128915fa99..e929956af0b2e570ee8cb3cd7097c1ca500ec183 100644
+GIT binary patch
+delta 380
+zcmbQcm~;0s&J7ozGHo~6eEI1gPPNTUT%tj#IjM=osm_Tdi8=Y{rKzrYB}J7&a$M|X
+zsYS(^`FRqIlND#lGcrwfoF!5(!^KvdUs{x$D#5J4sKM#P(y>*7DF`Yiq{_uz1Tifo
+zKCwiC1xX1POv155NQ#R!u`E9`MS>NmfCFj<L`X=Tiw7(hUj%d%&~i2;Gq@8&K-z-9
+zGD6B+T;-WXsqwjqS@}g0>_BzAP@_0O;=UkZkfP$`jMUsjpm}8y9LS0w;z6lplaIYu
+zVS2>6`OW(xCRw30E}_J-#LS$;q?}ZsCUDpkOK>VMYj7J)zW7&87h7;aEf$39ga&GH
+NbKIxxai19N;{i31d*J{8
+
+delta 42
+zcmV+_0M-AyrU{*+39!-S0+}(h)8+gLlLhe`0{R5ABJpwplc4npg9Y@r1@r+nU&xFU
+ACjbBd
+
+diff --git a/crates/grdr-proto/src/api/operator.rs b/crates/grdr-proto/src/api/operator.rs
+index 3da40d85608bcf38ef6f4cb621fb69c19fb0e357..bb9bc3973da8971364051657ef3edb919f372c52 100644
+--- a/crates/grdr-proto/src/api/operator.rs
++++ b/crates/grdr-proto/src/api/operator.rs
+@@ -178,6 +178,31 @@ pub struct BackupDrillRecord {
+     pub note: String,
+ }
+ 
++#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase", default)]
++pub struct ReleaseCatalogueEntry {
++    #[prost(string, tag = "1")]
++    pub version: String,
++    #[prost(string, tag = "2")]
++    pub channel: String,
++    #[prost(string, tag = "3")]
++    pub source: String,
++    #[prost(string, tag = "4")]
++    #[serde(alias = "released_at")]
++    pub released_at: String,
++    #[prost(bool, tag = "5")]
++    pub avoid: bool,
++    #[prost(string, tag = "6")]
++    #[serde(alias = "avoid_reason")]
++    pub avoid_reason: String,
++    #[prost(uint32, tag = "7")]
++    #[serde(alias = "wire_major")]
++    pub wire_major: u32,
++    #[prost(uint32, tag = "8")]
++    #[serde(alias = "schema_rev")]
++    pub schema_rev: u32,
++}
++
+ #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+ #[serde(rename_all = "camelCase", default)]
+ pub struct GetOperatorStateRequest {}
+@@ -205,6 +230,9 @@ pub struct GetOperatorStateResponse {
+     pub drills: Vec<BackupDrillRecord>,
+     #[prost(message, optional, tag = "8")]
+     pub revision: Option<RevisionMeta>,
++    #[prost(message, repeated, tag = "9")]
++    #[serde(alias = "available_releases")]
++    pub available_releases: Vec<ReleaseCatalogueEntry>,
+ }
+ 
+ #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+diff --git a/crates/grdr-schema/registry/fields.json b/crates/grdr-schema/registry/fields.json
+index 0ee0ddbb71b82fac9f28fca0466ca827623366e9..70aec64de1a945a9e12dc95a673812266e225662 100644
+--- a/crates/grdr-schema/registry/fields.json
++++ b/crates/grdr-schema/registry/fields.json
+@@ -2415,6 +2415,18 @@
+       "policy_readable": false,
+       "sealable": false
+     },
++    {
++      "path": "grdr.api.operator.v1alpha1.GetOperatorStateResponse.available_releases",
++      "package": "grdr.api.operator.v1alpha1",
++      "message": "GetOperatorStateResponse",
++      "field": "available_releases",
++      "number": 9,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
+     {
+       "path": "grdr.api.operator.v1alpha1.GetOperatorStateResponse.drills",
+       "package": "grdr.api.operator.v1alpha1",
+@@ -2655,6 +2667,102 @@
+       "policy_readable": false,
+       "sealable": false
+     },
++    {
++      "path": "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.avoid",
++      "package": "grdr.api.operator.v1alpha1",
++      "message": "ReleaseCatalogueEntry",
++      "field": "avoid",
++      "number": 5,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
++    {
++      "path": "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.avoid_reason",
++      "package": "grdr.api.operator.v1alpha1",
++      "message": "ReleaseCatalogueEntry",
++      "field": "avoid_reason",
++      "number": 6,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
++    {
++      "path": "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.channel",
++      "package": "grdr.api.operator.v1alpha1",
++      "message": "ReleaseCatalogueEntry",
++      "field": "channel",
++      "number": 2,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
++    {
++      "path": "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.released_at",
++      "package": "grdr.api.operator.v1alpha1",
++      "message": "ReleaseCatalogueEntry",
++      "field": "released_at",
++      "number": 4,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
++    {
++      "path": "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.schema_rev",
++      "package": "grdr.api.operator.v1alpha1",
++      "message": "ReleaseCatalogueEntry",
++      "field": "schema_rev",
++      "number": 8,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
++    {
++      "path": "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.source",
++      "package": "grdr.api.operator.v1alpha1",
++      "message": "ReleaseCatalogueEntry",
++      "field": "source",
++      "number": 3,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
++    {
++      "path": "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.version",
++      "package": "grdr.api.operator.v1alpha1",
++      "message": "ReleaseCatalogueEntry",
++      "field": "version",
++      "number": 1,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
++    {
++      "path": "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.wire_major",
++      "package": "grdr.api.operator.v1alpha1",
++      "message": "ReleaseCatalogueEntry",
++      "field": "wire_major",
++      "number": 7,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
+     {
+       "path": "grdr.api.operator.v1alpha1.ResetTargetBreakerRequest.target_id",
+       "package": "grdr.api.operator.v1alpha1",
+diff --git a/crates/grdr-schema/src/registry.rs b/crates/grdr-schema/src/registry.rs
+index 184a5b7f293498115d9b07c4aef9a1301588cde1..e6f6d008b5c59dd54bb22336838e364fd04daf7b 100644
+--- a/crates/grdr-schema/src/registry.rs
++++ b/crates/grdr-schema/src/registry.rs
+@@ -2433,6 +2433,18 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
+         policy_readable: false,
+         sealable: false,
+     },
++    RegistryFieldSpec {
++        path: "grdr.api.operator.v1alpha1.GetOperatorStateResponse.available_releases",
++        package: "grdr.api.operator.v1alpha1",
++        message: "GetOperatorStateResponse",
++        field: "available_releases",
++        number: 9,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
+     RegistryFieldSpec {
+         path: "grdr.api.operator.v1alpha1.GetOperatorStateResponse.drills",
+         package: "grdr.api.operator.v1alpha1",
+@@ -2673,6 +2685,102 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
+         policy_readable: false,
+         sealable: false,
+     },
++    RegistryFieldSpec {
++        path: "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.avoid",
++        package: "grdr.api.operator.v1alpha1",
++        message: "ReleaseCatalogueEntry",
++        field: "avoid",
++        number: 5,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.avoid_reason",
++        package: "grdr.api.operator.v1alpha1",
++        message: "ReleaseCatalogueEntry",
++        field: "avoid_reason",
++        number: 6,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.channel",
++        package: "grdr.api.operator.v1alpha1",
++        message: "ReleaseCatalogueEntry",
++        field: "channel",
++        number: 2,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.released_at",
++        package: "grdr.api.operator.v1alpha1",
++        message: "ReleaseCatalogueEntry",
++        field: "released_at",
++        number: 4,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.schema_rev",
++        package: "grdr.api.operator.v1alpha1",
++        message: "ReleaseCatalogueEntry",
++        field: "schema_rev",
++        number: 8,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.source",
++        package: "grdr.api.operator.v1alpha1",
++        message: "ReleaseCatalogueEntry",
++        field: "source",
++        number: 3,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.version",
++        package: "grdr.api.operator.v1alpha1",
++        message: "ReleaseCatalogueEntry",
++        field: "version",
++        number: 1,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.operator.v1alpha1.ReleaseCatalogueEntry.wire_major",
++        package: "grdr.api.operator.v1alpha1",
++        message: "ReleaseCatalogueEntry",
++        field: "wire_major",
++        number: 7,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
+     RegistryFieldSpec {
+         path: "grdr.api.operator.v1alpha1.ResetTargetBreakerRequest.target_id",
+         package: "grdr.api.operator.v1alpha1",
+diff --git a/programs/grdr-server/src/outbox.rs b/programs/grdr-server/src/outbox.rs
+index c2378174e6f3f8896459418b29b2f2ef8ef91f30..14bdc32c41612c4d8aebcaa762b5688b15d78637 100644
+--- a/programs/grdr-server/src/outbox.rs
++++ b/programs/grdr-server/src/outbox.rs
+@@ -85,6 +85,14 @@ pub struct OutboxWorker {
+ }
+ 
+ impl OutboxWorker {
++    #[must_use]
++    pub fn existing_for_app_state(state: &AppState) -> Option<Arc<Self>> {
++        let key = storage_key_for_state(state);
++        let registry = OUTBOX_WORKERS.get()?;
++        let guard = registry.lock().ok()?;
++        guard.get(&key).cloned()
++    }
++
+     pub fn for_app_state(state: &AppState) -> Result<Arc<Self>, CodedError> {
+         Self::with_declaration(state, declared_outbox)
+     }
+@@ -468,6 +476,14 @@ impl OutboxWorker {
+             .unwrap_or_else(|_| empty_snapshot(dest_id))
+     }
+ 
++    #[must_use]
++    pub fn list_configured_snapshots(&self) -> Vec<(OrgId, DestinationRuntimeSnapshot)> {
++        self.engine
++            .lock()
++            .map(|g| g.list_configured_snapshots())
++            .unwrap_or_default()
++    }
++
+     pub(crate) fn lock_engine(
+         &self,
+     ) -> Result<std::sync::MutexGuard<'_, OutboxEngineState>, CodedError> {
+diff --git a/programs/grdr-server/src/outbox_engine.rs b/programs/grdr-server/src/outbox_engine.rs
+index 703d161edd1fe0c6793de405ff8eca0afccd49f6..ac1d183ffa7ee7c4ac34278602dd1826cd78e3b3 100644
+--- a/programs/grdr-server/src/outbox_engine.rs
++++ b/programs/grdr-server/src/outbox_engine.rs
+@@ -446,4 +446,15 @@ impl OutboxEngineState {
+             last_error: org_state.last_errors.get(dest_id).cloned(),
+         }
+     }
++
++    #[must_use]
++    pub(crate) fn list_configured_snapshots(&self) -> Vec<(OrgId, DestinationRuntimeSnapshot)> {
++        let mut out = Vec::new();
++        for (org_id, org_state) in &self.orgs {
++            for dest_id in org_state.destinations.keys() {
++                out.push((org_id.clone(), self.snapshot_for(org_id, dest_id)));
++            }
++        }
++        out
++    }
+ }
+diff --git a/programs/grdr-server/src/store/mod.rs b/programs/grdr-server/src/store/mod.rs
+index 9c8fd069ebf77de3a130647fbf8d139088a1f044..97c4a76522aa9bb388d7d7abf6039ee58ad614fd 100644
+--- a/programs/grdr-server/src/store/mod.rs
++++ b/programs/grdr-server/src/store/mod.rs
+@@ -304,7 +304,10 @@ impl Default for StoreData {
+             privacy: OrgPrivacyConfig::default(),
+             deployment_keys: Vec::new(),
+             integrations: Vec::new(),
+-            otlp_config: OtlpFanoutConfig::default(),
++            otlp_config: OtlpFanoutConfig {
++                enabled: false,
++                ..OtlpFanoutConfig::default()
++            },
+             browser_policies: Vec::new(),
+             devices: Vec::new(),
+             attempts: Vec::new(),
+diff --git a/programs/grdr-server/src/store/persistence.rs b/programs/grdr-server/src/store/persistence.rs
+index 52cb359ca0140d2d4281d8c2ad43eb29a8679199..838aa680e156add8b0e6e2a8f24dbb45e021cd00 100644
+--- a/programs/grdr-server/src/store/persistence.rs
++++ b/programs/grdr-server/src/store/persistence.rs
+@@ -51,7 +51,7 @@ pub(crate) struct EmbeddedStorage {
+     relational: ServerRelational,
+     bus: ServerBus,
+     jobs: SqliteJobJournal,
+-    lake: LakeStore<FilesystemBlobStore>,
++    pub(crate) lake: LakeStore<FilesystemBlobStore>,
+     bus_fence: Mutex<FencingToken>,
+ }
+ 
+diff --git a/programs/grdr-server/src/store/surfaces_operator.rs b/programs/grdr-server/src/store/surfaces_operator.rs
+index 0d9fb309cb8c705b54ba34825286e3fa627f31a9..600f77855bc027a0097bf61e01b563df97a03aea 100644
+--- a/programs/grdr-server/src/store/surfaces_operator.rs
++++ b/programs/grdr-server/src/store/surfaces_operator.rs
+@@ -1,11 +1,20 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
++#[path = "surfaces_operator_catalogue.rs"]
++pub(crate) mod catalogue;
++#[path = "surfaces_operator_probes.rs"]
++pub(crate) mod probes;
++#[cfg(test)]
++#[path = "surfaces_operator_tests.rs"]
++mod tests;
++
+ use std::collections::BTreeMap;
+ 
+ use jiff::Timestamp;
+ use uuid::Uuid;
+ 
++use grdr_compat::{SemVer, load_embedded_support_contract};
+ use grdr_comply::{PrivacyCeilingProfile, RetentionProposal, resolve_retention_policy};
+ use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+ use grdr_model::{AuditEntry, CodedError, IdentityMode};
+@@ -17,6 +26,8 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
+ 
+ use crate::auth::AuthContext;
+ 
++use self::catalogue::{catalogue_to_proto, merge_stored_catalogue, scan_release_catalogue_dirs};
++use self::probes::probe_configured_targets;
+ use super::AppState;
+ use super::surfaces_comply_helpers::clean_customer_basis;
+ use super::surfaces_comply_seed::ensure_compliance_seeded;
+@@ -24,24 +35,62 @@ use super::surfaces_operator_helpers::{
+     compute_config_diff, config_to_proto, parse_op_preset, profile_str, revision_to_proto,
+ };
+ use super::surfaces_operator_ops::{
+-    compute_compat_matrix, drill_to_proto, ensure_operator_seeded, target_to_proto,
++    drill_to_proto, ensure_operator_initialized, evaluate_store_preflight, target_to_proto,
+ };
+ use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, OperatorRevisionRecord};
+ 
+ impl AppState {
+     pub async fn get_operator_state(&self) -> Result<GetOperatorStateResponse, CodedError> {
+         let now = Timestamp::now();
+-        {
++        let (otlp_cfg, prev_targets) = {
+             let mut guard = self.inner.write().await;
+-            ensure_operator_seeded(&mut guard, now);
++            ensure_operator_initialized(&mut guard, now);
++            let prev = guard
++                .surfaces
++                .operator
++                .as_ref()
++                .map(|o| o.targets.clone())
++                .unwrap_or_default();
++            (guard.otlp_config.clone(), prev)
++        };
++
++        let support = load_embedded_support_contract().map_err(|err| {
++            CodedError::new(
++                CODE_INVALID_INPUT,
++                err.to_string(),
++                "Verify contracts/support.toml is valid.",
++            )
++        })?;
++        let measured_targets = probe_configured_targets(self, &otlp_cfg, &prev_targets, now).await;
++        let mut release_cat = scan_release_catalogue_dirs(self, &support);
++
++        let mut guard = self.inner.write().await;
++        ensure_operator_initialized(&mut guard, now);
++        if let Some(ref mut op) = guard.surfaces.operator {
++            op.targets = measured_targets;
+         }
+-        let guard = self.inner.read().await;
+-        let op = guard.surfaces.operator.as_ref();
+-        let target_ver = op
+-            .map(|o| o.target_upgrade_version.clone())
+-            .unwrap_or_else(|| "0.2.0".to_owned());
+-        let (preflight_matrix, overall_compatible) = compute_compat_matrix(&guard, &target_ver)?;
+ 
++        merge_stored_catalogue(&mut release_cat, &guard);
++        let available_releases = catalogue_to_proto(&release_cat);
++
++        let target_ver = guard
++            .surfaces
++            .operator
++            .as_ref()
++            .map(|o| o.target_upgrade_version.trim().to_owned())
++            .unwrap_or_default();
++
++        let (preflight_matrix, overall_compatible) = if target_ver.is_empty() {
++            (Vec::new(), false)
++        } else if let Ok(parsed) = SemVer::parse(&target_ver)
++            && release_cat.lookup(parsed).is_some()
++        {
++            evaluate_store_preflight(&support, &release_cat, &guard, parsed)?
++        } else {
++            (Vec::new(), false)
++        };
++
++        let op = guard.surfaces.operator.as_ref();
+         Ok(GetOperatorStateResponse {
+             runtime_config: op.map(|o| config_to_proto(&o.current)),
+             revisions: op
+@@ -57,6 +106,7 @@ impl AppState {
+                 .map(|o| o.drills.iter().map(drill_to_proto).collect())
+                 .unwrap_or_default(),
+             revision: None,
++            available_releases,
+         })
+     }
+ 
+@@ -103,7 +153,7 @@ impl AppState {
+         };
+ 
+         let mut guard = self.inner.write().await;
+-        ensure_operator_seeded(&mut guard, now);
++        ensure_operator_initialized(&mut guard, now);
+         ensure_compliance_seeded(&mut guard, now);
+ 
+         let mut basis = BTreeMap::new();
+@@ -258,7 +308,7 @@ impl AppState {
+         }
+ 
+         let mut guard = self.inner.write().await;
+-        ensure_operator_seeded(&mut guard, now);
++        ensure_operator_initialized(&mut guard, now);
+         ensure_compliance_seeded(&mut guard, now);
+ 
+         let candidate_profile = guard
+@@ -392,7 +442,7 @@ impl AppState {
+         }
+ 
+         let mut guard = self.inner.write().await;
+-        ensure_operator_seeded(&mut guard, now);
++        ensure_operator_initialized(&mut guard, now);
+         ensure_compliance_seeded(&mut guard, now);
+ 
+         let restore_idx = {
+diff --git a/programs/grdr-server/src/store/surfaces_operator_catalogue.rs b/programs/grdr-server/src/store/surfaces_operator_catalogue.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c3b71ee75b0ab7d81dfa619cb3e443498a37c6c
+--- /dev/null
++++ b/programs/grdr-server/src/store/surfaces_operator_catalogue.rs
+@@ -0,0 +1,289 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Server release catalogue discovery from mirror manifests and imported offline bundles.
++
++use std::fs;
++use std::io::Read as _;
++use std::path::Path;
++
++use jiff::Timestamp;
++use serde::Deserialize;
++use tracing::warn;
++
++use grdr_compat::{
++    ReleaseCatalogue, ReleaseCatalogueEntry, ReleaseChannel, ReleaseCompatSpec, ReleaseSource,
++    SemVer, SupportContract, parse_release_catalogue_json, parse_release_manifest_json,
++};
++use grdr_model::CodedError;
++use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
++use grdr_proto::api::operator::ReleaseCatalogueEntry as ProtoReleaseCatalogueEntry;
++use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
++
++use super::surfaces_operator_ops::ensure_operator_initialized;
++use super::{AppState, StorageBackend, StoreData};
++
++const RELEASE_CATALOGUE_DIR_ENV: &str = "GRDR_RELEASE_CATALOGUE_DIR";
++const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
++const MAX_CATALOGUE_FILES: usize = 256;
++const MAX_SCAN_DEPTH: usize = 2;
++
++#[derive(Debug, Deserialize)]
++struct RawAirgapHalt {
++    #[serde(default)]
++    version: String,
++    #[serde(default)]
++    reason: String,
++}
++
++#[derive(Debug, Deserialize)]
++struct RawAirgapBundleManifest {
++    bundle_version: String,
++    #[serde(default)]
++    created_at: String,
++    #[serde(default)]
++    halted_releases: Vec<RawAirgapHalt>,
++}
++
++impl AppState {
++    /// Registers a verified release catalogue entry in durable operator state.
++    pub async fn register_release_catalogue_entry(
++        &self,
++        entry: ReleaseCatalogueEntry,
++    ) -> Result<(), CodedError> {
++        let now = Timestamp::now();
++        let mut guard = self.inner.write().await;
++        ensure_operator_initialized(&mut guard, now);
++        if let Some(ref mut op) = guard.surfaces.operator {
++            op.release_catalogue.retain(|e| e.version != entry.version);
++            op.release_catalogue.push(entry);
++        }
++        self.persist_store(&guard)
++    }
++}
++
++pub(crate) fn scan_release_catalogue_dirs(
++    state: &AppState,
++    support: &SupportContract,
++) -> ReleaseCatalogue {
++    let mut catalogue = ReleaseCatalogue::new();
++    let mut scanned_files: usize = 0;
++
++    if let Some(base) = catalogue_base_dir(&state.backend) {
++        scan_catalogue_dir(
++            &base.join("mirror"),
++            ReleaseSource::Mirror,
++            support,
++            0,
++            &mut scanned_files,
++            &mut catalogue,
++        );
++        scan_catalogue_dir(
++            &base.join("releases"),
++            ReleaseSource::OfflineBundle,
++            support,
++            0,
++            &mut scanned_files,
++            &mut catalogue,
++        );
++    }
++
++    if let Some(env_dir) = std::env::var_os(RELEASE_CATALOGUE_DIR_ENV)
++        && !env_dir.is_empty()
++    {
++        scan_catalogue_dir(
++            Path::new(&env_dir),
++            ReleaseSource::OfflineBundle,
++            support,
++            0,
++            &mut scanned_files,
++            &mut catalogue,
++        );
++    }
++
++    catalogue
++}
++
++pub(crate) fn merge_stored_catalogue(catalogue: &mut ReleaseCatalogue, data: &StoreData) {
++    if let Some(op) = data.surfaces.operator.as_ref() {
++        for entry in &op.release_catalogue {
++            catalogue.insert(entry.clone());
++        }
++    }
++}
++
++pub(crate) fn catalogue_to_proto(cat: &ReleaseCatalogue) -> Vec<ProtoReleaseCatalogueEntry> {
++    cat.entries_desc()
++        .into_iter()
++        .map(|entry| ProtoReleaseCatalogueEntry {
++            version: entry.version.to_string(),
++            channel: entry.channel.as_str().to_owned(),
++            source: entry.source.as_str().to_owned(),
++            released_at: sanitize_inert_text(&entry.released_at),
++            avoid: entry.avoid,
++            avoid_reason: entry
++                .avoid_reason
++                .as_deref()
++                .map(sanitize_inert_text)
++                .unwrap_or_default(),
++            wire_major: entry.compat.wire_major,
++            schema_rev: entry.compat.schema_rev,
++        })
++        .collect()
++}
++
++fn catalogue_base_dir(backend: &StorageBackend) -> Option<&Path> {
++    match backend {
++        StorageBackend::Disk(dir) => Some(dir.as_path()),
++        StorageBackend::Ha { state_dir, .. } | StorageBackend::Distributed { state_dir, .. } => {
++            Some(state_dir.as_path())
++        }
++        StorageBackend::Memory => None,
++    }
++}
++
++fn scan_catalogue_dir(
++    dir: &Path,
++    source: ReleaseSource,
++    support: &SupportContract,
++    depth: usize,
++    scanned_files: &mut usize,
++    out: &mut ReleaseCatalogue,
++) {
++    if depth > MAX_SCAN_DEPTH || *scanned_files >= MAX_CATALOGUE_FILES {
++        return;
++    }
++    let Ok(meta) = fs::symlink_metadata(dir) else {
++        return;
++    };
++    if meta.file_type().is_symlink() || !meta.is_dir() {
++        return;
++    }
++    let Ok(read_dir) = fs::read_dir(dir) else {
++        return;
++    };
++
++    let mut children = Vec::new();
++    for entry in read_dir.flatten() {
++        children.push(entry.path());
++    }
++    children.sort();
++
++    for path in children {
++        if *scanned_files >= MAX_CATALOGUE_FILES {
++            break;
++        }
++        let Ok(item_meta) = fs::symlink_metadata(&path) else {
++            continue;
++        };
++        if item_meta.file_type().is_symlink() {
++            continue;
++        }
++        if item_meta.is_dir() {
++            let child_source = if path
++                .file_name()
++                .and_then(|n| n.to_str())
++                .is_some_and(|n| n.eq_ignore_ascii_case("mirror"))
++            {
++                ReleaseSource::Mirror
++            } else {
++                source
++            };
++            scan_catalogue_dir(
++                &path,
++                child_source,
++                support,
++                depth.saturating_add(1),
++                scanned_files,
++                out,
++            );
++            continue;
++        }
++        if !item_meta.is_file() {
++            continue;
++        }
++        if path.extension().and_then(|e| e.to_str()) != Some("json") {
++            continue;
++        }
++        *scanned_files = scanned_files.saturating_add(1);
++        load_catalogue_file(&path, item_meta.len(), source, support, out);
++    }
++}
++
++fn load_catalogue_file(
++    path: &Path,
++    declared_len: u64,
++    source: ReleaseSource,
++    support: &SupportContract,
++    out: &mut ReleaseCatalogue,
++) {
++    if declared_len == 0 || declared_len > MAX_MANIFEST_BYTES {
++        warn!(path = %path.display(), "Ignoring release manifest outside size bounds");
++        return;
++    }
++    let Ok(file) = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0) else {
++        return;
++    };
++    let mut raw = String::new();
++    let Ok(read_len) = file
++        .take(MAX_MANIFEST_BYTES.saturating_add(1))
++        .read_to_string(&mut raw)
++    else {
++        return;
++    };
++    if u64::try_from(read_len).unwrap_or(u64::MAX) > MAX_MANIFEST_BYTES {
++        return;
++    }
++
++    if let Ok(entry) = parse_release_manifest_json(&raw, source) {
++        out.insert(entry);
++        return;
++    }
++    if let Ok(entries) = parse_release_catalogue_json(&raw, source) {
++        out.extend(entries);
++        return;
++    }
++    if path
++        .file_name()
++        .and_then(|n| n.to_str())
++        .is_some_and(|n| n == "airgap-manifest.json")
++        && let Some(entry) = parse_airgap_manifest_entry(&raw, support)
++    {
++        out.insert(entry);
++    }
++}
++
++fn parse_airgap_manifest_entry(
++    raw: &str,
++    support: &SupportContract,
++) -> Option<ReleaseCatalogueEntry> {
++    let parsed: RawAirgapBundleManifest = serde_json::from_str(raw).ok()?;
++    let version = SemVer::parse(&parsed.bundle_version).ok()?;
++    let halt = parsed
++        .halted_releases
++        .iter()
++        .find(|h| SemVer::parse(&h.version).ok() == Some(version));
++    Some(ReleaseCatalogueEntry {
++        version,
++        channel: ReleaseChannel::Broad,
++        released_at: parsed.created_at,
++        source: ReleaseSource::OfflineBundle,
++        avoid: halt.is_some(),
++        avoid_reason: halt.map(|h| {
++            if h.reason.trim().is_empty() {
++                "Release halted in imported offline bundle".to_owned()
++            } else {
++                h.reason.clone()
++            }
++        }),
++        compat: ReleaseCompatSpec {
++            wire_major: support.compatibility_matrix.wire_major,
++            schema_rev: support.compatibility_matrix.schema_rev,
++            min_upgrade_from: None,
++            required_stops: Vec::new(),
++            sensor_skew_behind: None,
++            sensor_skew_ahead: None,
++            components: Vec::new(),
++        },
++    })
++}
+diff --git a/programs/grdr-server/src/store/surfaces_operator_ops.rs b/programs/grdr-server/src/store/surfaces_operator_ops.rs
+index bdd3640bd12c51ffccb6948cf2f1e46688990790..ae991c1d0620c7f97add23fb18b97ee305ea2af5 100644
+--- a/programs/grdr-server/src/store/surfaces_operator_ops.rs
++++ b/programs/grdr-server/src/store/surfaces_operator_ops.rs
+@@ -7,12 +7,13 @@ use jiff::Timestamp;
+ use uuid::Uuid;
+ 
+ use grdr_compat::{
+-    CompatMatrix, NegotiationOutcome, NegotiationRequest, ProtocolCapability, SemVer,
+-    negotiate_compatibility,
++    CompatError, FleetDeviceSnapshot, PreflightCheck, PreflightStatus, ProtocolCapability,
++    ReleaseCatalogue, SemVer, SupportContract, UpgradePreflightInput, evaluate_upgrade_preflight,
++    load_embedded_support_contract,
+ };
+ use grdr_crypto::sha256_hex;
+ use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+-use grdr_model::{AuditEntry, CodedError, IdentityMode};
++use grdr_model::{AuditEntry, CodedError, IdentityMode, Verdict};
+ use grdr_proto::api::operator::{
+     BackupDrillRecord, CompatCheckEntry, RunUpgradePreflightResponse, TargetHealthEntry,
+ };
+@@ -21,6 +22,10 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
+ 
+ use crate::auth::AuthContext;
+ 
++use super::surfaces_operator::catalogue::{merge_stored_catalogue, scan_release_catalogue_dirs};
++use super::surfaces_operator::probes::{
++    TARGET_RELATIONAL, probe_object_store_live, probe_single_target,
++};
+ use super::surfaces_types::{
+     BackupDrillStateRecord, ConfigRevLifecycle, DrillLifecycle, OperatorConfigSnapshot,
+     OperatorGovernanceState, OperatorRevisionRecord, TargetHealthLifecycle, TargetHealthRecord,
+@@ -35,20 +40,32 @@ impl AppState {
+     ) -> Result<RunUpgradePreflightResponse, CodedError> {
+         let now = Timestamp::now();
+         let trimmed = target_version.trim();
+-        let _parsed = SemVer::parse(trimmed).map_err(|err| {
++        let parsed = SemVer::parse(trimmed).map_err(|err| {
++            CodedError::new(
++                CODE_INVALID_INPUT,
++                err.to_string(),
++                "Provide a valid semantic version from the release catalogue, such as 0.3.0.",
++            )
++        })?;
++
++        let support = load_embedded_support_contract().map_err(|err| {
+             CodedError::new(
+                 CODE_INVALID_INPUT,
+                 err.to_string(),
+-                "Provide a valid semantic version like 0.3.0 or 1.4.0.",
++                "Verify contracts/support.toml is valid.",
+             )
+         })?;
++        let mut release_cat = scan_release_catalogue_dirs(self, &support);
+ 
+         let mut guard = self.inner.write().await;
+-        ensure_operator_seeded(&mut guard, now);
++        ensure_operator_initialized(&mut guard, now);
++        merge_stored_catalogue(&mut release_cat, &guard);
++
++        let (matrix, overall) = evaluate_store_preflight(&support, &release_cat, &guard, parsed)?;
++        let normalized = parsed.to_string();
+         if let Some(ref mut op) = guard.surfaces.operator {
+-            op.target_upgrade_version = trimmed.to_owned();
++            op.target_upgrade_version = normalized.clone();
+         }
+-        let (matrix, overall) = compute_compat_matrix(&guard, trimmed)?;
+         guard.audit.insert(
+             0,
+             AuditEntry {
+@@ -57,15 +74,15 @@ impl AppState {
+                 kind: "operator.upgrade.preflight".to_owned(),
+                 actor: auth.principal_id.clone(),
+                 summary: format!(
+-                    "Ran compatibility preflight for target v{trimmed} (compatible={overall})"
++                    "Ran compatibility preflight for target v{normalized} (compatible={overall})"
+                 ),
+-                target: trimmed.to_owned(),
++                target: normalized.clone(),
+             },
+         );
+         self.persist_store(&guard)?;
+ 
+         Ok(RunUpgradePreflightResponse {
+-            target_version: trimmed.to_owned(),
++            target_version: normalized,
+             overall_compatible: overall,
+             preflight_matrix: matrix,
+         })
+@@ -77,80 +94,31 @@ impl AppState {
+         auth: &AuthContext,
+     ) -> Result<TargetHealthEntry, CodedError> {
+         let now = Timestamp::now();
+-        let started = Instant::now();
+         let needle = target_id.trim();
+-        let mut guard = self.inner.write().await;
+-        ensure_operator_seeded(&mut guard, now);
+ 
+-        let probe_ok: Result<(), String> = match needle {
+-            "target-relational" => match self.persist_store(&guard) {
+-                Ok(()) => Ok(()),
+-                Err(e) => Err(format!(
+-                    "Relational persistence check failed: {}",
+-                    e.message
+-                )),
+-            },
+-            "target-lake-blob" => match &self.storage {
+-                Some(storage) => match storage.lake_manifest() {
+-                    Ok(_) => Ok(()),
+-                    Err(e) => Err(format!("Lake manifest probe failed: {}", e.message)),
+-                },
+-                None => Ok(()),
+-            },
+-            "target-otlp-fanout" => {
+-                if !guard.otlp_config.enabled {
+-                    Err("OTLP fan-out exporter is disabled in runtime configuration".to_owned())
+-                } else if guard.otlp_config.downstream_targets.is_empty() {
+-                    Err("OTLP fan-out collector downstream targets are not configured".to_owned())
+-                } else {
+-                    Ok(())
+-                }
+-            }
+-            _ => Err(format!("Unknown delivery target `{needle}`")),
++        let (otlp_cfg, prev_target) = {
++            let mut guard = self.inner.write().await;
++            ensure_operator_initialized(&mut guard, now);
++            let prev = guard
++                .surfaces
++                .operator
++                .as_ref()
++                .and_then(|op| op.targets.iter().find(|t| t.id == needle).cloned());
++            (guard.otlp_config.clone(), prev)
+         };
+ 
+-        let op = guard.surfaces.operator.as_mut().ok_or_else(|| {
+-            CodedError::new(CODE_NOT_FOUND, "Operator state uninitialized.", "Reload.")
+-        })?;
+-        let idx = op
+-            .targets
+-            .iter()
+-            .position(|t| t.id == needle)
+-            .ok_or_else(|| {
+-                CodedError::new(
+-                    CODE_NOT_FOUND,
+-                    format!("Target `{needle}` was not found."),
+-                    "Pick a registered target in Health.",
+-                )
+-            })?;
++        let updated =
++            probe_single_target(self, needle, &otlp_cfg, prev_target.as_ref(), now).await?;
+ 
+-        let elapsed_ms = u32::try_from(started.elapsed().as_millis().max(1)).unwrap_or(u32::MAX);
+-        let updated = {
+-            let Some(slot) = op.targets.get_mut(idx) else {
+-                return Err(CodedError::new(
+-                    CODE_NOT_FOUND,
+-                    "Target missing.",
+-                    "Reload.",
+-                ));
+-            };
+-            match &probe_ok {
+-                Ok(()) => {
+-                    slot.status = TargetHealthLifecycle::Healthy;
+-                    slot.circuit_state = "closed".to_owned();
+-                    slot.failure_count = 0;
+-                    slot.detail = "Live target health probe verified".to_owned();
+-                }
+-                Err(reason) => {
+-                    slot.status = TargetHealthLifecycle::Degraded;
+-                    slot.circuit_state = "half_open".to_owned();
+-                    slot.failure_count = slot.failure_count.saturating_add(1);
+-                    slot.detail = reason.clone();
+-                }
++        let mut guard = self.inner.write().await;
++        ensure_operator_initialized(&mut guard, now);
++        if let Some(ref mut op) = guard.surfaces.operator {
++            if let Some(slot) = op.targets.iter_mut().find(|t| t.id == updated.id) {
++                *slot = updated.clone();
++            } else {
++                op.targets.push(updated.clone());
+             }
+-            slot.latency_ms = elapsed_ms;
+-            slot.last_checked_at = now.to_string();
+-            slot.clone()
+-        };
++        }
+ 
+         guard.audit.insert(
+             0,
+@@ -166,7 +134,9 @@ impl AppState {
+                 target: updated.id.clone(),
+             },
+         );
+-        self.persist_store(&guard)?;
++        if updated.id != TARGET_RELATIONAL || updated.status == TargetHealthLifecycle::Healthy {
++            self.persist_store(&guard)?;
++        }
+         Ok(target_to_proto(&updated))
+     }
+ 
+@@ -191,7 +161,7 @@ impl AppState {
+         };
+ 
+         let mut guard = self.inner.write().await;
+-        ensure_operator_seeded(&mut guard, now);
++        ensure_operator_initialized(&mut guard, now);
+ 
+         let snapshot_bytes = serde_json::to_vec(&*guard).map_err(|e| {
+             CodedError::new(
+@@ -202,10 +172,14 @@ impl AppState {
+         })?;
+         let digest = sha256_hex(&snapshot_bytes);
+         let roundtrip_ok = serde_json::from_slice::<StoreData>(&snapshot_bytes).is_ok();
+-        let storage_ok = match &self.storage {
+-            Some(storage) => self.persist_store(&guard).is_ok() && storage.lake_manifest().is_ok(),
+-            None => true,
++        let storage_err = match &self.storage {
++            Some(storage) => match self.persist_store(&guard) {
++                Err(e) => Some(format!("Relational store persist failed: {}", e.message)),
++                Ok(()) => probe_object_store_live(storage).err(),
++            },
++            None => None,
+         };
++        let storage_ok = storage_err.is_none();
+ 
+         let mut verified_tables: u32 = 0;
+         for non_empty in [
+@@ -232,12 +206,19 @@ impl AppState {
+         } else {
+             DrillLifecycle::Failed
+         };
+-        let duration_ms = u32::try_from(started.elapsed().as_millis().max(1)).unwrap_or(u32::MAX);
++        let duration_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+         let actor_label = auth.principal_id.clone();
++        let default_note = if let Some(err) = storage_err {
++            format!("Drill verification failed: {err}")
++        } else if !roundtrip_ok {
++            "Drill verification failed: snapshot roundtrip decode failed".to_owned()
++        } else {
++            "Canonical SHA-256 snapshot and schema roundtrip verified".to_owned()
++        };
+         let clean_note = sanitize_inert_text(
+             note.map(str::trim)
+                 .filter(|s| !s.is_empty())
+-                .unwrap_or("Canonical SHA-256 snapshot and schema roundtrip verified"),
++                .unwrap_or(&default_note),
+         );
+ 
+         let rec = BackupDrillStateRecord {
+@@ -274,7 +255,7 @@ impl AppState {
+     }
+ }
+ 
+-pub(crate) fn ensure_operator_seeded(data: &mut StoreData, now: Timestamp) {
++pub(crate) fn ensure_operator_initialized(data: &mut StoreData, now: Timestamp) {
+     if data.surfaces.operator.is_some() {
+         return;
+     }
+@@ -292,7 +273,7 @@ pub(crate) fn ensure_operator_seeded(data: &mut StoreData, now: Timestamp) {
+         activity_days: 184,
+         decision_days: 396,
+         audit_days: 396,
+-        otlp_enabled: data.otlp_config.enabled,
++        otlp_enabled: data.otlp_config.enabled && !data.otlp_config.downstream_targets.is_empty(),
+         release_channel: "stable".to_owned(),
+         summary: "Initial applied operator runtime profile".to_owned(),
+     };
+@@ -310,170 +291,124 @@ pub(crate) fn ensure_operator_seeded(data: &mut StoreData, now: Timestamp) {
+             diff_lines: Vec::new(),
+             config: baseline,
+         }],
+-        target_upgrade_version: "0.2.0".to_owned(),
+-        targets: vec![
+-            TargetHealthRecord {
+-                id: "target-relational".to_owned(),
+-                name: "Primary relational store".to_owned(),
+-                tier: 0,
+-                kind: "Tier 0 core".to_owned(),
+-                status: TargetHealthLifecycle::Healthy,
+-                circuit_state: "closed".to_owned(),
+-                failure_count: 0,
+-                latency_ms: 4,
+-                detail: "SQLite / PostgreSQL lease active with write fencing".to_owned(),
+-                last_checked_at: now.to_string(),
+-            },
+-            TargetHealthRecord {
+-                id: "target-lake-blob".to_owned(),
+-                name: "Encrypted archive & blob lake".to_owned(),
+-                tier: 1,
+-                kind: "Tier 1 storage".to_owned(),
+-                status: TargetHealthLifecycle::Healthy,
+-                circuit_state: "closed".to_owned(),
+-                failure_count: 0,
+-                latency_ms: 11,
+-                detail: "Parquet segments verified with SHA-256 chain".to_owned(),
+-                last_checked_at: now.to_string(),
+-            },
+-            TargetHealthRecord {
+-                id: "target-otlp-fanout".to_owned(),
+-                name: "OTLP telemetry fan-out".to_owned(),
+-                tier: 2,
+-                kind: "Tier 2 exporter".to_owned(),
+-                status: TargetHealthLifecycle::Degraded,
+-                circuit_state: "half_open".to_owned(),
+-                failure_count: 2,
+-                latency_ms: 84,
+-                detail: "Collector endpoint unconfigured or awaiting downstream target".to_owned(),
+-                last_checked_at: now.to_string(),
+-            },
+-        ],
+-        drills: vec![BackupDrillStateRecord {
+-            drill_id: "drill-seed-01".to_owned(),
+-            kind: "backup".to_owned(),
+-            status: DrillLifecycle::Passed,
+-            snapshot_digest: sha256_hex(b"grdr-seed-backup-drill"),
+-            record_count: 24,
+-            verified_tables: 6,
+-            duration_ms: 12,
+-            executed_at: now.to_string(),
+-            actor: "system".to_owned(),
+-            note: "Initial baseline snapshot verification".to_owned(),
+-        }],
++        target_upgrade_version: String::new(),
++        targets: Vec::new(),
++        drills: Vec::new(),
++        release_catalogue: Vec::new(),
+     });
+ }
+ 
+-pub(crate) fn compute_compat_matrix(
++pub(crate) fn evaluate_store_preflight(
++    support: &SupportContract,
++    catalogue: &ReleaseCatalogue,
+     data: &StoreData,
+-    target_version: &str,
++    target_version: SemVer,
+ ) -> Result<(Vec<CompatCheckEntry>, bool), CodedError> {
+-    let matrix = CompatMatrix::default_v1();
+-    let parsed_target = SemVer::parse(target_version.trim()).map_err(|err| {
++    let running_version = SemVer::parse(env!("CARGO_PKG_VERSION")).map_err(|err| {
+         CodedError::new(
+             CODE_INVALID_INPUT,
+             err.to_string(),
+-            "Provide a valid semantic version like 0.3.0.",
++            "Verify server package version is valid SemVer.",
+         )
+     })?;
+-    let mut entries = Vec::new();
+-    let mut all_ok = true;
+-
+-    let any_signed = !data.receipts.is_empty();
+-    let any_pinned_mcp = data
+-        .devices
+-        .iter()
+-        .flat_map(|d| d.mcp_servers.iter())
+-        .any(|m| m.pinned);
++    let devices = collect_fleet_snapshots(data);
++    let input = UpgradePreflightInput {
++        running_version,
++        running_wire_major: support.compatibility_matrix.wire_major,
++        running_schema_rev: support.compatibility_matrix.schema_rev,
++        target_version,
++        devices,
++    };
+ 
+-    for spec in &matrix.entries {
+-        let current_ver = if spec.component == "grdr-daemon" {
+-            data.devices
+-                .first()
+-                .map(|d| d.daemon_version.clone())
+-                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+-        } else {
+-            env!("CARGO_PKG_VERSION").to_owned()
++    let report = evaluate_upgrade_preflight(support, catalogue, &input).map_err(|err| {
++        let code = match err {
++            CompatError::UnsupportedVersion(_) => CODE_NOT_FOUND,
++            _ => CODE_INVALID_INPUT,
+         };
++        CodedError::new(
++            code,
++            err.to_string(),
++            "Sync the release mirror or import an offline bundle containing this target version first.",
++        )
++    })?;
++
++    let entries = report.checks.into_iter().map(preflight_to_proto).collect();
++    Ok((entries, report.overall_compatible))
++}
+ 
+-        let mut advertised = Vec::new();
+-        if spec.component == "grdr-daemon" {
+-            if any_signed {
+-                advertised.push(ProtocolCapability::SignedReceipts);
++fn collect_fleet_snapshots(data: &StoreData) -> Vec<FleetDeviceSnapshot> {
++    data.devices
++        .iter()
++        .map(|dev| {
++            let mut reported_capabilities = Vec::new();
++            if data
++                .receipts
++                .iter()
++                .any(|r| r.device_id == dev.id && r.signature.is_some())
++            {
++                reported_capabilities.push(ProtocolCapability::SignedReceipts);
+             }
+-            advertised.push(ProtocolCapability::SessionLabels);
+-            if data.devices.iter().any(|d| d.hook_effective) {
+-                advertised.push(ProtocolCapability::FastpathFloor);
++            if data
++                .attempts
++                .iter()
++                .any(|a| a.device_id == dev.id && !a.session_id.is_empty())
++            {
++                reported_capabilities.push(ProtocolCapability::SessionLabels);
+             }
+-        } else if spec.component == "grdr-mcp" {
+-            if any_pinned_mcp {
+-                advertised.push(ProtocolCapability::McpToolPinning);
++            if dev.hook_effective {
++                reported_capabilities.push(ProtocolCapability::FastpathFloor);
+             }
+-            advertised.push(ProtocolCapability::StepUpApproval);
+-        } else {
+-            advertised.push(ProtocolCapability::StepUpApproval);
+-        }
+ 
+-        let req = NegotiationRequest {
+-            component: spec.component.clone(),
+-            client_version: parsed_target,
+-            advertised_capabilities: advertised,
+-        };
+-        let outcome = negotiate_compatibility(&matrix, &req);
+-        let (status, agreed, warnings, remediation) = match outcome {
+-            NegotiationOutcome::Compatible {
+-                agreed_capabilities,
+-            } => (
+-                CompatOutcomeKind::Compatible,
+-                agreed_capabilities
+-                    .into_iter()
+-                    .map(|c| format!("{c:?}"))
+-                    .collect(),
+-                Vec::new(),
+-                "Ready for rolling promotion".to_owned(),
+-            ),
+-            NegotiationOutcome::CompatibleWithWarnings {
+-                agreed_capabilities,
+-                warnings,
+-            } => (
+-                CompatOutcomeKind::CompatibleWithWarnings,
+-                agreed_capabilities
+-                    .into_iter()
+-                    .map(|c| format!("{c:?}"))
+-                    .collect(),
+-                warnings,
+-                "Review degraded capability flags before promotion".to_owned(),
+-            ),
+-            NegotiationOutcome::Incompatible { code, reason } => {
+-                all_ok = false;
+-                (
+-                    CompatOutcomeKind::Incompatible,
+-                    Vec::new(),
+-                    vec![format!("{code}: {reason}")],
+-                    "Upgrade endpoint component to stay within supported matrix".to_owned(),
+-                )
++            let mut mcp_capabilities = Vec::new();
++            if dev.mcp_servers.iter().any(|m| m.pinned) {
++                mcp_capabilities.push(ProtocolCapability::McpToolPinning);
++            }
++            if data.approvals.iter().any(|a| a.device_id == dev.id)
++                || data
++                    .receipts
++                    .iter()
++                    .any(|r| r.device_id == dev.id && r.verdict == Verdict::StepUp)
++            {
++                mcp_capabilities.push(ProtocolCapability::StepUpApproval);
+             }
+-        };
+ 
+-        let max_lbl = spec
+-            .range
+-            .max_exclusive
+-            .map(|v| v.to_string())
+-            .unwrap_or_else(|| "*".to_owned());
++            FleetDeviceSnapshot {
++                device_id: dev.id.clone(),
++                hostname: sanitize_inert_text(&dev.hostname),
++                daemon_version: dev.daemon_version.clone(),
++                reported_capabilities,
++                has_mcp_servers: !dev.mcp_servers.is_empty(),
++                mcp_capabilities,
++            }
++        })
++        .collect()
++}
+ 
+-        entries.push(CompatCheckEntry {
+-            component: spec.component.clone(),
+-            current_version: current_ver,
+-            target_version: parsed_target.to_string(),
+-            supported_range: format!("[{}, {max_lbl})", spec.range.min_inclusive),
+-            status: status as i32,
+-            agreed_capabilities: agreed,
+-            warnings,
+-            remediation,
+-        });
++fn preflight_to_proto(chk: PreflightCheck) -> CompatCheckEntry {
++    CompatCheckEntry {
++        component: chk.component,
++        current_version: chk.current_version,
++        target_version: chk.target_version,
++        supported_range: chk.supported_range,
++        status: match chk.status {
++            PreflightStatus::Compatible => CompatOutcomeKind::Compatible as i32,
++            PreflightStatus::CompatibleWithWarnings => {
++                CompatOutcomeKind::CompatibleWithWarnings as i32
++            }
++            PreflightStatus::Incompatible => CompatOutcomeKind::Incompatible as i32,
++        },
++        agreed_capabilities: chk
++            .agreed_capabilities
++            .into_iter()
++            .map(|c| format!("{c:?}"))
++            .collect(),
++        warnings: chk
++            .warnings
++            .into_iter()
++            .map(|w| sanitize_inert_text(&w))
++            .collect(),
++        remediation: sanitize_inert_text(&chk.remediation),
+     }
+-
+-    Ok((entries, all_ok))
+ }
+ 
+ pub(crate) fn target_to_proto(t: &TargetHealthRecord) -> TargetHealthEntry {
+diff --git a/programs/grdr-server/src/store/surfaces_operator_probes.rs b/programs/grdr-server/src/store/surfaces_operator_probes.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..25840357dc03d5b6631616f9a180b69e2e09fbbd
+--- /dev/null
++++ b/programs/grdr-server/src/store/surfaces_operator_probes.rs
+@@ -0,0 +1,437 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Live health probes for configured relational storage, object storage, and exporters.
++
++use std::fs::{self, OpenOptions};
++use std::time::{Duration, Instant};
++
++use jiff::Timestamp;
++use tokio::net::TcpStream;
++use url::Url;
++use uuid::Uuid;
++
++use grdr_integrations::outbox::CircuitState;
++use grdr_model::error::CODE_NOT_FOUND;
++use grdr_model::{CodedError, OtlpFanoutConfig};
++use grdr_ports::OrgId;
++use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
++
++use super::AppState;
++use super::persistence::EmbeddedStorage;
++use super::surfaces_exports::outbox::OutboxWorker;
++use super::surfaces_exports::outbox::dispatch::DestinationRuntimeSnapshot;
++use super::surfaces_types::{TargetHealthLifecycle, TargetHealthRecord};
++
++pub(crate) const TARGET_RELATIONAL: &str = "target-relational";
++pub(crate) const TARGET_LAKE_BLOB: &str = "target-lake-blob";
++pub(crate) const TARGET_OTLP_FANOUT: &str = "target-otlp-fanout";
++const OUTBOX_TARGET_PREFIX: &str = "target-outbox-";
++const OTLP_PROBE_TIMEOUT_MS: u64 = 250;
++const MAX_OTLP_PROBES: usize = 16;
++
++pub(crate) async fn probe_configured_targets(
++    state: &AppState,
++    otlp: &OtlpFanoutConfig,
++    previous: &[TargetHealthRecord],
++    now: Timestamp,
++) -> Vec<TargetHealthRecord> {
++    let mut targets = Vec::new();
++    let prev_of = |id: &str| previous.iter().find(|t| t.id == id);
++
++    targets.push(probe_relational_target(
++        state,
++        prev_of(TARGET_RELATIONAL),
++        now,
++    ));
++
++    if let Some(storage) = state.storage.as_deref() {
++        targets.push(probe_object_store_target(
++            storage,
++            prev_of(TARGET_LAKE_BLOB),
++            now,
++        ));
++    }
++
++    if is_otlp_configured(otlp) {
++        targets.push(probe_otlp_target(otlp, prev_of(TARGET_OTLP_FANOUT), now).await);
++    }
++
++    targets.extend(probe_outbox_targets(state, now));
++    targets
++}
++
++pub(crate) async fn probe_single_target(
++    state: &AppState,
++    target_id: &str,
++    otlp: &OtlpFanoutConfig,
++    previous: Option<&TargetHealthRecord>,
++    now: Timestamp,
++) -> Result<TargetHealthRecord, CodedError> {
++    match target_id {
++        TARGET_RELATIONAL => Ok(probe_relational_target(state, previous, now)),
++        TARGET_LAKE_BLOB => {
++            let Some(storage) = state.storage.as_deref() else {
++                return Err(CodedError::new(
++                    CODE_NOT_FOUND,
++                    "Object store target is not configured for in-memory storage.",
++                    "Start the server with disk or object storage configured.",
++                ));
++            };
++            Ok(probe_object_store_target(storage, previous, now))
++        }
++        TARGET_OTLP_FANOUT => {
++            if !is_otlp_configured(otlp) {
++                return Err(CodedError::new(
++                    CODE_NOT_FOUND,
++                    "OTLP telemetry fan-out target is not configured.",
++                    "Configure OTLP downstream targets before probing this exporter.",
++                ));
++            }
++            Ok(probe_otlp_target(otlp, previous, now).await)
++        }
++        other => probe_outbox_single(state, other, now).await,
++    }
++}
++
++pub(crate) fn probe_object_store_live(storage: &EmbeddedStorage) -> Result<String, String> {
++    let root = storage.lake.blobs().root_dir();
++    let meta = fs::symlink_metadata(root)
++        .map_err(|e| format!("Object store folder unavailable ({}): {e}", e.kind()))?;
++    if meta.file_type().is_symlink() {
++        return Err("Object store folder must not be a symlink".to_owned());
++    }
++    if !meta.is_dir() {
++        return Err("Object store path is not a directory".to_owned());
++    }
++    let mut entries =
++        fs::read_dir(root).map_err(|e| format!("Object store folder unreadable: {e}"))?;
++    let _ = entries.next();
++
++    let probe_path = root.join(format!(".grdr-health-{}.tmp", Uuid::now_v7().simple()));
++    let file = OpenOptions::new()
++        .create_new(true)
++        .write(true)
++        .open(&probe_path)
++        .map_err(|e| format!("Object store folder not writable: {e}"))?;
++    drop(file);
++    fs::remove_file(&probe_path).map_err(|e| format!("Object store probe cleanup failed: {e}"))?;
++
++    storage
++        .lake_manifest()
++        .map_err(|e| format!("Lake catalogue probe failed: {}", e.message))?;
++
++    Ok("Object store directory and lake catalogue probe verified".to_owned())
++}
++
++fn is_otlp_configured(otlp: &OtlpFanoutConfig) -> bool {
++    otlp.enabled || !otlp.downstream_targets.is_empty()
++}
++
++fn elapsed_ms(started: Instant) -> u32 {
++    u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX)
++}
++
++fn probe_relational_target(
++    state: &AppState,
++    previous: Option<&TargetHealthRecord>,
++    now: Timestamp,
++) -> TargetHealthRecord {
++    let started = Instant::now();
++    let probe = match state.storage.as_deref() {
++        Some(storage) => storage
++            .kv_get("server_state", "initialized")
++            .map(|_| "Relational store read probe verified".to_owned())
++            .map_err(|e| format!("Relational store probe failed: {}", e.message)),
++        None => Ok("In-memory relational store probe verified".to_owned()),
++    };
++    let prev_failures = previous.map_or(0, |t| t.failure_count);
++    let latency_ms = elapsed_ms(started);
++
++    match probe {
++        Ok(detail) => TargetHealthRecord {
++            id: TARGET_RELATIONAL.to_owned(),
++            name: "Primary relational store".to_owned(),
++            tier: 0,
++            kind: "Tier 0 core".to_owned(),
++            status: TargetHealthLifecycle::Healthy,
++            circuit_state: "closed".to_owned(),
++            failure_count: 0,
++            latency_ms,
++            detail,
++            last_checked_at: now.to_string(),
++        },
++        Err(reason) => TargetHealthRecord {
++            id: TARGET_RELATIONAL.to_owned(),
++            name: "Primary relational store".to_owned(),
++            tier: 0,
++            kind: "Tier 0 core".to_owned(),
++            status: TargetHealthLifecycle::OpenCircuit,
++            circuit_state: "open".to_owned(),
++            failure_count: prev_failures.saturating_add(1),
++            latency_ms,
++            detail: sanitize_inert_text(&reason),
++            last_checked_at: now.to_string(),
++        },
++    }
++}
++
++fn probe_object_store_target(
++    storage: &EmbeddedStorage,
++    previous: Option<&TargetHealthRecord>,
++    now: Timestamp,
++) -> TargetHealthRecord {
++    let started = Instant::now();
++    let probe = probe_object_store_live(storage);
++    let prev_failures = previous.map_or(0, |t| t.failure_count);
++    let latency_ms = elapsed_ms(started);
++
++    match probe {
++        Ok(detail) => TargetHealthRecord {
++            id: TARGET_LAKE_BLOB.to_owned(),
++            name: "Encrypted archive & blob lake".to_owned(),
++            tier: 1,
++            kind: "Tier 1 storage".to_owned(),
++            status: TargetHealthLifecycle::Healthy,
++            circuit_state: "closed".to_owned(),
++            failure_count: 0,
++            latency_ms,
++            detail,
++            last_checked_at: now.to_string(),
++        },
++        Err(reason) => TargetHealthRecord {
++            id: TARGET_LAKE_BLOB.to_owned(),
++            name: "Encrypted archive & blob lake".to_owned(),
++            tier: 1,
++            kind: "Tier 1 storage".to_owned(),
++            status: TargetHealthLifecycle::OpenCircuit,
++            circuit_state: "open".to_owned(),
++            failure_count: prev_failures.saturating_add(1),
++            latency_ms,
++            detail: sanitize_inert_text(&reason),
++            last_checked_at: now.to_string(),
++        },
++    }
++}
++
++async fn probe_otlp_target(
++    otlp: &OtlpFanoutConfig,
++    previous: Option<&TargetHealthRecord>,
++    now: Timestamp,
++) -> TargetHealthRecord {
++    let started = Instant::now();
++    let prev_failures = previous.map_or(0, |t| t.failure_count);
++
++    let probe_res: Result<String, String> = if !otlp.enabled {
++        Err("OTLP fan-out exporter is disabled in runtime configuration".to_owned())
++    } else if otlp.downstream_targets.is_empty() {
++        Err("OTLP fan-out collector downstream targets are not configured".to_owned())
++    } else {
++        probe_otlp_endpoints(&otlp.downstream_targets, otlp.loopback_only).await
++    };
++
++    let latency_ms = elapsed_ms(started);
++    match probe_res {
++        Ok(detail) => TargetHealthRecord {
++            id: TARGET_OTLP_FANOUT.to_owned(),
++            name: "OTLP telemetry fan-out".to_owned(),
++            tier: 2,
++            kind: "Tier 2 exporter".to_owned(),
++            status: TargetHealthLifecycle::Healthy,
++            circuit_state: "closed".to_owned(),
++            failure_count: 0,
++            latency_ms,
++            detail,
++            last_checked_at: now.to_string(),
++        },
++        Err(reason) => TargetHealthRecord {
++            id: TARGET_OTLP_FANOUT.to_owned(),
++            name: "OTLP telemetry fan-out".to_owned(),
++            tier: 2,
++            kind: "Tier 2 exporter".to_owned(),
++            status: TargetHealthLifecycle::Degraded,
++            circuit_state: "half_open".to_owned(),
++            failure_count: prev_failures.saturating_add(1),
++            latency_ms,
++            detail: sanitize_inert_text(&reason),
++            last_checked_at: now.to_string(),
++        },
++    }
++}
++
++fn is_loopback_host(url: &Url) -> bool {
++    match url.host() {
++        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
++        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
++        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
++        None => false,
++    }
++}
++
++async fn probe_otlp_endpoints(targets: &[String], loopback_only: bool) -> Result<String, String> {
++    let probe_slice = targets
++        .get(..targets.len().min(MAX_OTLP_PROBES))
++        .unwrap_or(targets);
++    let total = probe_slice.len();
++    let mut reachable: usize = 0;
++    let mut last_error: Option<String> = None;
++
++    for raw in probe_slice {
++        let parsed = match Url::parse(raw.trim()) {
++            Ok(u) => u,
++            Err(e) => {
++                last_error = Some(format!("invalid OTLP URL: {e}"));
++                continue;
++            }
++        };
++        if !matches!(parsed.scheme(), "http" | "https") {
++            last_error = Some(format!("unsupported OTLP scheme `{}`", parsed.scheme()));
++            continue;
++        }
++        let Some(host) = parsed.host_str() else {
++            last_error = Some("OTLP URL missing host".to_owned());
++            continue;
++        };
++        let Some(port) = parsed.port_or_known_default() else {
++            last_error = Some(format!("OTLP URL `{host}` missing port"));
++            continue;
++        };
++        if loopback_only && !is_loopback_host(&parsed) {
++            last_error = Some(format!(
++                "{host}:{port}: non-loopback target blocked by loopback_only"
++            ));
++            continue;
++        }
++        let timeout = Duration::from_millis(OTLP_PROBE_TIMEOUT_MS);
++        match tokio::time::timeout(timeout, TcpStream::connect((host, port))).await {
++            Ok(Ok(_stream)) => {
++                reachable = reachable.saturating_add(1);
++            }
++            Ok(Err(err)) => {
++                last_error = Some(format!("{host}:{port}: {err}"));
++            }
++            Err(_) => {
++                last_error = Some(format!(
++                    "{host}:{port}: probe timed out after {OTLP_PROBE_TIMEOUT_MS}ms"
++                ));
++            }
++        }
++    }
++
++    if reachable == total {
++        Ok(format!(
++            "Probed {total} OTLP downstream target(s) successfully"
++        ))
++    } else {
++        let err_detail = last_error.unwrap_or_else(|| "endpoint unreachable".to_owned());
++        Err(format!(
++            "{reachable}/{total} OTLP downstream target(s) reachable; last error: {err_detail}"
++        ))
++    }
++}
++
++fn probe_outbox_targets(state: &AppState, now: Timestamp) -> Vec<TargetHealthRecord> {
++    let Some(worker) = OutboxWorker::existing_for_app_state(state) else {
++        return Vec::new();
++    };
++    let started = Instant::now();
++    let snapshots = worker.list_configured_snapshots();
++    let latency_ms = elapsed_ms(started);
++    snapshots
++        .into_iter()
++        .map(|(org_id, snap)| outbox_snapshot_to_target(&org_id, &snap, latency_ms, now))
++        .collect()
++}
++
++async fn probe_outbox_single(
++    state: &AppState,
++    target_id: &str,
++    now: Timestamp,
++) -> Result<TargetHealthRecord, CodedError> {
++    let Some(worker) = OutboxWorker::existing_for_app_state(state) else {
++        return Err(CodedError::new(
++            CODE_NOT_FOUND,
++            format!("Target `{target_id}` was not found."),
++            "Pick a configured target in Health.",
++        ));
++    };
++    let matching = worker
++        .list_configured_snapshots()
++        .into_iter()
++        .find(|(org_id, snap)| outbox_target_id(org_id, &snap.destination_id) == target_id);
++    let Some((org_id, snap)) = matching else {
++        return Err(CodedError::new(
++            CODE_NOT_FOUND,
++            format!("Target `{target_id}` was not found."),
++            "Pick a configured target in Health.",
++        ));
++    };
++    let started = Instant::now();
++    let _ = worker.drain_once_for_org(Some(state), Some(&org_id)).await;
++    let refreshed = worker.snapshot_destination(&org_id, &snap.destination_id);
++    let latency_ms = elapsed_ms(started);
++    Ok(outbox_snapshot_to_target(
++        &org_id, &refreshed, latency_ms, now,
++    ))
++}
++
++fn outbox_target_id(org_id: &OrgId, dest_id: &str) -> String {
++    format!("{OUTBOX_TARGET_PREFIX}{}-{dest_id}", org_id.as_str())
++}
++
++fn outbox_snapshot_to_target(
++    org_id: &OrgId,
++    snap: &DestinationRuntimeSnapshot,
++    latency_ms: u32,
++    now: Timestamp,
++) -> TargetHealthRecord {
++    let dlq = u32::try_from(snap.dead_letter_count).unwrap_or(u32::MAX);
++    let (status, circuit_state, failure_count) = match &snap.circuit_state {
++        CircuitState::Open { .. } => (
++            TargetHealthLifecycle::OpenCircuit,
++            "open".to_owned(),
++            dlq.max(1),
++        ),
++        CircuitState::HalfOpen { .. } => (
++            TargetHealthLifecycle::Degraded,
++            "half_open".to_owned(),
++            dlq.max(1),
++        ),
++        CircuitState::Closed {
++            consecutive_failures,
++        } => {
++            let errs = consecutive_failures.saturating_add(dlq);
++            if snap.paused {
++                (TargetHealthLifecycle::Degraded, "paused".to_owned(), errs)
++            } else if errs > 0 || snap.last_error.is_some() {
++                (
++                    TargetHealthLifecycle::Degraded,
++                    "closed".to_owned(),
++                    errs.max(1),
++                )
++            } else {
++                (TargetHealthLifecycle::Healthy, "closed".to_owned(), 0)
++            }
++        }
++    };
++    let detail = match &snap.last_error {
++        Some(err) => sanitize_inert_text(err),
++        None if snap.paused => "Destination paused in outbox configuration".to_owned(),
++        None => format!(
++            "{} delivered, {} queued, {} dead-lettered",
++            snap.delivered_count, snap.queued_count, snap.dead_letter_count
++        ),
++    };
++    TargetHealthRecord {
++        id: outbox_target_id(org_id, &snap.destination_id),
++        name: format!("Exporter {}", snap.destination_id),
++        tier: 2,
++        kind: "Tier 2 exporter".to_owned(),
++        status,
++        circuit_state,
++        failure_count,
++        latency_ms,
++        detail,
++        last_checked_at: now.to_string(),
++    }
++}
+diff --git a/programs/grdr-server/src/store/surfaces_operator_tests.rs b/programs/grdr-server/src/store/surfaces_operator_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca0c3f8a9a0f99f12081dee4312408467491d459
+--- /dev/null
++++ b/programs/grdr-server/src/store/surfaces_operator_tests.rs
+@@ -0,0 +1,260 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use std::fs;
++use std::path::PathBuf;
++
++use jiff::Timestamp;
++use uuid::Uuid;
++
++use grdr_model::error::CODE_NOT_FOUND;
++use grdr_model::{Device, InstallProfile};
++use grdr_proto::common::{BackupDrillStatus, CompatOutcomeKind, TargetHealthStatus};
++
++use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
++use crate::store::{AppState, StorageBackend};
++
++fn temp_data_dir(tag: &str) -> PathBuf {
++    std::env::temp_dir().join(format!("grdr-op-{tag}-{}", Uuid::now_v7().simple()))
++}
++
++fn operator_auth() -> AuthContext {
++    AuthContext {
++        principal_id: "op-admin@acme.example".into(),
++        tenant_id: "org-default".into(),
++        plane: AuthPlane::Operator,
++        scopes: vec![
++            "operator:read".into(),
++            "operator:write".into(),
++            "operator:backup".into(),
++        ],
++        confirm: ConfirmAssertion::Confirmed,
++    }
++}
++
++fn write_release_manifest(dir: &std::path::Path, filename: &str, version: &str) {
++    fs::create_dir_all(dir).expect("create catalogue dir");
++    let body = format!(
++        r#"{{
++          "schema_version": "grdr.release-manifest.v1",
++          "bundle_version": "{version}",
++          "released_at": "2026-12-01T00:00:00Z",
++          "channel": "broad",
++          "avoid": false,
++          "wire_major": 1,
++          "schema_rev": 1,
++          "compat": {{
++            "required_stops": []
++          }}
++        }}"#
++    );
++    fs::write(dir.join(filename), body).expect("write release manifest");
++}
++
++fn make_device(id: &str, hostname: &str, daemon_version: &str, hook_effective: bool) -> Device {
++    Device {
++        id: id.into(),
++        hostname: hostname.into(),
++        os: "linux".into(),
++        arch: "x86_64".into(),
++        install_profile: InstallProfile::Protected,
++        daemon_version: daemon_version.into(),
++        online: true,
++        hook_effective,
++        agents: Vec::new(),
++        mcp_servers: Vec::new(),
++        artifacts: Vec::new(),
++        user_id: None,
++        user_display: None,
++        last_seen: Timestamp::now(),
++        public_key: None,
++        last_refusal: None,
++    }
++}
++
++#[tokio::test]
++async fn fresh_operator_state_has_no_seeded_drill_target_or_unmeasured_health() {
++    let dir = temp_data_dir("fresh");
++    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("init disk store");
++
++    let op = state
++        .get_operator_state()
++        .await
++        .expect("get operator state");
++    assert!(
++        op.drills.is_empty(),
++        "fresh server must not seed backup drills"
++    );
++    assert!(
++        op.target_version.is_empty(),
++        "fresh server must not preselect a target version"
++    );
++    assert!(op.preflight_matrix.is_empty());
++    assert!(!op.overall_compatible);
++    assert!(op.available_releases.is_empty());
++    assert!(
++        !op.runtime_config.expect("runtime config").otlp_enabled,
++        "fresh server must not report OTLP enabled without configuration"
++    );
++
++    let target_ids: Vec<&str> = op.targets.iter().map(|t| t.id.as_str()).collect();
++    assert_eq!(target_ids, vec!["target-relational", "target-lake-blob"]);
++    for tgt in &op.targets {
++        assert_eq!(tgt.status, TargetHealthStatus::Healthy as i32);
++        assert_eq!(tgt.failure_count, 0);
++        assert!(!tgt.last_checked_at.is_empty());
++    }
++
++    let _ = fs::remove_dir_all(&dir);
++}
++
++#[tokio::test]
++async fn operator_health_targets_report_failure_when_object_store_folder_is_removed() {
++    let dir = temp_data_dir("obj-missing");
++    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("init disk store");
++    let auth = operator_auth();
++
++    let before = state.get_operator_state().await.expect("initial state");
++    let blob_before = before
++        .targets
++        .iter()
++        .find(|t| t.id == "target-lake-blob")
++        .expect("object store target");
++    assert_eq!(blob_before.status, TargetHealthStatus::Healthy as i32);
++
++    fs::remove_dir_all(dir.join("blobs")).expect("remove object store folder");
++
++    let after = state
++        .get_operator_state()
++        .await
++        .expect("state after object store removal");
++    let blob_after = after
++        .targets
++        .iter()
++        .find(|t| t.id == "target-lake-blob")
++        .expect("object store target");
++    assert_eq!(
++        blob_after.status,
++        TargetHealthStatus::OpenCircuit as i32,
++        "removing object store folder must fail health probe"
++    );
++    assert_eq!(blob_after.circuit_state, "open");
++    assert!(blob_after.failure_count >= 1);
++    assert!(
++        blob_after
++            .detail
++            .to_ascii_lowercase()
++            .contains("object store"),
++        "expected object store error detail, got: {}",
++        blob_after.detail
++    );
++
++    let drill = state
++        .run_backup_drill("backup", Some("Check with missing blobs"), &auth)
++        .await
++        .expect("drill runs");
++    assert_eq!(drill.status, BackupDrillStatus::Failed as i32);
++
++    fs::create_dir_all(dir.join("blobs")).expect("restore object store folder");
++    let recovered = state
++        .reset_target_breaker("target-lake-blob", &auth)
++        .await
++        .expect("reset breaker after restoring folder");
++    assert_eq!(recovered.status, TargetHealthStatus::Healthy as i32);
++    assert_eq!(recovered.circuit_state, "closed");
++    assert_eq!(recovered.failure_count, 0);
++
++    let _ = fs::remove_dir_all(&dir);
++}
++
++#[tokio::test]
++async fn operator_preflight_uses_catalogue_hops_and_real_device_version_distribution() {
++    let dir = temp_data_dir("preflight");
++    write_release_manifest(&dir.join("mirror"), "0.3.0.json", "0.3.0");
++    write_release_manifest(&dir.join("releases"), "0.4.0.json", "0.4.0");
++
++    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("init disk store");
++    let auth = operator_auth();
++
++    let initial = state.get_operator_state().await.expect("initial state");
++    let versions: Vec<&str> = initial
++        .available_releases
++        .iter()
++        .map(|r| r.version.as_str())
++        .collect();
++    assert_eq!(versions, vec!["0.4.0", "0.3.0"]);
++    assert_eq!(initial.available_releases[0].source, "offline_bundle");
++    assert_eq!(initial.available_releases[1].source, "mirror");
++
++    // Version absent from catalogue is refused.
++    let uncatalogued = state
++        .run_upgrade_preflight("0.2.0", &auth)
++        .await
++        .expect_err("version absent from catalogue must be refused");
++    assert_eq!(uncatalogued.code, CODE_NOT_FOUND);
++
++    // 2 minors ahead passes (0.1.0 -> 0.3.0).
++    let two_ahead = state
++        .run_upgrade_preflight("0.3.0", &auth)
++        .await
++        .expect("0.3.0 preflight runs");
++    assert!(two_ahead.overall_compatible);
++
++    // 3 minors ahead fails naming the intermediate hop 0.3.0 (0.1.0 -> 0.4.0).
++    let three_ahead = state
++        .run_upgrade_preflight("0.4.0", &auth)
++        .await
++        .expect("0.4.0 preflight runs");
++    assert!(!three_ahead.overall_compatible);
++    let server_row = three_ahead
++        .preflight_matrix
++        .iter()
++        .find(|c| c.component == "grdr-server")
++        .expect("server row");
++    assert_eq!(server_row.status, CompatOutcomeKind::Incompatible as i32);
++    assert!(
++        server_row.remediation.contains("0.3.0"),
++        "expected intermediate hop 0.3.0 in remediation, got: {}",
++        server_row.remediation
++    );
++
++    // Two devices on different versions: reports both and flags the one outside [0.1.0, 0.5.0).
++    {
++        let mut guard = state.inner.write().await;
++        guard
++            .devices
++            .push(make_device("dev-a", "laptop-new", "0.2.0", true));
++        guard
++            .devices
++            .push(make_device("dev-b", "laptop-old", "0.0.9", false));
++    }
++
++    let fleet_check = state
++        .run_upgrade_preflight("0.3.0", &auth)
++        .await
++        .expect("fleet preflight runs");
++    assert!(!fleet_check.overall_compatible);
++    let daemon_rows: Vec<_> = fleet_check
++        .preflight_matrix
++        .iter()
++        .filter(|c| c.component == "grdr-daemon")
++        .collect();
++    assert_eq!(daemon_rows.len(), 2);
++
++    let row_ok = daemon_rows
++        .iter()
++        .find(|c| c.current_version == "0.2.0")
++        .expect("0.2.0 device row");
++    assert_ne!(row_ok.status, CompatOutcomeKind::Incompatible as i32);
++    assert_eq!(row_ok.agreed_capabilities, vec!["FastpathFloor"]);
++
++    let row_old = daemon_rows
++        .iter()
++        .find(|c| c.current_version == "0.0.9")
++        .expect("0.0.9 device row");
++    assert_eq!(row_old.status, CompatOutcomeKind::Incompatible as i32);
++    assert!(row_old.remediation.contains("laptop-old"));
++    assert!(row_old.agreed_capabilities.is_empty());
++
++    let _ = fs::remove_dir_all(&dir);
++}
+diff --git a/programs/grdr-server/src/store/surfaces_types.rs b/programs/grdr-server/src/store/surfaces_types.rs
+index c458bf813a6c15468e68e753a239ec6ef4cb66e3..35f5891362b5837bc46d132679b755e042f1a11f 100644
+--- a/programs/grdr-server/src/store/surfaces_types.rs
++++ b/programs/grdr-server/src/store/surfaces_types.rs
+@@ -321,6 +321,8 @@ pub struct OperatorGovernanceState {
+     pub target_upgrade_version: String,
+     pub targets: Vec<TargetHealthRecord>,
+     pub drills: Vec<BackupDrillStateRecord>,
++    #[serde(default)]
++    pub release_catalogue: Vec<grdr_compat::ReleaseCatalogueEntry>,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+diff --git a/programs/grdr-server/src/surfaces_tests.rs b/programs/grdr-server/src/surfaces_tests.rs
+index ab79b0e82091765ede204ea8a33e66255cdbe84e..91b412cd1caf97fdaedd819a323a81dc9d3f14de 100644
+--- a/programs/grdr-server/src/surfaces_tests.rs
++++ b/programs/grdr-server/src/surfaces_tests.rs
+@@ -535,6 +535,27 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
+         "metadata-only"
+     );
+ 
++    state
++        .register_release_catalogue_entry(grdr_compat::ReleaseCatalogueEntry {
++            version: grdr_compat::SemVer::new(0, 3, 0),
++            channel: grdr_compat::ReleaseChannel::Broad,
++            released_at: "2026-12-01T00:00:00Z".into(),
++            source: grdr_compat::ReleaseSource::Mirror,
++            avoid: false,
++            avoid_reason: None,
++            compat: grdr_compat::ReleaseCompatSpec {
++                wire_major: 1,
++                schema_rev: 1,
++                min_upgrade_from: None,
++                required_stops: Vec::new(),
++                sensor_skew_behind: None,
++                sensor_skew_ahead: None,
++                components: Vec::new(),
++            },
++        })
++        .await
++        .expect("register test catalogue release");
++
+     let (st, preflight): (_, RunUpgradePreflightResponse) = post_json(
+         &operator_app,
+         "/grdr.api.operator.v1alpha1.OperatorService/RunUpgradePreflight",
+@@ -561,6 +582,12 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
+     assert_eq!(st, StatusCode::OK);
+     assert_eq!(reset.target.expect("target").circuit_state, "closed");
+ 
++    let otlp_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
++        .await
++        .expect("bind local otlp probe listener");
++    let otlp_addr = otlp_listener.local_addr().expect("local addr");
++    state.inner.write().await.otlp_config.downstream_targets = vec![format!("http://{otlp_addr}")];
++
+     let (st, otlp_reset): (_, ResetTargetBreakerResponse) = post_json(
+         &operator_app,
+         "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+@@ -573,6 +600,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
+     .await;
+     assert_eq!(st, StatusCode::OK);
+     assert_eq!(otlp_reset.target.expect("otlp").circuit_state, "closed");
++    drop(otlp_listener);
+ 
+     let (st, disable_staged): (_, StageConfigRevisionResponse) = post_json(
+         &operator_app,
+diff --git a/web/apps/operator/src/OperatorBackupsView.tsx b/web/apps/operator/src/OperatorBackupsView.tsx
+index f28e58a88cd085ed0805e55480e1f87b813787ed..9ddebdebdec91261f3d4103a1ca1904f4d0e48a6 100644
+--- a/web/apps/operator/src/OperatorBackupsView.tsx
++++ b/web/apps/operator/src/OperatorBackupsView.tsx
+@@ -219,7 +219,13 @@ export function OperatorBackupsView({
+                     <td data-label="Kind">{drill.kind}</td>
+                     <td data-label="Status">
+                       <StatusInline
+-                        tone={drill.status === "passed" ? "allow" : "ask"}
++                        tone={
++                          drill.status === "passed"
++                            ? "allow"
++                            : drill.status === "failed"
++                              ? "block"
++                              : "ask"
++                        }
+                         dot
+                         label={capitalizeLabel(drill.status)}
+                       />
+diff --git a/web/apps/operator/src/OperatorUpgradePreflight.tsx b/web/apps/operator/src/OperatorUpgradePreflight.tsx
+index 1f127749daf1ddd1d88ffa07d5e627354da30310..4ae5ce94f25c996d5d5a0babdffd8f03bea1d107 100644
+--- a/web/apps/operator/src/OperatorUpgradePreflight.tsx
++++ b/web/apps/operator/src/OperatorUpgradePreflight.tsx
+@@ -1,15 +1,15 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+-import type { CompatCheckEntry } from "@grdr/api";
++import type { CompatCheckEntry, ReleaseCatalogueEntry } from "@grdr/api";
+ import { capitalizeLabel } from "@grdr/i18n";
+ import {
+   Button,
+   EmptyState,
+   GrdrIcon,
++  GrdrSelect,
+   Heading,
+   StatusInline,
+   Text,
+-  TextInput,
+   VStack,
+ } from "@grdr/ui";
+ 
+@@ -19,6 +19,7 @@ const CAPABILITY_LABELS: Record<string, string> = {
+   FastpathFloor: "Fast-path floor",
+   McpToolPinning: "MCP tool pinning",
+   StepUpApproval: "Step-up approval",
++  Ocsf19Export: "OCSF 1.9 export",
+ };
+ 
+ function formatCapabilityList(caps: string[]): string {
+@@ -27,7 +28,16 @@ function formatCapabilityList(caps: string[]): string {
+     .join(", ");
+ }
+ 
++function formatReleaseOption(rel: ReleaseCatalogueEntry): string {
++  const sourceLabel = rel.source === "offline_bundle" ? "offline bundle" : rel.source || "catalogue";
++  const channelLabel = rel.channel || "broad";
++  const suffix = rel.avoid ? ", avoid" : "";
++  return `v${rel.version} (${channelLabel}, ${sourceLabel}${suffix})`;
++}
++
+ interface OperatorUpgradePreflightProps {
++  runningVersion: string;
++  availableReleases: ReleaseCatalogueEntry[];
+   targetVersion: string;
+   onChangeTargetVersion: (val: string) => void;
+   overallCompatible: boolean;
+@@ -38,6 +48,8 @@ interface OperatorUpgradePreflightProps {
+ }
+ 
+ export function OperatorUpgradePreflight({
++  runningVersion,
++  availableReleases,
+   targetVersion,
+   onChangeTargetVersion,
+   overallCompatible,
+@@ -46,47 +58,81 @@ export function OperatorUpgradePreflight({
+   busy,
+   onRunPreflight,
+ }: OperatorUpgradePreflightProps) {
++  const hasCatalogue = availableReleases.length > 0;
++  const hasPreflight = opTargetVersion.trim() !== "" && preflightMatrix.length > 0;
++  const hasWarnings = preflightMatrix.some((c) => c.status === "compatible_with_warnings");
++
++  const releaseOptions = [
++    { value: "", label: "Select a release" },
++    ...availableReleases.map((rel) => ({
++      value: rel.version,
++      label: formatReleaseOption(rel),
++    })),
++  ];
++
++  const selectedInCatalogue = availableReleases.some((rel) => rel.version === targetVersion);
++  const selectValue = selectedInCatalogue ? targetVersion : "";
++
+   return (
+     <section className="ledger-section">
+       <div className="ledger-header" style={{ flexWrap: "wrap", gap: 10 }}>
+         <VStack gap={0}>
+           <Heading level={2}>Upgrade compatibility preflight</Heading>
+           <Text size="sm" color="secondary">
+-            Validate daemon, schema, and protocol handshake ranges before promoting fleet rollouts.
++            {`Running v${runningVersion}. Check hop limits, schema revisions, and enrolled device versions before upgrading.`}
+           </Text>
+         </VStack>
+-        <div className="op-actions-row">
+-          <div style={{ flex: "1 1 140px", minWidth: 0, maxWidth: 200 }}>
+-            <TextInput
+-              label="Target version"
+-              value={targetVersion}
+-              onChange={onChangeTargetVersion}
+-              width="100%"
++        {hasCatalogue && (
++          <div className="op-actions-row">
++            <div style={{ flex: "1 1 200px", minWidth: 0, maxWidth: 320 }}>
++              <GrdrSelect
++                label="Target release"
++                value={selectValue}
++                options={releaseOptions}
++                onChange={onChangeTargetVersion}
++                width="100%"
++              />
++            </div>
++            <Button
++              variant="secondary"
++              size="sm"
++              icon={<GrdrIcon name="shield-check" size={14} />}
++              label="Run preflight"
++              isDisabled={busy || selectValue.trim() === ""}
++              onClick={onRunPreflight}
+             />
+           </div>
+-          <Button
+-            variant="secondary"
+-            size="sm"
+-            icon={<GrdrIcon name="shield-check" size={14} />}
+-            label="Run preflight"
+-            isDisabled={busy || targetVersion.trim() === ""}
+-            onClick={onRunPreflight}
+-          />
+-        </div>
++        )}
+       </div>
+ 
+-      <StatusInline
+-        tone={overallCompatible ? "allow" : "ask"}
+-        dot
+-        label={overallCompatible ? `Ready for v${opTargetVersion}` : `Warnings on v${opTargetVersion}`}
+-      />
+-
+-      {preflightMatrix.length === 0 ? (
+-        <EmptyState
+-          title="No upgrade preflight checks run"
+-          description="Enter a target release version above and run preflight to inspect daemon and schema handshake compatibility."
+-          icon={<GrdrIcon name="shield-check" size={20} />}
++      {hasPreflight && (
++        <StatusInline
++          tone={!overallCompatible ? "block" : hasWarnings ? "ask" : "allow"}
++          dot
++          label={
++            !overallCompatible
++              ? `Blocked for v${opTargetVersion}`
++              : hasWarnings
++                ? `Compatible with warnings for v${opTargetVersion}`
++                : `Compatible with v${opTargetVersion}`
++          }
+         />
++      )}
++
++      {!hasPreflight ? (
++        !hasCatalogue ? (
++          <EmptyState
++            title="No releases in server catalogue"
++            description="Sync the release mirror or import an offline bundle so the server knows which releases can be checked."
++            icon={<GrdrIcon name="shield-check" size={20} />}
++          />
++        ) : (
++          <EmptyState
++            title="No upgrade target selected"
++            description="Choose a release from the catalogue above and run preflight to inspect hop limits, schema changes, and device versions."
++            icon={<GrdrIcon name="shield-check" size={20} />}
++          />
++        )
+       ) : (
+         <div className="table-wrap">
+           <table className="table responsive-table">
+@@ -95,12 +141,12 @@ export function OperatorUpgradePreflight({
+                 <th>Component</th>
+                 <th>Versions</th>
+                 <th>Status</th>
+-                <th>Capabilities and remediation</th>
++                <th>Findings and fix</th>
+               </tr>
+             </thead>
+             <tbody>
+-              {preflightMatrix.map((chk) => (
+-                <tr key={chk.component}>
++              {preflightMatrix.map((chk, idx) => (
++                <tr key={`${chk.component}-${chk.current_version}-${idx}`}>
+                   <td data-label="Component" className="mono">{chk.component}</td>
+                   <td data-label="Versions" className="mono">
+                     {`${chk.current_version} -> ${chk.target_version} (${chk.supported_range})`}
+@@ -118,9 +164,16 @@ export function OperatorUpgradePreflight({
+                       label={capitalizeLabel(chk.status.replace(/_/g, " "))}
+                     />
+                   </td>
+-                  <td data-label="Capabilities and remediation">
+-                    <VStack gap={0}>
+-                      <Text size="sm" color="secondary">{formatCapabilityList(chk.agreed_capabilities)}</Text>
++                  <td data-label="Findings and fix">
++                    <VStack gap={1}>
++                      {chk.warnings.map((warning, wIdx) => (
++                        <Text key={wIdx} size="sm" color="secondary">{warning}</Text>
++                      ))}
++                      {chk.agreed_capabilities.length > 0 && (
++                        <Text size="sm" color="secondary">
++                          {`Observed: ${formatCapabilityList(chk.agreed_capabilities)}`}
++                        </Text>
++                      )}
+                       {chk.remediation && <Text size="sm">{chk.remediation}</Text>}
+                     </VStack>
+                   </td>
+diff --git a/web/apps/operator/src/OperatorUpgradesView.tsx b/web/apps/operator/src/OperatorUpgradesView.tsx
+index 0c60558f13a6f4cd020372d28eea769036614a3a..602d7b1bda5084953e8a727f7eab2a43ecaf1e3e 100644
+--- a/web/apps/operator/src/OperatorUpgradesView.tsx
++++ b/web/apps/operator/src/OperatorUpgradesView.tsx
+@@ -77,7 +77,7 @@ export function OperatorUpgradesView({
+   const [otlpEnabled, setOtlpEnabled] = useState(cfg.otlp_enabled);
+   const [summary, setSummary] = useState("Promote balanced audit retention with works-council safeguards");
+   const [rollbackReason, setRollbackReason] = useState("Revert unverified telemetry tuning");
+-  const [targetVersion, setTargetVersion] = useState(() => opState.target_version || snapshot.health.version);
++  const [targetVersion, setTargetVersion] = useState(() => opState.target_version);
+   const [dialog, setDialog] = useState<UpgradeDialogState>({ kind: "closed" });
+   const [phase, setPhase] = useState<UpgradePhase>({ kind: "idle" });
+ 
+@@ -90,8 +90,10 @@ export function OperatorUpgradesView({
+   }, [cfg]);
+ 
+   useEffect(() => {
+-    setTargetVersion(opState.target_version || snapshot.health.version);
+-  }, [opState.target_version, snapshot.health.version]);
++    if (opState.target_version) {
++      setTargetVersion(opState.target_version);
++    }
++  }, [opState.target_version]);
+ 
+   const draftWeakensProtection =
+     (cfg.privacy_profile === "works-council" && privacyProfile === "standard") ||
+@@ -178,14 +180,17 @@ export function OperatorUpgradesView({
+   }
+ 
+   async function runPreflight() {
++    const selected = targetVersion.trim();
++    if (!selected) return;
+     setPhase({ kind: "busy", op: "preflight" });
+     try {
+-      const res = await api.runUpgradePreflight({ target_version: targetVersion });
++      const res = await api.runUpgradePreflight({ target_version: selected });
++      const blockerCount = res.preflight_matrix.filter((c) => c.status === "incompatible").length;
+       setPhase({
+-        kind: "ok",
++        kind: res.overall_compatible ? "ok" : "error",
+         message: res.overall_compatible
+-          ? `Preflight for v${res.target_version} passed compatibility gates.`
+-          : `Preflight for v${res.target_version} reported warnings requiring operator review.`,
++          ? `Preflight for v${res.target_version} passed compatibility checks.`
++          : `Preflight for v${res.target_version} blocked by ${blockerCount} issue${blockerCount === 1 ? "" : "s"}. Review fixes below.`,
+       });
+       await onMutated();
+     } catch (e) {
+@@ -346,6 +351,8 @@ export function OperatorUpgradesView({
+       </section>
+ 
+       <OperatorUpgradePreflight
++        runningVersion={snapshot.health.version}
++        availableReleases={opState.available_releases}
+         targetVersion={targetVersion}
+         onChangeTargetVersion={setTargetVersion}
+         overallCompatible={opState.overall_compatible}
+diff --git a/web/apps/operator/src/OperatorViews.tsx b/web/apps/operator/src/OperatorViews.tsx
+index 187579f841ba8a5277f4e1f93b2e79a243d269ed..2f0a2c4688094c01c5c563d2fd8d0a8d1f65f73a 100644
+--- a/web/apps/operator/src/OperatorViews.tsx
++++ b/web/apps/operator/src/OperatorViews.tsx
+@@ -349,7 +349,12 @@ export function OperatorHealthView({
+               <tbody>
+                 {snapshot.operatorState.targets.map((tgt) => (
+                   <tr key={tgt.id}>
+-                    <td data-label="Target">{tgt.name}</td>
++                    <td data-label="Target">
++                      <VStack gap={0}>
++                        <strong>{tgt.name}</strong>
++                        {tgt.detail && <Text size="sm" color="secondary">{tgt.detail}</Text>}
++                      </VStack>
++                    </td>
+                     <td data-label="State">
+                       <StatusInline
+                         tone={
+diff --git a/web/packages/api/src/client-surfaces.ts b/web/packages/api/src/client-surfaces.ts
+index 018989ce6e86d71397d7ce70290cfbbe6872a552..1eeb7083f6e494b86e2f564418f2aab435ecdb53 100644
+--- a/web/packages/api/src/client-surfaces.ts
++++ b/web/packages/api/src/client-surfaces.ts
+@@ -308,7 +308,7 @@ export const surfaceApi = {
+     });
+     return {
+       target_version: str(res.targetVersion ?? res.target_version, body.target_version),
+-      overall_compatible: Boolean(res.overallCompatible ?? res.overall_compatible ?? true),
++      overall_compatible: Boolean(res.overallCompatible ?? res.overall_compatible ?? false),
+       preflight_matrix: recArr(res.preflightMatrix ?? res.preflight_matrix).map(normCompatCheck),
+     };
+   },
+diff --git a/web/packages/api/src/normalize-surfaces.ts b/web/packages/api/src/normalize-surfaces.ts
+index d5724952d2891bbf7b10eaf250d43a5d2a6392f0..9b09d600c4a0694fb8618cf23095d4342ca06a40 100644
+--- a/web/packages/api/src/normalize-surfaces.ts
++++ b/web/packages/api/src/normalize-surfaces.ts
+@@ -32,6 +32,7 @@ import type {
+   ProviderRingSummary,
+   ProviderWorkspaceResponse,
+   ReidentificationRequestEntry,
++  ReleaseCatalogueEntry,
+   RetentionStateSummary,
+   ReviewBucket,
+   ReviewCluster,
+@@ -403,14 +404,30 @@ export function normBackupDrill(raw: RawRecord): BackupDrillRecord {
+   };
+ }
+ 
++export function normReleaseCatalogueEntry(raw: RawRecord): ReleaseCatalogueEntry {
++  return {
++    version: str(raw.version),
++    channel: str(raw.channel),
++    source: str(raw.source),
++    released_at: str(raw.releasedAt ?? raw.released_at),
++    avoid: Boolean(raw.avoid),
++    avoid_reason: str(raw.avoidReason ?? raw.avoid_reason),
++    wire_major: num(raw.wireMajor ?? raw.wire_major),
++    schema_rev: num(raw.schemaRev ?? raw.schema_rev),
++  };
++}
++
+ export function normOperatorState(raw: RawRecord): OperatorStateResponse {
+   return {
+     runtime_config: normOperatorConfig(rec(raw.runtimeConfig ?? raw.runtime_config)),
+     revisions: recArr(raw.revisions).map(normConfigRevision),
+     preflight_matrix: recArr(raw.preflightMatrix ?? raw.preflight_matrix).map(normCompatCheck),
+-    target_version: str(raw.targetVersion ?? raw.target_version, "0.2.0"),
+-    overall_compatible: Boolean(raw.overallCompatible ?? raw.overall_compatible ?? true),
++    target_version: str(raw.targetVersion ?? raw.target_version, ""),
++    overall_compatible: Boolean(raw.overallCompatible ?? raw.overall_compatible ?? false),
+     targets: recArr(raw.targets).map(normTargetHealth),
+     drills: recArr(raw.drills).map(normBackupDrill),
++    available_releases: recArr(raw.availableReleases ?? raw.available_releases).map(
++      normReleaseCatalogueEntry,
++    ),
+   };
+ }
+diff --git a/web/packages/api/src/types-surfaces.ts b/web/packages/api/src/types-surfaces.ts
+index c28a1eb0fde768b6067dcaabafc0ea3a0d66a0a5..72785cd0d23ff1a015ba85673d3276350442ba60 100644
+--- a/web/packages/api/src/types-surfaces.ts
++++ b/web/packages/api/src/types-surfaces.ts
+@@ -312,6 +312,17 @@ export interface BackupDrillRecord {
+   note: string;
+ }
+ 
++export interface ReleaseCatalogueEntry {
++  version: string;
++  channel: string;
++  source: string;
++  released_at: string;
++  avoid: boolean;
++  avoid_reason: string;
++  wire_major: number;
++  schema_rev: number;
++}
++
+ export interface OperatorStateResponse {
+   runtime_config: OperatorRuntimeConfig;
+   revisions: ConfigRevisionEntry[];
+@@ -320,4 +331,5 @@ export interface OperatorStateResponse {
+   overall_compatible: boolean;
+   targets: TargetHealthEntry[];
+   drills: BackupDrillRecord[];
++  available_releases: ReleaseCatalogueEntry[];
+ }
+diff --git a/web/tests/surfaces.test.tsx b/web/tests/surfaces.test.tsx
+index 80a8ab1385878109a46c9ea1cffc7756a7c6e234..90945c2c56efc9029bb7b426429db4944a79c46f 100644
+--- a/web/tests/surfaces.test.tsx
++++ b/web/tests/surfaces.test.tsx
+@@ -200,6 +200,18 @@ function installSurfacesMock() {
+         preflight_matrix: [{ component: "grdr-server", current_version: "1.2.0", target_version: "1.3.0", supported_range: "^1.2", status: "compatible", agreed_capabilities: ["oscal-1.2.3"], warnings: [], remediation: "" }],
+         target_version: "1.3.0",
+         overall_compatible: true,
++        available_releases: [
++          {
++            version: "1.3.0",
++            channel: "broad",
++            source: "mirror",
++            released_at: "2026-11-24T00:00:00Z",
++            avoid: false,
++            avoid_reason: "",
++            wire_major: 1,
++            schema_rev: 1,
++          },
++        ],
+         targets: [{ id: "tgt-ledger", name: "Local SQLite Ledger", tier: 0, kind: "sqlite", status: "healthy", circuit_state: "closed", failure_count: 0, latency_ms: 2, detail: "WAL nominal", last_checked_at: "2026-11-24T00:00:00Z" }],
+         drills: [{ drill_id: "drl-01", kind: "backup", status: "passed", snapshot_digest: "abc123def456", record_count: 42, verified_tables: 6, duration_ms: 14, executed_at: "2026-11-24T00:00:00Z", actor: "system", note: "Baseline drill" }],
+       });
+@@ -282,4 +294,136 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
+       expect(screen.getByText("Signed backup and restore drills")).toBeTruthy();
+     });
+   });
++
++  it("renders fresh empty operator state without seeded target or drills and renders preflight blockers", async () => {
++    window.history.replaceState(null, "", "/upgrades");
++    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
++      const rawUrl = typeof input === "string" ? input : input.toString();
++      const path = rawUrl.split("?")[0];
++      if (path === CONNECT_PATHS.getHealth) {
++        return jsonResp({ status: "ok", version: "0.1.0", storage_mode: { kind: "sqlite", path: "/var/lib/grdr" }, timestamp: "2026-12-01T00:00:00Z" });
++      }
++      if (path === CONNECT_PATHS.getOverview) {
++        return jsonResp({
++          server_status: "ok",
++          total_devices: 2,
++          online_devices: 2,
++          total_agents: 0,
++          total_mcp_servers: 0,
++          active_sessions: 0,
++          pending_approvals: 0,
++          open_findings: 0,
++          open_incidents: 0,
++          kill_switch: { state: "inactive" },
++          tiles: [],
++          setup_steps: [],
++        });
++      }
++      if (path === CONNECT_PATHS.listKeys) return jsonResp({ keys: [] });
++      if (path === CONNECT_PATHS.listAuditEvents) return jsonResp({ entries: [], pageInfo: { totalSizeEstimate: 0 } });
++      if (path === CONNECT_PATHS.getOperatorState) {
++        return jsonResp({
++          runtime_config: { revision_id: "cfg-rev-1", version: 1, capture_level: "metadata-only", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Initial applied operator runtime profile" },
++          revisions: [],
++          preflight_matrix: [],
++          target_version: "",
++          overall_compatible: false,
++          available_releases: [],
++          targets: [],
++          drills: [],
++        });
++      }
++      return jsonResp({ code: "not_found", message: `Unmocked ${path}` }, 404);
++    });
++
++    const emptyView = render(<OperatorApp />);
++    await waitFor(() => {
++      expect(screen.getByText("No releases in server catalogue")).toBeTruthy();
++    });
++    expect(screen.queryByText(/Ready for v/)).toBeNull();
++    expect(screen.queryByText(/0\.2\.0/)).toBeNull();
++    emptyView.unmount();
++
++    vi.restoreAllMocks();
++    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
++      const rawUrl = typeof input === "string" ? input : input.toString();
++      const path = rawUrl.split("?")[0];
++      if (path === CONNECT_PATHS.getHealth) {
++        return jsonResp({ status: "ok", version: "0.1.0", storage_mode: { kind: "sqlite", path: "/var/lib/grdr" }, timestamp: "2026-12-01T00:00:00Z" });
++      }
++      if (path === CONNECT_PATHS.getOverview) {
++        return jsonResp({
++          server_status: "ok",
++          total_devices: 2,
++          online_devices: 2,
++          total_agents: 0,
++          total_mcp_servers: 0,
++          active_sessions: 0,
++          pending_approvals: 0,
++          open_findings: 0,
++          open_incidents: 0,
++          kill_switch: { state: "inactive" },
++          tiles: [],
++          setup_steps: [],
++        });
++      }
++      if (path === CONNECT_PATHS.listKeys) return jsonResp({ keys: [] });
++      if (path === CONNECT_PATHS.listAuditEvents) return jsonResp({ entries: [], pageInfo: { totalSizeEstimate: 0 } });
++      if (path === CONNECT_PATHS.getOperatorState) {
++        return jsonResp({
++          runtime_config: { revision_id: "cfg-rev-1", version: 1, capture_level: "metadata-only", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Initial applied operator runtime profile" },
++          revisions: [],
++          preflight_matrix: [
++            {
++              component: "grdr-server",
++              current_version: "0.1.0",
++              target_version: "0.4.0",
++              supported_range: "[0.0.0, 0.3.0]",
++              status: "incompatible",
++              agreed_capabilities: [],
++              warnings: ["GRDR-COMPAT-0004: direct upgrade 0.1.0 -> 0.4.0 jumps 3 minors"],
++              remediation: "Upgrade to 0.3.0 first, then to 0.4.0.",
++            },
++            {
++              component: "grdr-daemon",
++              current_version: "0.2.0",
++              target_version: "0.4.0",
++              supported_range: "[0.2.0, 0.6.0)",
++              status: "compatible",
++              agreed_capabilities: ["FastpathFloor"],
++              warnings: [],
++              remediation: "1 device (ws-current) on v0.2.0 within supported window.",
++            },
++            {
++              component: "grdr-daemon",
++              current_version: "0.1.0",
++              target_version: "0.4.0",
++              supported_range: "[0.2.0, 0.6.0)",
++              status: "incompatible",
++              agreed_capabilities: [],
++              warnings: ["GRDR-COMPAT-0003: 1 device (ws-legacy): grdr-daemon 0.1.0 is outside [0.2.0, 0.6.0)"],
++              remediation: "Upgrade 1 device (ws-legacy) on v0.1.0 to at least v0.2.0 before upgrading server to v0.4.0.",
++            },
++          ],
++          target_version: "0.4.0",
++          overall_compatible: false,
++          available_releases: [
++            { version: "0.4.0", channel: "broad", source: "offline_bundle", released_at: "2026-12-01T00:00:00Z", avoid: false, avoid_reason: "", wire_major: 1, schema_rev: 1 },
++            { version: "0.3.0", channel: "broad", source: "mirror", released_at: "2026-11-15T00:00:00Z", avoid: false, avoid_reason: "", wire_major: 1, schema_rev: 1 },
++          ],
++          targets: [],
++          drills: [],
++        });
++      }
++      return jsonResp({ code: "not_found", message: `Unmocked ${path}` }, 404);
++    });
++
++    render(<OperatorApp />);
++    await waitFor(() => {
++      expect(screen.getByText("Blocked for v0.4.0")).toBeTruthy();
++      expect(screen.getByText("Upgrade to 0.3.0 first, then to 0.4.0.")).toBeTruthy();
++      expect(screen.getByText(/Upgrade 1 device \(ws-legacy\) on v0\.1\.0 to at least v0\.2\.0/)).toBeTruthy();
++      expect(screen.getByText(/GRDR-COMPAT-0004/)).toBeTruthy();
++    });
++  });
+ });

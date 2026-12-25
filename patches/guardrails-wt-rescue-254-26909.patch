@@ -1,0 +1,3958 @@
+# worktree: F:/guardrails-wt/rescue-254-26909
+# branch: fix/254-one-capture-level-definition-enf-r26909
+# base: 9b5bb7360c3c55ebe33d763c0e8a512225a7339a
+# apply: git checkout 9b5bb7360c3c55ebe33d763c0e8a512225a7339a && git apply --index guardrails-wt-rescue-254-26909.patch
+diff --git a/Cargo.lock b/Cargo.lock
+index dea9b7b261f49c34e930f49866c65d598b92153d..c7d3ab4b956e88865514595a3ea6dfbd48d1d584 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2048,6 +2048,7 @@ version = "0.1.0"
+ dependencies = [
+  "base64",
+  "clap",
++ "grdr-core",
+  "grdr-crypto",
+  "grdr-ipc-os",
+  "grdr-model",
+@@ -2055,6 +2056,7 @@ dependencies = [
+  "grdr-os-service",
+  "grdr-peer-os",
+  "grdr-proto",
++ "grdr-schema",
+  "grdr-wire",
+  "jiff 1.1.0",
+  "reqwest",
+diff --git a/contracts/proto/grdr/api/inventory/v1alpha1/inventory.proto b/contracts/proto/grdr/api/inventory/v1alpha1/inventory.proto
+index bec82c123115e16b71e9e78ccab65f00a06c2437..3e7ace48845777f9aae99c8e4e26e783580523e5 100644
+--- a/contracts/proto/grdr/api/inventory/v1alpha1/inventory.proto
++++ b/contracts/proto/grdr/api/inventory/v1alpha1/inventory.proto
+@@ -186,6 +186,8 @@ message DeviceCheckinResponse {
+   string server_time = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+   // Trusted Ed25519 public keys for local signature verification.
+   repeated grdr.common.v1alpha1.TrustedKeyInfo trusted_keys = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // The organisation's effective upload ceiling after advance notice.
++  string capture_level = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+   reserved 900 to 999;
+ }
+ 
+diff --git a/contracts/proto/grdr/api/surfaces/v1alpha1/surfaces.proto b/contracts/proto/grdr/api/surfaces/v1alpha1/surfaces.proto
+index fce19a90bddc6c28b411466323faeeb10800bcb4..9a0f0c7988df39954d8dd7630e163cb1be2f63de 100644
+--- a/contracts/proto/grdr/api/surfaces/v1alpha1/surfaces.proto
++++ b/contracts/proto/grdr/api/surfaces/v1alpha1/surfaces.proto
+@@ -236,6 +236,10 @@ message RetentionStateSummary {
+   repeated string legal_basis = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+   // Field conflict_note.
+   string conflict_note = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Effective capture level.
++  string capture_level = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
++  // Accepted capture levels from least to most permissive.
++  repeated string capture_levels = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+   reserved 900 to 999;
+ }
+ 
+diff --git a/crates/grdr-comply/src/exports.rs b/crates/grdr-comply/src/exports.rs
+index e5523a9e2c4466ccda51fd286b2e65540b318fb6..60454bcaae9f657dce2bd0ed0b9a956abfb0ddaa 100644
+--- a/crates/grdr-comply/src/exports.rs
++++ b/crates/grdr-comply/src/exports.rs
+@@ -63,8 +63,8 @@ pub fn default_privacy_doc_config(
+     let policy = resolve_default_retention(organisation, profile)?;
+     let sched = schedule_capture_change(
+         profile,
+-        CaptureLevel::MetadataOnly,
+-        CaptureLevel::MetadataAndSignals,
++        CaptureLevel::Metadata,
++        CaptureLevel::RedactedArguments,
+         now,
+     )?;
+     let effective_change_notice = match sched.schedule {
+@@ -132,7 +132,7 @@ pub fn render_compliance_artifact(
+     let doc_cfg = default_privacy_doc_config(
+         organisation,
+         PrivacyCeilingProfile::WorksCouncil,
+-        "metadata-only",
++        CaptureLevel::default().as_str(),
+         DEFAULT_PRIVACY_CONTACT,
+         now,
+     )?;
+diff --git a/crates/grdr-comply/src/privacy_floor.rs b/crates/grdr-comply/src/privacy_floor.rs
+index 9889b7f7799fc9bf627ea7d352a08a9473e0d280..2b2211c4377a46f0fa25717911ee3c014845d46e 100644
+--- a/crates/grdr-comply/src/privacy_floor.rs
++++ b/crates/grdr-comply/src/privacy_floor.rs
+@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
+ 
+ use grdr_crypto::{SigningKeypair, verify_bytes};
+ use grdr_model::{IdentityMode, KeyPurpose, TrustedKeyInfo};
++pub use grdr_schema::capture::CaptureLevel;
+ use jiff::Timestamp;
+ use serde::{Deserialize, Serialize};
+ 
+@@ -24,14 +25,6 @@ pub enum PrivacyLayerKind {
+     Operator,
+ }
+ 
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+-#[serde(rename_all = "kebab-case")]
+-pub enum CaptureLevel {
+-    MetadataOnly,
+-    MetadataAndSignals,
+-    ContentGrantOnly,
+-}
+-
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+ pub enum UserRiskScoringState {
+diff --git a/crates/grdr-comply/tests/privacy_and_regulatory.rs b/crates/grdr-comply/tests/privacy_and_regulatory.rs
+index 1fcf4c5b2c67a1e119ec80bea59a01e6db50e878..748751e46d03e53d4319f5b43be592fbdf4fa29e 100644
+--- a/crates/grdr-comply/tests/privacy_and_regulatory.rs
++++ b/crates/grdr-comply/tests/privacy_and_regulatory.rs
+@@ -145,7 +145,7 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
+     let mut device = PrivacyArtefact {
+         layer: PrivacyLayerKind::DeviceFloor,
+         organisation: "org-wc".into(),
+-        capture_level: CaptureLevel::MetadataAndSignals,
++        capture_level: CaptureLevel::RedactedArguments,
+         profile: PrivacyCeilingProfile::WorksCouncil,
+         identity_mode: IdentityMode::Pseudonymous,
+         user_risk_scoring: UserRiskScoringState::Disabled,
+@@ -167,7 +167,7 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
+ 
+     let mut narrowing_operator = device.clone();
+     narrowing_operator.layer = PrivacyLayerKind::Operator;
+-    narrowing_operator.capture_level = CaptureLevel::MetadataOnly;
++    narrowing_operator.capture_level = CaptureLevel::Metadata;
+     narrowing_operator
+         .exclusions
+         .repositories
+@@ -182,7 +182,7 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
+     );
+     assert!(eff.is_ok());
+     if let Ok(resolved) = eff {
+-        assert_eq!(resolved.capture_level, CaptureLevel::MetadataOnly);
++        assert_eq!(resolved.capture_level, CaptureLevel::Metadata);
+         assert!(
+             resolved
+                 .exclusions
+@@ -193,7 +193,7 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
+ 
+     // Operator attempting to widen capture level is rejected (SR-26 strict narrowing).
+     let mut widening_operator = narrowing_operator.clone();
+-    widening_operator.capture_level = CaptureLevel::ContentGrantOnly;
++    widening_operator.capture_level = CaptureLevel::RedactedContent;
+     assert!(sign_privacy_artefact(&parent_kp, &mut widening_operator).is_ok());
+     assert!(matches!(
+         verify_and_enforce_privacy_hierarchy(
+@@ -222,8 +222,8 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
+     let t0 = ts(1_700_000_000);
+     let std_up = schedule_capture_change(
+         PrivacyCeilingProfile::Standard,
+-        CaptureLevel::MetadataOnly,
+-        CaptureLevel::MetadataAndSignals,
++        CaptureLevel::Metadata,
++        CaptureLevel::RedactedArguments,
+         t0,
+     );
+     assert!(matches!(
+@@ -232,8 +232,8 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
+     ));
+     let wc_up = schedule_capture_change(
+         PrivacyCeilingProfile::WorksCouncil,
+-        CaptureLevel::MetadataOnly,
+-        CaptureLevel::MetadataAndSignals,
++        CaptureLevel::Metadata,
++        CaptureLevel::RedactedArguments,
+         t0,
+     );
+     assert!(matches!(
+@@ -245,8 +245,8 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
+     ));
+     let down = schedule_capture_change(
+         PrivacyCeilingProfile::WorksCouncil,
+-        CaptureLevel::MetadataAndSignals,
+-        CaptureLevel::MetadataOnly,
++        CaptureLevel::RedactedArguments,
++        CaptureLevel::Metadata,
+         t0,
+     );
+     assert!(matches!(
+@@ -1053,7 +1053,7 @@ fn adversarial_security_hardening_invariants_hold() {
+     let mut bad_root = PrivacyArtefact {
+         layer: PrivacyLayerKind::Org,
+         organisation: "org-a".into(),
+-        capture_level: CaptureLevel::MetadataOnly,
++        capture_level: CaptureLevel::Metadata,
+         profile: PrivacyCeilingProfile::WorksCouncil,
+         identity_mode: IdentityMode::Pseudonymous,
+         user_risk_scoring: UserRiskScoringState::Disabled,
+@@ -1084,8 +1084,8 @@ fn adversarial_security_hardening_invariants_hold() {
+     assert!(
+         schedule_capture_change(
+             PrivacyCeilingProfile::Standard,
+-            CaptureLevel::MetadataOnly,
+-            CaptureLevel::MetadataAndSignals,
++            CaptureLevel::Metadata,
++            CaptureLevel::RedactedArguments,
+             Timestamp::MAX,
+         )
+         .is_err()
+diff --git a/crates/grdr-core/README.md b/crates/grdr-core/README.md
+index 8cf40a23bcd1329142e2cc9cc7c50cbad10b500e..8c917c4fea822570af9a61ea417f333256526d1e 100644
+--- a/crates/grdr-core/README.md
++++ b/crates/grdr-core/README.md
+@@ -13,6 +13,7 @@ The evaluation engine program (`grdr-engine`), the `grdr` command line (offline
+ - **Detect** (`detect`): runs detection rules written in a Sigma-like YAML form, checks pack signatures and handles the kill switch.
+ - **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left) and applies session rules.
+ - **Audit** (`audit`): hash commitments and hash trees (Merkle trees, which let you prove one record belongs to a log without showing the rest) for the tamper-evident log.
++- Applies the same field classifications and capture level to endpoint uploads and server ingest.
+ - **Compile** (`compile`): builds the small floor table that [`grdr-fastpath`](../grdr-fastpath/) checks when the engine is unreachable.
+ 
+ ## Use it
+diff --git a/crates/grdr-core/src/analyze/content.rs b/crates/grdr-core/src/analyze/content.rs
+index 9410dd45d4670b8eb419604239b98329c6074f52..c58c9b9a9ee1bc0b871458eb358fdc4873b90985 100644
+--- a/crates/grdr-core/src/analyze/content.rs
++++ b/crates/grdr-core/src/analyze/content.rs
+@@ -14,6 +14,9 @@ use crate::analyze::types::{AnalyzeFact, AnalyzeLimits, FactOriginTag, Span};
+ 
+ pub use crate::analyze::content_rules::{iban_valid, luhn_valid};
+ 
++const REDACTION_PREFIX: &str = "[REDACTED:";
++const REDACTION_SUFFIX: &str = ":redacted]";
++
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+ #[serde(rename_all = "kebab-case")]
+ pub enum FindingDetectorKind {
+@@ -173,6 +176,21 @@ pub fn redact_sensitive_text(raw: &str) -> String {
+     redact_sensitive_text_internal(raw, None)
+ }
+ 
++pub(crate) fn has_redaction_marker(text: &str) -> bool {
++    text.split(REDACTION_PREFIX).skip(1).any(|fragment| {
++        fragment
++            .split_once(REDACTION_SUFFIX)
++            .is_some_and(|(label, _)| {
++                !label.is_empty()
++                    && label.bytes().all(|byte| {
++                        byte.is_ascii_lowercase()
++                            || byte.is_ascii_digit()
++                            || matches!(byte, b'.' | b'_' | b'-')
++                    })
++            })
++    })
++}
++
+ /// Redacts deterministic secret and PII spans across chunk boundaries without leaking digest prefixes.
+ #[must_use]
+ pub fn redact_sensitive_text_with_key(raw: &str, hmac_key: &[u8]) -> String {
+@@ -201,7 +219,7 @@ fn redact_sensitive_text_internal(raw: &str, hmac_key: Option<&[u8]>) -> String
+         if let Some(chunk) = raw.as_bytes().get(start_off..end_off)
+             && scan_layer_bytes(chunk, start_off, 0, hmac_key, &mut matches, &mut facts).is_err()
+         {
+-            return "[REDACTED:content.catalog_unavailable:redacted]".into();
++            return format!("{REDACTION_PREFIX}content.catalog_unavailable{REDACTION_SUFFIX}");
+         }
+         if end_off >= raw.len() {
+             break;
+@@ -228,7 +246,7 @@ fn redact_sensitive_text_internal(raw: &str, hmac_key: Option<&[u8]>) -> String
+         if let Some(prefix) = raw.get(cursor..start) {
+             out.push_str(prefix);
+         }
+-        out.push_str(&format!("[REDACTED:{label}:redacted]"));
++        out.push_str(&format!("{REDACTION_PREFIX}{label}{REDACTION_SUFFIX}"));
+         cursor = end;
+     }
+     if let Some(tail) = raw.get(cursor..) {
+diff --git a/crates/grdr-core/src/capture.rs b/crates/grdr-core/src/capture.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..33407423265a0e48661ee861b36c6c7e0e2c8880
+--- /dev/null
++++ b/crates/grdr-core/src/capture.rs
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Capture filtering shared by endpoint upload and server ingest.
++
++use std::collections::BTreeMap;
++
++use grdr_model::error::CODE_INVALID_INPUT;
++use grdr_model::{ActionAttempt, CodedError, DecisionReceipt};
++use grdr_schema::CommitmentClass;
++use grdr_schema::capture::{CaptureDisposition, CaptureLevel};
++use grdr_schema::registry::find_field;
++use serde::{Serialize, de::DeserializeOwned};
++use serde_json::Value;
++
++use crate::analyze::content::{has_redaction_marker, redact_sensitive_text};
++
++const ATTEMPT: &str = "grdr.common.v1alpha1.ActionAttempt";
++const RECEIPT: &str = "grdr.common.v1alpha1.DecisionReceipt";
++const SECONDARY: &str = "grdr.common.v1alpha1.SecondaryAction";
++
++#[derive(Clone, Copy)]
++pub enum CaptureSource {
++    Endpoint,
++    Ingest,
++}
++
++pub struct Captured<T> {
++    pub metadata: T,
++    pub content: BTreeMap<String, String>,
++}
++
++/// Projects an attempt into its session view plus the content allowed for its sink.
++pub fn capture_attempt(
++    attempt: &ActionAttempt,
++    level: CaptureLevel,
++    source: CaptureSource,
++) -> Result<Captured<ActionAttempt>, CodedError> {
++    capture(attempt, ATTEMPT, level, source)
++}
++
++/// A receipt signature covers the original target. Verify it before filtering.
++pub fn capture_receipt(
++    receipt: &DecisionReceipt,
++    level: CaptureLevel,
++    source: CaptureSource,
++) -> Result<Captured<DecisionReceipt>, CodedError> {
++    capture(receipt, RECEIPT, level, source)
++}
++
++impl<T: Serialize + DeserializeOwned> Captured<T> {
++    /// Combines the two projections for transport to a sink that enforces capture.
++    pub fn into_upload(self) -> Result<T, CodedError> {
++        if self.content.is_empty() {
++            return Ok(self.metadata);
++        }
++        let mut value = serde_json::to_value(self.metadata).map_err(|_| invalid_record())?;
++        for (path, text) in self.content {
++            let field = value.pointer_mut(&path).ok_or_else(invalid_record)?;
++            *field = Value::String(text);
++        }
++        serde_json::from_value(value).map_err(|_| invalid_record())
++    }
++}
++
++fn capture<T: Serialize + DeserializeOwned>(
++    record: &T,
++    message: &str,
++    level: CaptureLevel,
++    source: CaptureSource,
++) -> Result<Captured<T>, CodedError> {
++    let mut metadata = serde_json::to_value(record).map_err(|_| invalid_record())?;
++    let mut content = BTreeMap::new();
++    project_fields(&mut metadata, message, "", level, source, &mut content)?;
++    let metadata = serde_json::from_value(metadata).map_err(|_| invalid_record())?;
++    Ok(Captured { metadata, content })
++}
++
++fn project_fields(
++    record: &mut Value,
++    message: &str,
++    pointer: &str,
++    level: CaptureLevel,
++    source: CaptureSource,
++    content: &mut BTreeMap<String, String>,
++) -> Result<(), CodedError> {
++    let fields = record.as_object_mut().ok_or_else(invalid_record)?;
++    for (name, value) in fields {
++        let schema_path = format!("{message}.{name}");
++        let class = find_field(&schema_path)
++            .map(|field| field.commitment_class)
++            .ok_or_else(invalid_record)?;
++        let path = format!("{pointer}/{name}");
++        if message == ATTEMPT && name == "secondary_actions" {
++            let actions = value.as_array_mut().ok_or_else(invalid_record)?;
++            for (index, action) in actions.iter_mut().enumerate() {
++                project_fields(
++                    action,
++                    SECONDARY,
++                    &format!("{path}/{index}"),
++                    level,
++                    source,
++                    content,
++                )?;
++            }
++        } else if matches!(
++            class,
++            CommitmentClass::ContentArgument | CommitmentClass::ContentBody
++        ) {
++            let text = value.as_str().ok_or_else(invalid_record)?;
++            if let Some(clean) = capture_text(text, level.spec().for_class(class), source) {
++                content.insert(path, clean);
++            }
++            *value = Value::String(String::new());
++        } else if value.is_array() || value.is_object() {
++            return Err(invalid_record());
++        }
++    }
++    Ok(())
++}
++
++fn capture_text(
++    text: &str,
++    disposition: CaptureDisposition,
++    source: CaptureSource,
++) -> Option<String> {
++    if text.is_empty() {
++        return None;
++    }
++    match disposition {
++        CaptureDisposition::Full => Some(redact_sensitive_text(text)),
++        CaptureDisposition::Redacted => {
++            let clean = redact_sensitive_text(text);
++            match source {
++                CaptureSource::Endpoint if has_redaction_marker(&clean) => Some(clean),
++                CaptureSource::Ingest if clean == text && has_redaction_marker(text) => Some(clean),
++                _ => None,
++            }
++        }
++        CaptureDisposition::Withheld
++        | CaptureDisposition::DigestOnly
++        | CaptureDisposition::Pseudonymous => None,
++    }
++}
++
++fn invalid_record() -> CodedError {
++    CodedError::new(
++        CODE_INVALID_INPUT,
++        "The event does not match the registered capture schema.",
++        "Send an event matching the supported batch schema.",
++    )
++}
+diff --git a/crates/grdr-core/src/lib.rs b/crates/grdr-core/src/lib.rs
+index 070716b7b92266aeb5ef229b185eca6d723c5685..88d899435b20e6832729ebb441cbc2b1bcc3b7e4 100644
+--- a/crates/grdr-core/src/lib.rs
++++ b/crates/grdr-core/src/lib.rs
+@@ -4,6 +4,7 @@
+ 
+ pub mod analyze;
+ pub mod audit;
++pub mod capture;
+ pub mod compile;
+ pub mod detect;
+ pub mod discover;
+diff --git a/crates/grdr-lake/src/store.rs b/crates/grdr-lake/src/store.rs
+index 498741dfac1fbecc519af95929fc69dbbf8211ce..12bcdc9e52a7d2a14b9ebb5a3c41938341082cc9 100644
+--- a/crates/grdr-lake/src/store.rs
++++ b/crates/grdr-lake/src/store.rs
+@@ -205,6 +205,26 @@ impl<B: BlobPort> LakeStore<B> {
+         verify_manifest_chain_conn(&conn, ctx, trusted_pubkeys)
+     }
+ 
++    /// Seal a record outside the column store under the same erasable session key.
++    pub fn seal_session_content(
++        &self,
++        ctx: &SingleCtx,
++        session: &str,
++        record: &str,
++        content: &BTreeMap<String, String>,
++        now_ms: i64,
++    ) -> Result<BTreeMap<String, String>, CodedError> {
++        if content.is_empty() {
++            return Ok(BTreeMap::new());
++        }
++        let conn = self.lock_cat()?;
++        let org = ctx.organisation_id();
++        match ensure_session_key(&conn, &self.org_kek, org, session, now_ms)? {
++            SessionKeyLookup::Active(key) => seal_content_fields(&key, org, record, content),
++            SessionKeyLookup::Destroyed | SessionKeyLookup::Missing => Ok(BTreeMap::new()),
++        }
++    }
++
+     #[cfg(test)]
+     pub(crate) fn org_kek(&self) -> &AeadKey {
+         &self.org_kek
+diff --git a/crates/grdr-model/src/api.rs b/crates/grdr-model/src/api.rs
+index 1cb90032a16cf78afcc3cb5661213b81723ebe07..fd4f76ee77ace9965cb27807f8773ee5cbfc6f71 100644
+--- a/crates/grdr-model/src/api.rs
++++ b/crates/grdr-model/src/api.rs
+@@ -240,6 +240,8 @@ pub struct SignedFloorBundle {
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct DeviceCheckinResponse {
++    #[serde(default)]
++    pub capture_level: grdr_schema::capture::CaptureLevel,
+     pub device: Device,
+     pub packs: Vec<PolicyPack>,
+     pub grants: Vec<crate::policy::Grant>,
+diff --git a/crates/grdr-proto/descriptors/proto.binpb b/crates/grdr-proto/descriptors/proto.binpb
+index aa32f7f9007b80d63c5dbbae49db557f20aa7988..d34d08fedb7e80091b25167a078c463552fdaeea 100644
+GIT binary patch
+delta 59358
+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
+T2Hk_Qc>tua@W5bKVfMto4a&>I
+
+delta 80
+zcmV-W0I&a=^bEkG39wSa44+2|D`#?KaxY<UX_s-^0wc46!iWq3n6nGdkpZ*E&`1@x
+m??C|<O#;7jw+W8{gbo7T1GkTz0o4Jwyq^J7DYpex0u|+0SRj`G
+
+diff --git a/crates/grdr-proto/src/api/inventory.rs b/crates/grdr-proto/src/api/inventory.rs
+index ac63e9843d80bf0c823fd98f893e84f2df4509c3..c092205c7f4538fb4485bfa3285256cb64924b33 100644
+--- a/crates/grdr-proto/src/api/inventory.rs
++++ b/crates/grdr-proto/src/api/inventory.rs
+@@ -222,6 +222,9 @@ pub struct DeviceCheckinResponse {
+     #[prost(message, repeated, tag = "6")]
+     #[serde(alias = "trusted_keys")]
+     pub trusted_keys: Vec<TrustedKeyInfo>,
++    #[prost(string, tag = "7")]
++    #[serde(alias = "capture_level")]
++    pub capture_level: String,
+ }
+ 
+ #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+diff --git a/crates/grdr-proto/src/api/surfaces_comply.rs b/crates/grdr-proto/src/api/surfaces_comply.rs
+index af47b26e9f471eddd659b3f9b0a4a986ba98b038..fd2267a0ab55a3884052961a4a55c0145867f33a 100644
+--- a/crates/grdr-proto/src/api/surfaces_comply.rs
++++ b/crates/grdr-proto/src/api/surfaces_comply.rs
+@@ -87,6 +87,12 @@ pub struct RetentionStateSummary {
+     #[prost(string, tag = "11")]
+     #[serde(alias = "conflict_note")]
+     pub conflict_note: String,
++    #[prost(string, tag = "12")]
++    #[serde(alias = "capture_level")]
++    pub capture_level: String,
++    #[prost(string, repeated, tag = "13")]
++    #[serde(alias = "capture_levels")]
++    pub capture_levels: Vec<String>,
+ }
+ 
+ #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+diff --git a/crates/grdr-proto/src/canonical/common_types.rs b/crates/grdr-proto/src/canonical/common_types.rs
+index c139e6382aa5db2e287afc46906988a380964db0..6f3b8156c07d654ba63c10ba516860eb349126cc 100644
+--- a/crates/grdr-proto/src/canonical/common_types.rs
++++ b/crates/grdr-proto/src/canonical/common_types.rs
+@@ -41,22 +41,66 @@ proto_enum_codec!(Lane, lane_serde, [
+     Lane::Local => "LANE_LOCAL" | "local",
+ ]);
+ 
+-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+-#[repr(i32)]
+-pub enum CaptureLevel {
+-    Unspecified = 0,
+-    Metadata = 1,
+-    RedactedArguments = 2,
+-    RedactedContent = 3,
+-    FullContent = 4,
++pub mod capture_level_serde {
++    use std::sync::OnceLock;
++
++    use serde::{Deserializer, Serializer};
++
++    use crate::descriptor::{EnumDescriptor, load_embedded_descriptor_set};
++    use crate::serde_proto::{ProtoEnumCodec, deserialize_enum, serialize_enum};
++
++    const PREFIX: &str = "CAPTURE_LEVEL_";
++    static DESCRIPTOR: OnceLock<Option<EnumDescriptor>> = OnceLock::new();
++
++    struct CaptureWire;
++
++    impl ProtoEnumCodec for CaptureWire {
++        fn to_proto_str(number: i32) -> Option<&'static str> {
++            let descriptor = capture_descriptor()?;
++            descriptor
++                .values
++                .iter()
++                .find(|value| value.number == number)
++                .map(|value| value.name.as_str())
++        }
++
++        fn from_proto_str(raw: &str) -> Option<i32> {
++            let name = raw.trim().to_ascii_uppercase().replace(['-', '.'], "_");
++            let descriptor = capture_descriptor()?;
++            descriptor
++                .values
++                .iter()
++                .find(|value| {
++                    value.name == name
++                        || (value.number != 0
++                            && value.name.strip_prefix(PREFIX) == Some(name.as_str()))
++                })
++                .map(|value| value.number)
++        }
++    }
++
++    fn capture_descriptor() -> Option<&'static EnumDescriptor> {
++        DESCRIPTOR
++            .get_or_init(|| {
++                load_embedded_descriptor_set()
++                    .ok()?
++                    .files
++                    .into_iter()
++                    .filter(|file| file.package == "grdr.common.v1alpha1")
++                    .flat_map(|file| file.enums)
++                    .find(|descriptor| descriptor.name == "CaptureLevel")
++            })
++            .as_ref()
++    }
++
++    pub fn serialize<S: Serializer>(value: &i32, serializer: S) -> Result<S::Ok, S::Error> {
++        serialize_enum::<CaptureWire, S>(value, serializer)
++    }
++
++    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
++        deserialize_enum::<CaptureWire, D>(deserializer)
++    }
+ }
+-proto_enum_codec!(CaptureLevel, capture_level_serde, [
+-    CaptureLevel::Unspecified => "CAPTURE_LEVEL_UNSPECIFIED",
+-    CaptureLevel::Metadata => "CAPTURE_LEVEL_METADATA" | "metadata",
+-    CaptureLevel::RedactedArguments => "CAPTURE_LEVEL_REDACTED_ARGUMENTS" | "redacted_arguments",
+-    CaptureLevel::RedactedContent => "CAPTURE_LEVEL_REDACTED_CONTENT" | "redacted_content",
+-    CaptureLevel::FullContent => "CAPTURE_LEVEL_FULL_CONTENT" | "full_content",
+-]);
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+ #[repr(i32)]
+diff --git a/crates/grdr-schema-lint/src/codegen.rs b/crates/grdr-schema-lint/src/codegen.rs
+index bf9e7520b042605013625c01f3b317c362810743..fe8f96262eb5db11674f621a2c9e2f4926ef7f99 100644
+--- a/crates/grdr-schema-lint/src/codegen.rs
++++ b/crates/grdr-schema-lint/src/codegen.rs
+@@ -9,10 +9,14 @@ use std::path::Path;
+ use serde::{Deserialize, Serialize};
+ 
+ use crate::LintError;
+-use crate::capture_toml::{CaptureConfig, CaptureLevelRow, ReclassKind, ReclassificationEntry};
++use crate::capture_toml::{CaptureConfig, ReclassificationEntry};
++
++#[path = "codegen_capture_level.rs"]
++mod capture_level;
+ use crate::descriptor_env::ResolvedSchemaContext;
+ use crate::io_safe::sync_selected_targets;
+ use crate::schema_compare::FieldSnapshot;
++pub use capture_level::generate_capture_rs;
+ 
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct GeneratedRegistryDoc {
+@@ -183,261 +187,20 @@ pub fn generate_registry_rs(ctx: &ResolvedSchemaContext) -> Result<String, LintE
+         out,
+         "pub fn find_field(path: &str) -> Option<&'static RegistryFieldSpec> {{"
+     );
++    let _ = writeln!(out, "    REGISTERED_FIELDS");
+     let _ = writeln!(
+         out,
+-        "    REGISTERED_FIELDS.iter().find(|entry| entry.path == path)"
+-    );
+-    let _ = writeln!(out, "}}");
+-    Ok(out)
+-}
+-
+-pub fn generate_capture_rs(
+-    capture: &CaptureConfig,
+-    reclass: &[ReclassificationEntry],
+-) -> Result<String, LintError> {
+-    if capture.levels.is_empty() {
+-        return Err(LintError::CaptureOrCodegenViolation {
+-            target: "crates/grdr-schema/capture.toml".into(),
+-            detail: "cannot generate capture.rs from empty capture levels".into(),
+-        });
+-    }
+-    check_safe_ident(&capture.schema, "CAPTURE_SCHEMA_VERSION")?;
+-    check_safe_ident(&capture.default_level, "DEFAULT_CAPTURE_LEVEL")?;
+-    for lvl in &capture.levels {
+-        check_safe_ident(&lvl.name, "capture.level.name")?;
+-    }
+-    for entry in reclass {
+-        check_safe_ident(&entry.rfc, "reclass.rfc")?;
+-        check_safe_ident(&entry.target, "reclass.target")?;
+-        check_safe_ident(&entry.from, "reclass.from")?;
+-        check_safe_ident(&entry.to, "reclass.to")?;
+-        if let Some(ref succ) = entry.successor {
+-            check_safe_ident(succ, "reclass.successor")?;
+-        }
+-    }
+-    let default_spec = capture
+-        .levels
+-        .iter()
+-        .find(|lvl| lvl.name == capture.default_level)
+-        .ok_or_else(|| LintError::CaptureOrCodegenViolation {
+-            target: "crates/grdr-schema/capture.toml".into(),
+-            detail: format!(
+-                "default capture level `{}` not found",
+-                capture.default_level
+-            ),
+-        })?;
+-
+-    let mut out = String::new();
+-    write_generated_header(&mut out);
+-    let _ = writeln!(out);
+-    let _ = writeln!(out, "use crate::CommitmentClass;");
+-    let _ = writeln!(out);
+-    let _ = writeln!(
+-        out,
+-        "pub const CAPTURE_SCHEMA_VERSION: &str = {:?};",
+-        capture.schema
+-    );
+-    let _ = writeln!(
+-        out,
+-        "pub const DEFAULT_CAPTURE_LEVEL: &str = {:?};",
+-        capture.default_level
+-    );
+-    let _ = writeln!(out);
+-    let _ = writeln!(
+-        out,
+-        "#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]"
+-    );
+-    let _ = writeln!(out, "pub enum CaptureDisposition {{");
+-    let _ = writeln!(out, "    Withheld,");
+-    let _ = writeln!(out, "    Redacted,");
+-    let _ = writeln!(out, "    DigestOnly,");
+-    let _ = writeln!(out, "    Pseudonymous,");
+-    let _ = writeln!(out, "    Full,");
+-    let _ = writeln!(out, "}}");
+-    let _ = writeln!(out);
+-    let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
+-    let _ = writeln!(out, "pub enum ReclassHoldKind {{");
+-    let _ = writeln!(out, "    Field,");
+-    let _ = writeln!(out, "    Level,");
+-    let _ = writeln!(out, "}}");
+-    let _ = writeln!(out);
+-    let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
+-    let _ = writeln!(out, "pub struct CaptureLevelSpec {{");
+-    let _ = writeln!(out, "    pub name: &'static str,");
+-    let _ = writeln!(out, "    pub rank: u8,");
+-    let _ = writeln!(out, "    pub structural: CaptureDisposition,");
+-    let _ = writeln!(out, "    pub derived: CaptureDisposition,");
+-    let _ = writeln!(out, "    pub identifier: CaptureDisposition,");
+-    let _ = writeln!(out, "    pub content_argument: CaptureDisposition,");
+-    let _ = writeln!(out, "    pub content_body: CaptureDisposition,");
+-    let _ = writeln!(out, "}}");
+-    let _ = writeln!(out);
+-    let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
+-    let _ = writeln!(out, "pub struct PendingReclassificationHold {{");
+-    let _ = writeln!(out, "    pub kind: ReclassHoldKind,");
+-    let _ = writeln!(out, "    pub rfc: &'static str,");
+-    let _ = writeln!(out, "    pub target: &'static str,");
+-    let _ = writeln!(out, "    pub successor: Option<&'static str>,");
+-    let _ = writeln!(out, "    pub from_disposition: &'static str,");
+-    let _ = writeln!(out, "    pub to_disposition: &'static str,");
+-    let _ = writeln!(out, "    pub from_sealable: Option<bool>,");
+-    let _ = writeln!(out, "}}");
+-    let _ = writeln!(out);
+-    let _ = writeln!(out, "pub const CAPTURE_LEVELS: &[CaptureLevelSpec] = &[");
+-    for lvl in &capture.levels {
+-        write_capture_level_spec(&mut out, lvl, "    ")?;
+-        let _ = writeln!(out, ",");
+-    }
+-    let _ = writeln!(out, "];");
+-    let _ = writeln!(out);
+-    let holds: Vec<&ReclassificationEntry> = reclass
+-        .iter()
+-        .filter(|r| matches!(r.kind, ReclassKind::Field | ReclassKind::Level))
+-        .collect();
+-    if holds.is_empty() {
+-        let _ = writeln!(
+-            out,
+-            "pub const RECLASSIFICATION_HOLDS: &[PendingReclassificationHold] = &[];"
+-        );
+-    } else {
+-        let _ = writeln!(
+-            out,
+-            "pub const RECLASSIFICATION_HOLDS: &[PendingReclassificationHold] = &["
+-        );
+-        for entry in holds {
+-            let kind_expr = match entry.kind {
+-                ReclassKind::Field => "ReclassHoldKind::Field",
+-                _ => "ReclassHoldKind::Level",
+-            };
+-            let _ = writeln!(out, "    PendingReclassificationHold {{");
+-            let _ = writeln!(out, "        kind: {kind_expr},");
+-            let _ = writeln!(out, "        rfc: {:?},", entry.rfc);
+-            let _ = writeln!(out, "        target: {:?},", entry.target);
+-            match entry.successor {
+-                Some(ref s) => {
+-                    let _ = writeln!(out, "        successor: Some({:?}),", s);
+-                }
+-                None => {
+-                    let _ = writeln!(out, "        successor: None,");
+-                }
+-            }
+-            let _ = writeln!(out, "        from_disposition: {:?},", entry.from);
+-            let _ = writeln!(out, "        to_disposition: {:?},", entry.to);
+-            let _ = writeln!(out, "        from_sealable: {:?},", entry.from_sealable);
+-            let _ = writeln!(out, "    }},");
+-        }
+-        let _ = writeln!(out, "];");
+-    }
+-    let _ = writeln!(out);
+-    let _ = writeln!(out, "impl CaptureLevelSpec {{");
+-    let _ = writeln!(
+-        out,
+-        "    pub const fn for_class(&self, class: CommitmentClass) -> CaptureDisposition {{"
+-    );
+-    let _ = writeln!(out, "        match class {{");
+-    let _ = writeln!(
+-        out,
+-        "            CommitmentClass::Structural => self.structural,"
+-    );
+-    let _ = writeln!(out, "            CommitmentClass::Derived => self.derived,");
+-    let _ = writeln!(
+-        out,
+-        "            CommitmentClass::Identifier => self.identifier,"
++        "        .binary_search_by_key(&path, |entry| entry.path)"
+     );
++    let _ = writeln!(out, "        .ok()");
+     let _ = writeln!(
+         out,
+-        "            CommitmentClass::ContentArgument => self.content_argument,"
++        "        .and_then(|index| REGISTERED_FIELDS.get(index))"
+     );
+-    let _ = writeln!(
+-        out,
+-        "            CommitmentClass::ContentBody => self.content_body,"
+-    );
+-    let _ = writeln!(out, "        }}");
+-    let _ = writeln!(out, "    }}");
+-    let _ = writeln!(out, "}}");
+-    let _ = writeln!(out);
+-    let _ = writeln!(
+-        out,
+-        "pub fn find_capture_level(name: &str) -> Option<&'static CaptureLevelSpec> {{"
+-    );
+-    let _ = writeln!(
+-        out,
+-        "    CAPTURE_LEVELS.iter().find(|lvl| lvl.name == name)"
+-    );
+-    let _ = writeln!(out, "}}");
+-    let _ = writeln!(out);
+-    let _ = writeln!(
+-        out,
+-        "pub fn has_reclassification_hold(target: &str) -> bool {{"
+-    );
+-    let _ = writeln!(out, "    RECLASSIFICATION_HOLDS");
+-    let _ = writeln!(out, "        .iter()");
+-    let _ = writeln!(
+-        out,
+-        "        .any(|hold| hold.target == target || hold.successor == Some(target))"
+-    );
+-    let _ = writeln!(out, "}}");
+-    let _ = writeln!(out);
+-    let _ = write!(
+-        out,
+-        "pub const DEFAULT_CAPTURE_LEVEL_SPEC: CaptureLevelSpec = "
+-    );
+-    write_capture_level_spec(&mut out, default_spec, "")?;
+-    let _ = writeln!(out, ";");
+-    let _ = writeln!(out);
+-    let _ = writeln!(
+-        out,
+-        "pub fn default_capture_level() -> &'static CaptureLevelSpec {{"
+-    );
+-    let _ = writeln!(
+-        out,
+-        "    match find_capture_level(DEFAULT_CAPTURE_LEVEL) {{"
+-    );
+-    let _ = writeln!(out, "        Some(spec) => spec,");
+-    let _ = writeln!(out, "        None => &DEFAULT_CAPTURE_LEVEL_SPEC,");
+-    let _ = writeln!(out, "    }}");
+     let _ = writeln!(out, "}}");
+     Ok(out)
+ }
+ 
+-fn write_capture_level_spec(
+-    out: &mut String,
+-    lvl: &CaptureLevelRow,
+-    indent: &str,
+-) -> Result<(), LintError> {
+-    let disp = |cls: &str| -> Result<&'static str, LintError> {
+-        match lvl.dispositions.get(cls).map(String::as_str) {
+-            Some("full") => Ok("CaptureDisposition::Full"),
+-            Some("pseudonymous") => Ok("CaptureDisposition::Pseudonymous"),
+-            Some("digest_only") => Ok("CaptureDisposition::DigestOnly"),
+-            Some("redacted") => Ok("CaptureDisposition::Redacted"),
+-            Some("withheld") => Ok("CaptureDisposition::Withheld"),
+-            other => Err(LintError::CaptureOrCodegenViolation {
+-                target: "crates/grdr-schema/capture.toml".into(),
+-                detail: format!(
+-                    "level `{}` class `{cls}` has invalid disposition `{other:?}`",
+-                    lvl.name
+-                ),
+-            }),
+-        }
+-    };
+-    let structural = disp("structural")?;
+-    let derived = disp("derived")?;
+-    let identifier = disp("identifier")?;
+-    let content_argument = disp("content.argument")?;
+-    let content_body = disp("content.body")?;
+-    let _ = writeln!(out, "{indent}CaptureLevelSpec {{");
+-    let _ = writeln!(out, "{indent}    name: {:?},", lvl.name);
+-    let _ = writeln!(out, "{indent}    rank: {},", lvl.rank);
+-    let _ = writeln!(out, "{indent}    structural: {structural},");
+-    let _ = writeln!(out, "{indent}    derived: {derived},");
+-    let _ = writeln!(out, "{indent}    identifier: {identifier},");
+-    let _ = writeln!(out, "{indent}    content_argument: {content_argument},");
+-    let _ = writeln!(out, "{indent}    content_body: {content_body},");
+-    let _ = write!(out, "{indent}}}");
+-    Ok(())
+-}
+-
+ pub fn sync_or_check_generated_artifacts(
+     root: &Path,
+     ctx: &ResolvedSchemaContext,
+diff --git a/crates/grdr-schema-lint/src/codegen_capture_level.rs b/crates/grdr-schema-lint/src/codegen_capture_level.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..af9923cfe357df21d4206c965702bfaf3e24b971
+--- /dev/null
++++ b/crates/grdr-schema-lint/src/codegen_capture_level.rs
+@@ -0,0 +1,336 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use std::collections::BTreeSet;
++use std::fmt::Write as _;
++
++use super::{check_safe_ident, write_generated_header};
++use crate::{CaptureConfig, CaptureLevelRow, LintError, ReclassKind, ReclassificationEntry};
++
++fn variant_name(name: &str) -> String {
++    let mut variant = String::new();
++    for word in name.split('_') {
++        let mut chars = word.chars();
++        if let Some(first) = chars.next() {
++            variant.push(first.to_ascii_uppercase());
++            variant.push_str(chars.as_str());
++        }
++    }
++    variant
++}
++
++fn write_type(
++    out: &mut String,
++    capture: &CaptureConfig,
++    default: &CaptureLevelRow,
++) -> Result<(), LintError> {
++    let _ = writeln!(out, "#[derive(");
++    for derive in [
++        "Clone",
++        "Copy",
++        "Debug",
++        "Default",
++        "PartialEq",
++        "Eq",
++        "PartialOrd",
++        "Ord",
++        "serde::Serialize",
++        "serde::Deserialize",
++    ] {
++        let _ = writeln!(out, "    {derive},");
++    }
++    let _ = writeln!(out, ")]");
++    let type_name = "CaptureLevel";
++    let _ = writeln!(out, "#[repr(u8)]\npub enum {type_name} {{");
++    let mut variants = BTreeSet::new();
++    for level in &capture.levels {
++        let variant = variant_name(&level.name);
++        if !variant.starts_with(|c: char| c.is_ascii_uppercase())
++            || variant == "Self"
++            || !variant.chars().all(|c| c.is_ascii_alphanumeric())
++            || !variants.insert(variant.clone())
++        {
++            return Err(LintError::CaptureOrCodegenViolation {
++                target: "crates/grdr-schema/capture.toml".into(),
++                detail: format!(
++                    "invalid or duplicate Rust variant for capture level {}",
++                    level.name
++                ),
++            });
++        }
++        if level.name == default.name {
++            let _ = writeln!(out, "    #[default]");
++        }
++        let _ = writeln!(out, "    #[serde(rename = {:?})]", level.name);
++        let _ = writeln!(out, "    {variant} = {},", level.rank);
++    }
++    let _ = writeln!(out, "}}\n");
++    let _ = writeln!(out, "impl CaptureLevel {{");
++    let _ = writeln!(out, "    pub fn from_name(name: &str) -> Option<Self> {{");
++    let _ = writeln!(
++        out,
++        "        find_capture_level(name).map(|spec| spec.level)"
++    );
++    let _ = writeln!(out, "    }}\n");
++    let _ = writeln!(out, "    pub fn as_str(self) -> &'static str {{");
++    let _ = writeln!(out, "        self.spec().name");
++    let _ = writeln!(out, "    }}\n");
++    let _ = writeln!(out, "    pub fn spec(self) -> &'static CaptureLevelSpec {{");
++    let _ = writeln!(out, "        CAPTURE_LEVELS");
++    let _ = writeln!(out, "            .iter()");
++    let _ = writeln!(out, "            .find(|spec| spec.level == self)");
++    let _ = writeln!(out, "            .unwrap_or(&DEFAULT_CAPTURE_LEVEL_SPEC)");
++    let _ = writeln!(out, "    }}\n}}\n");
++    Ok(())
++}
++
++pub fn generate_capture_rs(
++    capture: &CaptureConfig,
++    reclass: &[ReclassificationEntry],
++) -> Result<String, LintError> {
++    if capture.levels.is_empty() {
++        return Err(LintError::CaptureOrCodegenViolation {
++            target: "crates/grdr-schema/capture.toml".into(),
++            detail: "cannot generate capture.rs from empty capture levels".into(),
++        });
++    }
++    check_safe_ident(&capture.schema, "CAPTURE_SCHEMA_VERSION")?;
++    check_safe_ident(&capture.default_level, "DEFAULT_CAPTURE_LEVEL")?;
++    for lvl in &capture.levels {
++        check_safe_ident(&lvl.name, "capture.level.name")?;
++    }
++    for entry in reclass {
++        check_safe_ident(&entry.rfc, "reclass.rfc")?;
++        check_safe_ident(&entry.target, "reclass.target")?;
++        check_safe_ident(&entry.from, "reclass.from")?;
++        check_safe_ident(&entry.to, "reclass.to")?;
++        if let Some(ref succ) = entry.successor {
++            check_safe_ident(succ, "reclass.successor")?;
++        }
++    }
++    let default_spec = capture
++        .levels
++        .iter()
++        .find(|lvl| lvl.name == capture.default_level)
++        .ok_or_else(|| LintError::CaptureOrCodegenViolation {
++            target: "crates/grdr-schema/capture.toml".into(),
++            detail: format!(
++                "default capture level `{}` not found",
++                capture.default_level
++            ),
++        })?;
++
++    let mut out = String::new();
++    write_generated_header(&mut out);
++    let _ = writeln!(out);
++    let _ = writeln!(out, "use crate::CommitmentClass;");
++    let _ = writeln!(out);
++    let _ = writeln!(
++        out,
++        "pub const CAPTURE_SCHEMA_VERSION: &str = {:?};",
++        capture.schema
++    );
++    let _ = writeln!(
++        out,
++        "pub const DEFAULT_CAPTURE_LEVEL: &str = {:?};",
++        capture.default_level
++    );
++    let _ = writeln!(out);
++    let _ = writeln!(
++        out,
++        "#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]"
++    );
++    let _ = writeln!(out, "pub enum CaptureDisposition {{");
++    let _ = writeln!(out, "    Withheld,");
++    let _ = writeln!(out, "    Redacted,");
++    let _ = writeln!(out, "    DigestOnly,");
++    let _ = writeln!(out, "    Pseudonymous,");
++    let _ = writeln!(out, "    Full,");
++    let _ = writeln!(out, "}}");
++    let _ = writeln!(out);
++    let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
++    let _ = writeln!(out, "pub enum ReclassHoldKind {{");
++    let _ = writeln!(out, "    Field,");
++    let _ = writeln!(out, "    Level,");
++    let _ = writeln!(out, "}}");
++    let _ = writeln!(out);
++    let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
++    let _ = writeln!(out, "pub struct CaptureLevelSpec {{");
++    let _ = writeln!(out, "    pub level: CaptureLevel,");
++    let _ = writeln!(out, "    pub name: &'static str,");
++    let _ = writeln!(out, "    pub rank: u8,");
++    let _ = writeln!(out, "    pub structural: CaptureDisposition,");
++    let _ = writeln!(out, "    pub derived: CaptureDisposition,");
++    let _ = writeln!(out, "    pub identifier: CaptureDisposition,");
++    let _ = writeln!(out, "    pub content_argument: CaptureDisposition,");
++    let _ = writeln!(out, "    pub content_body: CaptureDisposition,");
++    let _ = writeln!(out, "}}");
++    let _ = writeln!(out);
++    let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
++    let _ = writeln!(out, "pub struct PendingReclassificationHold {{");
++    let _ = writeln!(out, "    pub kind: ReclassHoldKind,");
++    let _ = writeln!(out, "    pub rfc: &'static str,");
++    let _ = writeln!(out, "    pub target: &'static str,");
++    let _ = writeln!(out, "    pub successor: Option<&'static str>,");
++    let _ = writeln!(out, "    pub from_disposition: &'static str,");
++    let _ = writeln!(out, "    pub to_disposition: &'static str,");
++    let _ = writeln!(out, "    pub from_sealable: Option<bool>,");
++    let _ = writeln!(out, "}}");
++    let _ = writeln!(out);
++    let _ = writeln!(out, "pub const CAPTURE_LEVELS: &[CaptureLevelSpec] = &[");
++    for lvl in &capture.levels {
++        write_capture_level_spec(&mut out, lvl, "    ")?;
++        let _ = writeln!(out, ",");
++    }
++    let _ = writeln!(out, "];");
++    let _ = writeln!(out);
++    write_type(&mut out, capture, default_spec)?;
++    let holds: Vec<&ReclassificationEntry> = reclass
++        .iter()
++        .filter(|r| matches!(r.kind, ReclassKind::Field | ReclassKind::Level))
++        .collect();
++    if holds.is_empty() {
++        let _ = writeln!(
++            out,
++            "pub const RECLASSIFICATION_HOLDS: &[PendingReclassificationHold] = &[];"
++        );
++    } else {
++        let _ = writeln!(
++            out,
++            "pub const RECLASSIFICATION_HOLDS: &[PendingReclassificationHold] = &["
++        );
++        for entry in holds {
++            let kind_expr = match entry.kind {
++                ReclassKind::Field => "ReclassHoldKind::Field",
++                _ => "ReclassHoldKind::Level",
++            };
++            let _ = writeln!(out, "    PendingReclassificationHold {{");
++            let _ = writeln!(out, "        kind: {kind_expr},");
++            let _ = writeln!(out, "        rfc: {:?},", entry.rfc);
++            let _ = writeln!(out, "        target: {:?},", entry.target);
++            match entry.successor {
++                Some(ref s) => {
++                    let _ = writeln!(out, "        successor: Some({:?}),", s);
++                }
++                None => {
++                    let _ = writeln!(out, "        successor: None,");
++                }
++            }
++            let _ = writeln!(out, "        from_disposition: {:?},", entry.from);
++            let _ = writeln!(out, "        to_disposition: {:?},", entry.to);
++            let _ = writeln!(out, "        from_sealable: {:?},", entry.from_sealable);
++            let _ = writeln!(out, "    }},");
++        }
++        let _ = writeln!(out, "];");
++    }
++    let _ = writeln!(out);
++    let _ = writeln!(out, "impl CaptureLevelSpec {{");
++    let _ = writeln!(
++        out,
++        "    pub const fn for_class(&self, class: CommitmentClass) -> CaptureDisposition {{"
++    );
++    let _ = writeln!(out, "        match class {{");
++    let _ = writeln!(
++        out,
++        "            CommitmentClass::Structural => self.structural,"
++    );
++    let _ = writeln!(out, "            CommitmentClass::Derived => self.derived,");
++    let _ = writeln!(
++        out,
++        "            CommitmentClass::Identifier => self.identifier,"
++    );
++    let _ = writeln!(
++        out,
++        "            CommitmentClass::ContentArgument => self.content_argument,"
++    );
++    let _ = writeln!(
++        out,
++        "            CommitmentClass::ContentBody => self.content_body,"
++    );
++    let _ = writeln!(out, "        }}");
++    let _ = writeln!(out, "    }}");
++    let _ = writeln!(out, "}}");
++    let _ = writeln!(out);
++    let _ = writeln!(
++        out,
++        "pub fn find_capture_level(name: &str) -> Option<&'static CaptureLevelSpec> {{"
++    );
++    let _ = writeln!(
++        out,
++        "    CAPTURE_LEVELS.iter().find(|lvl| lvl.name == name)"
++    );
++    let _ = writeln!(out, "}}");
++    let _ = writeln!(out);
++    let _ = writeln!(
++        out,
++        "pub fn has_reclassification_hold(target: &str) -> bool {{"
++    );
++    let _ = writeln!(out, "    RECLASSIFICATION_HOLDS");
++    let _ = writeln!(out, "        .iter()");
++    let _ = writeln!(
++        out,
++        "        .any(|hold| hold.target == target || hold.successor == Some(target))"
++    );
++    let _ = writeln!(out, "}}");
++    let _ = writeln!(out);
++    let _ = write!(
++        out,
++        "pub const DEFAULT_CAPTURE_LEVEL_SPEC: CaptureLevelSpec = "
++    );
++    write_capture_level_spec(&mut out, default_spec, "")?;
++    let _ = writeln!(out, ";");
++    let _ = writeln!(out);
++    let _ = writeln!(
++        out,
++        "pub fn default_capture_level() -> &'static CaptureLevelSpec {{"
++    );
++    let _ = writeln!(
++        out,
++        "    match find_capture_level(DEFAULT_CAPTURE_LEVEL) {{"
++    );
++    let _ = writeln!(out, "        Some(spec) => spec,");
++    let _ = writeln!(out, "        None => &DEFAULT_CAPTURE_LEVEL_SPEC,");
++    let _ = writeln!(out, "    }}");
++    let _ = writeln!(out, "}}");
++    Ok(out)
++}
++
++fn write_capture_level_spec(
++    out: &mut String,
++    lvl: &CaptureLevelRow,
++    indent: &str,
++) -> Result<(), LintError> {
++    let disp = |cls: &str| -> Result<&'static str, LintError> {
++        match lvl.dispositions.get(cls).map(String::as_str) {
++            Some("full") => Ok("CaptureDisposition::Full"),
++            Some("pseudonymous") => Ok("CaptureDisposition::Pseudonymous"),
++            Some("digest_only") => Ok("CaptureDisposition::DigestOnly"),
++            Some("redacted") => Ok("CaptureDisposition::Redacted"),
++            Some("withheld") => Ok("CaptureDisposition::Withheld"),
++            other => Err(LintError::CaptureOrCodegenViolation {
++                target: "crates/grdr-schema/capture.toml".into(),
++                detail: format!(
++                    "level `{}` class `{cls}` has invalid disposition `{other:?}`",
++                    lvl.name
++                ),
++            }),
++        }
++    };
++    let structural = disp("structural")?;
++    let derived = disp("derived")?;
++    let identifier = disp("identifier")?;
++    let content_argument = disp("content.argument")?;
++    let content_body = disp("content.body")?;
++    let _ = writeln!(out, "{indent}CaptureLevelSpec {{");
++    let variant = variant_name(&lvl.name);
++    let _ = writeln!(out, "{indent}    level: CaptureLevel::{variant},");
++    let _ = writeln!(out, "{indent}    name: {:?},", lvl.name);
++    let _ = writeln!(out, "{indent}    rank: {},", lvl.rank);
++    let _ = writeln!(out, "{indent}    structural: {structural},");
++    let _ = writeln!(out, "{indent}    derived: {derived},");
++    let _ = writeln!(out, "{indent}    identifier: {identifier},");
++    let _ = writeln!(out, "{indent}    content_argument: {content_argument},");
++    let _ = writeln!(out, "{indent}    content_body: {content_body},");
++    let _ = write!(out, "{indent}}}");
++    Ok(())
++}
+diff --git a/crates/grdr-schema-lint/src/io_safe.rs b/crates/grdr-schema-lint/src/io_safe.rs
+index 236feb9cba431aae245f9114717f1704c133a10d..7c467cdb6666b27234c9ee424f43cc64a2d0790a 100644
+--- a/crates/grdr-schema-lint/src/io_safe.rs
++++ b/crates/grdr-schema-lint/src/io_safe.rs
+@@ -2,6 +2,7 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ //! Descriptor/capture orchestration and bounded artifact verification delegated to `io_safe_fs`.
+ 
++use std::collections::BTreeMap;
+ use std::fs;
+ use std::path::Path;
+ 
+@@ -111,6 +112,25 @@ pub(crate) fn run_descriptor_and_capture_checks(
+ 
+     let capture_cfg = parse_capture_toml(&capture_raw)?;
+     validate_capture_sl13(&capture_cfg, &ctx.options_class_wire_names, findings);
++    let capture_wire_prefix = format!("{}.CaptureLevel.", ctx.options_package);
++    let wire_levels: BTreeMap<_, _> = ctx
++        .enums
++        .iter()
++        .filter(|value| value.number != 0 && value.path.starts_with(&capture_wire_prefix))
++        .map(|value| (value.wire_name.as_str(), value.number))
++        .collect();
++    let configured_levels: BTreeMap<_, _> = capture_cfg
++        .levels
++        .iter()
++        .map(|level| (level.name.as_str(), i32::from(level.rank)))
++        .collect();
++    if wire_levels != configured_levels {
++        return Err(LintError::CaptureOrCodegenViolation {
++            target: "crates/grdr-schema/capture.toml".into(),
++            detail: "capture level names and ranks must match the protobuf wire names and tags"
++                .into(),
++        });
++    }
+     let reclass = parse_reclassifications_toml(&reclass_raw)?;
+     validate_reclassifications_entries(&reclass, findings);
+ 
+diff --git a/crates/grdr-schema/registry/fields.json b/crates/grdr-schema/registry/fields.json
+index 52995b93cc217e9632505ac41f2fa10b69a93c5c..924d005d7d40361496f19f878bbdd4e1460d6c28 100644
+--- a/crates/grdr-schema/registry/fields.json
++++ b/crates/grdr-schema/registry/fields.json
+@@ -1023,6 +1023,18 @@
+       "policy_readable": false,
+       "sealable": true
+     },
++    {
++      "path": "grdr.api.inventory.v1alpha1.DeviceCheckinResponse.capture_level",
++      "package": "grdr.api.inventory.v1alpha1",
++      "message": "DeviceCheckinResponse",
++      "field": "capture_level",
++      "number": 7,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
+     {
+       "path": "grdr.api.inventory.v1alpha1.DeviceCheckinResponse.device",
+       "package": "grdr.api.inventory.v1alpha1",
+@@ -6687,6 +6699,30 @@
+       "policy_readable": false,
+       "sealable": false
+     },
++    {
++      "path": "grdr.api.surfaces.v1alpha1.RetentionStateSummary.capture_level",
++      "package": "grdr.api.surfaces.v1alpha1",
++      "message": "RetentionStateSummary",
++      "field": "capture_level",
++      "number": 12,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
++    {
++      "path": "grdr.api.surfaces.v1alpha1.RetentionStateSummary.capture_levels",
++      "package": "grdr.api.surfaces.v1alpha1",
++      "message": "RetentionStateSummary",
++      "field": "capture_levels",
++      "number": 13,
++      "data_class": "structural",
++      "content_kind": null,
++      "commitment_class": "structural",
++      "policy_readable": false,
++      "sealable": false
++    },
+     {
+       "path": "grdr.api.surfaces.v1alpha1.RetentionStateSummary.conflict_note",
+       "package": "grdr.api.surfaces.v1alpha1",
+diff --git a/crates/grdr-schema/src/capture.rs b/crates/grdr-schema/src/capture.rs
+index 6228d12531e2869d65e016fe7528b5950fecfb02..4a5203710ae7ea71427b22ff3504fba1a730a16d 100644
+--- a/crates/grdr-schema/src/capture.rs
++++ b/crates/grdr-schema/src/capture.rs
+@@ -24,6 +24,7 @@ pub enum ReclassHoldKind {
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct CaptureLevelSpec {
++    pub level: CaptureLevel,
+     pub name: &'static str,
+     pub rank: u8,
+     pub structural: CaptureDisposition,
+@@ -46,6 +47,7 @@ pub struct PendingReclassificationHold {
+ 
+ pub const CAPTURE_LEVELS: &[CaptureLevelSpec] = &[
+     CaptureLevelSpec {
++        level: CaptureLevel::Metadata,
+         name: "metadata",
+         rank: 1,
+         structural: CaptureDisposition::Full,
+@@ -55,6 +57,7 @@ pub const CAPTURE_LEVELS: &[CaptureLevelSpec] = &[
+         content_body: CaptureDisposition::Withheld,
+     },
+     CaptureLevelSpec {
++        level: CaptureLevel::RedactedArguments,
+         name: "redacted_arguments",
+         rank: 2,
+         structural: CaptureDisposition::Full,
+@@ -64,6 +67,7 @@ pub const CAPTURE_LEVELS: &[CaptureLevelSpec] = &[
+         content_body: CaptureDisposition::Withheld,
+     },
+     CaptureLevelSpec {
++        level: CaptureLevel::RedactedContent,
+         name: "redacted_content",
+         rank: 3,
+         structural: CaptureDisposition::Full,
+@@ -73,6 +77,7 @@ pub const CAPTURE_LEVELS: &[CaptureLevelSpec] = &[
+         content_body: CaptureDisposition::Redacted,
+     },
+     CaptureLevelSpec {
++        level: CaptureLevel::FullContent,
+         name: "full_content",
+         rank: 4,
+         structural: CaptureDisposition::Full,
+@@ -83,6 +88,48 @@ pub const CAPTURE_LEVELS: &[CaptureLevelSpec] = &[
+     },
+ ];
+ 
++#[derive(
++    Clone,
++    Copy,
++    Debug,
++    Default,
++    PartialEq,
++    Eq,
++    PartialOrd,
++    Ord,
++    serde::Serialize,
++    serde::Deserialize,
++)]
++#[repr(u8)]
++pub enum CaptureLevel {
++    #[default]
++    #[serde(rename = "metadata")]
++    Metadata = 1,
++    #[serde(rename = "redacted_arguments")]
++    RedactedArguments = 2,
++    #[serde(rename = "redacted_content")]
++    RedactedContent = 3,
++    #[serde(rename = "full_content")]
++    FullContent = 4,
++}
++
++impl CaptureLevel {
++    pub fn from_name(name: &str) -> Option<Self> {
++        find_capture_level(name).map(|spec| spec.level)
++    }
++
++    pub fn as_str(self) -> &'static str {
++        self.spec().name
++    }
++
++    pub fn spec(self) -> &'static CaptureLevelSpec {
++        CAPTURE_LEVELS
++            .iter()
++            .find(|spec| spec.level == self)
++            .unwrap_or(&DEFAULT_CAPTURE_LEVEL_SPEC)
++    }
++}
++
+ pub const RECLASSIFICATION_HOLDS: &[PendingReclassificationHold] = &[];
+ 
+ impl CaptureLevelSpec {
+@@ -108,6 +155,7 @@ pub fn has_reclassification_hold(target: &str) -> bool {
+ }
+ 
+ pub const DEFAULT_CAPTURE_LEVEL_SPEC: CaptureLevelSpec = CaptureLevelSpec {
++    level: CaptureLevel::Metadata,
+     name: "metadata",
+     rank: 1,
+     structural: CaptureDisposition::Full,
+diff --git a/crates/grdr-schema/src/registry.rs b/crates/grdr-schema/src/registry.rs
+index 20942adbec2d6b703b66f92de808a6f135138114..8ec9698de7f14550fa1d3b8c0251f2572a8d0ce0 100644
+--- a/crates/grdr-schema/src/registry.rs
++++ b/crates/grdr-schema/src/registry.rs
+@@ -1041,6 +1041,18 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
+         policy_readable: false,
+         sealable: true,
+     },
++    RegistryFieldSpec {
++        path: "grdr.api.inventory.v1alpha1.DeviceCheckinResponse.capture_level",
++        package: "grdr.api.inventory.v1alpha1",
++        message: "DeviceCheckinResponse",
++        field: "capture_level",
++        number: 7,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
+     RegistryFieldSpec {
+         path: "grdr.api.inventory.v1alpha1.DeviceCheckinResponse.device",
+         package: "grdr.api.inventory.v1alpha1",
+@@ -6705,6 +6717,30 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
+         policy_readable: false,
+         sealable: false,
+     },
++    RegistryFieldSpec {
++        path: "grdr.api.surfaces.v1alpha1.RetentionStateSummary.capture_level",
++        package: "grdr.api.surfaces.v1alpha1",
++        message: "RetentionStateSummary",
++        field: "capture_level",
++        number: 12,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
++    RegistryFieldSpec {
++        path: "grdr.api.surfaces.v1alpha1.RetentionStateSummary.capture_levels",
++        package: "grdr.api.surfaces.v1alpha1",
++        message: "RetentionStateSummary",
++        field: "capture_levels",
++        number: 13,
++        data_class: DataClass::Structural,
++        content_kind: None,
++        commitment_class: CommitmentClass::Structural,
++        policy_readable: false,
++        sealable: false,
++    },
+     RegistryFieldSpec {
+         path: "grdr.api.surfaces.v1alpha1.RetentionStateSummary.conflict_note",
+         package: "grdr.api.surfaces.v1alpha1",
+@@ -21168,5 +21204,8 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
+ ];
+ 
+ pub fn find_field(path: &str) -> Option<&'static RegistryFieldSpec> {
+-    REGISTERED_FIELDS.iter().find(|entry| entry.path == path)
++    REGISTERED_FIELDS
++        .binary_search_by_key(&path, |entry| entry.path)
++        .ok()
++        .and_then(|index| REGISTERED_FIELDS.get(index))
+ }
+diff --git a/crates/grdr-sensor-windows/src/lib.rs b/crates/grdr-sensor-windows/src/lib.rs
+index fb23d42596205c180a64eb395394b729482260aa..a5cf0f210cb04b18a04cc032021f00debe60be15 100644
+--- a/crates/grdr-sensor-windows/src/lib.rs
++++ b/crates/grdr-sensor-windows/src/lib.rs
+@@ -110,8 +110,7 @@ pub use eventlog::{
+     LiveWindowsEventLogCollector, WinAiChannelRecord, parse_win_ai_event_xml,
+ };
+ pub use powershell::{
+-    CaptureLevel, NormalizedScriptBlock, RawScriptBlockEvent, normalize_script_block_4104,
+-    parse_ps4104_event_xml,
++    NormalizedScriptBlock, RawScriptBlockEvent, normalize_script_block_4104, parse_ps4104_event_xml,
+ };
+ pub use sensor_limits::windows_sensor_limits;
+ pub use sysmon::{ParsedWindowsEventXml, SysmonNormalizationOutcome, parse_sysmon_event_xml};
+diff --git a/crates/grdr-sensor-windows/src/powershell.rs b/crates/grdr-sensor-windows/src/powershell.rs
+index 632bf52396d3394bf700852e05142d93c9224e8b..73294c5da145e6bb396657644022941025b4afb6 100644
+--- a/crates/grdr-sensor-windows/src/powershell.rs
++++ b/crates/grdr-sensor-windows/src/powershell.rs
+@@ -4,6 +4,9 @@
+ use jiff::Timestamp;
+ use serde::{Deserialize, Serialize};
+ 
++use grdr_schema::CommitmentClass;
++use grdr_schema::capture::{CaptureDisposition, CaptureLevel};
++
+ use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
+ 
+ use crate::WindowsSensorError;
+@@ -13,14 +16,6 @@ use crate::sysmon::parse_windows_event_xml;
+ pub const POWERSHELL_SCRIPT_BLOCK_EVENT_ID: u16 = 4104;
+ const REDACTED_MAX_BYTES: usize = 256;
+ 
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+-#[serde(rename_all = "snake_case")]
+-pub enum CaptureLevel {
+-    MetadataOnly,
+-    RedactedArguments,
+-    FullScript,
+-}
+-
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct RawScriptBlockEvent {
+     pub script_block_id: String,
+@@ -72,13 +67,15 @@ pub fn normalize_script_block_4104(
+         return ScriptBlockNormalization::IgnoredOutsideLineage;
+     }
+ 
+-    let retained_preview = match capture {
+-        CaptureLevel::MetadataOnly => String::new(),
+-        CaptureLevel::RedactedArguments => {
++    let retained_preview = match capture.spec().for_class(CommitmentClass::ContentBody) {
++        CaptureDisposition::Withheld
++        | CaptureDisposition::DigestOnly
++        | CaptureDisposition::Pseudonymous => String::new(),
++        CaptureDisposition::Redacted => {
+             let redacted = redact_script_arguments(&event.script_text);
+             truncate_utf8(&redacted, REDACTED_MAX_BYTES)
+         }
+-        CaptureLevel::FullScript => event.script_text.clone(),
++        CaptureDisposition::Full => redact_script_arguments(&event.script_text),
+     };
+ 
+     let target = event
+@@ -317,7 +314,7 @@ mod tests {
+             timestamp: Timestamp::from_second(1_700_000_000).unwrap(),
+         };
+ 
+-        let meta = normalize_script_block_4104(&ev, CaptureLevel::MetadataOnly, "d1", "h1");
++        let meta = normalize_script_block_4104(&ev, CaptureLevel::Metadata, "d1", "h1");
+         assert!(matches!(
+             meta,
+             ScriptBlockNormalization::Accepted {
+@@ -333,7 +330,7 @@ mod tests {
+             ..ev.clone()
+         };
+         let redacted =
+-            normalize_script_block_4104(&secret_ev, CaptureLevel::RedactedArguments, "d1", "h1");
++            normalize_script_block_4104(&secret_ev, CaptureLevel::RedactedContent, "d1", "h1");
+         let ScriptBlockNormalization::Accepted {
+             retained_preview, ..
+         } = redacted
+@@ -352,7 +349,7 @@ mod tests {
+             ..ev.clone()
+         };
+         let env_redacted =
+-            normalize_script_block_4104(&env_and_here, CaptureLevel::RedactedArguments, "d1", "h1");
++            normalize_script_block_4104(&env_and_here, CaptureLevel::RedactedContent, "d1", "h1");
+         if let ScriptBlockNormalization::Accepted {
+             retained_preview, ..
+         } = env_redacted
+@@ -368,7 +365,7 @@ mod tests {
+             ..ev
+         };
+         assert!(matches!(
+-            normalize_script_block_4104(&bad, CaptureLevel::FullScript, "d1", "h1"),
++            normalize_script_block_4104(&bad, CaptureLevel::FullContent, "d1", "h1"),
+             ScriptBlockNormalization::RejectedTamper { .. }
+         ));
+     }
+diff --git a/crates/grdr-store-local/src/recorder.rs b/crates/grdr-store-local/src/recorder.rs
+index 3ca2a8dd99b5a032b450943af60917a6c6991e4b..18b85e37c46f0500b5fd983a2872635fd585e70c 100644
+--- a/crates/grdr-store-local/src/recorder.rs
++++ b/crates/grdr-store-local/src/recorder.rs
+@@ -9,6 +9,8 @@
+ use std::os::unix::fs::MetadataExt;
+ use std::path::{Path, PathBuf};
+ 
++use grdr_schema::CommitmentClass;
++use grdr_schema::capture::{CaptureDisposition, CaptureLevel};
+ use rusqlite::{Connection, params};
+ use thiserror::Error;
+ 
+@@ -38,13 +40,6 @@ pub enum RecorderError {
+     InvalidArgument { detail: String },
+ }
+ 
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-pub enum RecorderCaptureLevel {
+-    MetadataOnly,
+-    Redacted,
+-    Full,
+-}
+-
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct RecordedEntry {
+     pub id: i64,
+@@ -238,7 +233,7 @@ impl FlightRecorderDb {
+             until_unix_s,
+             session_id,
+             limit,
+-            RecorderCaptureLevel::Full,
++            CaptureLevel::FullContent,
+         )
+     }
+ 
+@@ -248,7 +243,7 @@ impl FlightRecorderDb {
+         until_unix_s: i64,
+         session_id: Option<&str>,
+         limit: usize,
+-        capture_level: RecorderCaptureLevel,
++        capture_level: CaptureLevel,
+     ) -> Result<Vec<RecordedEntry>, RecorderError> {
+         if until_unix_s < since_unix_s {
+             return Err(RecorderError::InvalidArgument {
+@@ -419,17 +414,19 @@ impl FlightRecorderDb {
+ fn push_filtered_row(
+     results: &mut Vec<RecordedEntry>,
+     cumulative_bytes: &mut usize,
+-    capture_level: RecorderCaptureLevel,
++    capture_level: CaptureLevel,
+     row: (i64, i64, String, String, String, Vec<u8>),
+ ) -> Result<bool, RecorderError> {
+     let (id, ts, lane, kind, session_id, zstd_blob) = row;
+-    let payload = match capture_level {
+-        RecorderCaptureLevel::MetadataOnly => Vec::new(),
+-        RecorderCaptureLevel::Redacted => {
++    let payload = match capture_level.spec().for_class(CommitmentClass::ContentBody) {
++        CaptureDisposition::Withheld
++        | CaptureDisposition::DigestOnly
++        | CaptureDisposition::Pseudonymous => Vec::new(),
++        CaptureDisposition::Redacted => {
+             let decoded = decompress_zstd_frame(&zstd_blob, MAX_DECOMPRESSED_RECORD_BYTES)?;
+             format!("[REDACTED:{}B]", decoded.len()).into_bytes()
+         }
+-        RecorderCaptureLevel::Full => {
++        CaptureDisposition::Full => {
+             decompress_zstd_frame(&zstd_blob, MAX_DECOMPRESSED_RECORD_BYTES)?
+         }
+     };
+diff --git a/crates/grdr-store-local/tests/spool_recorder_tests.rs b/crates/grdr-store-local/tests/spool_recorder_tests.rs
+index 871d83ff1f06708e926c6170c936fce04e54ebc2..473a1fd6be831d90a2767b2e2d681227caef1804 100644
+--- a/crates/grdr-store-local/tests/spool_recorder_tests.rs
++++ b/crates/grdr-store-local/tests/spool_recorder_tests.rs
+@@ -14,8 +14,7 @@ use grdr_store_local::checkpoint::{
+ };
+ use grdr_store_local::crc32c::crc32c;
+ use grdr_store_local::recorder::{
+-    DEFAULT_RECORDER_TTL_SECS, FlightRecorderDb, MAX_DECOMPRESSED_RECORD_BYTES,
+-    RecorderCaptureLevel, RecorderError,
++    DEFAULT_RECORDER_TTL_SECS, FlightRecorderDb, MAX_DECOMPRESSED_RECORD_BYTES, RecorderError,
+ };
+ use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
+ use grdr_store_local::spool_io::{
+@@ -382,7 +381,7 @@ fn run_recorder_ttl_gaps() -> Result<(), Box<dyn Error>> {
+         now + 100,
+         Some("sess-new"),
+         10,
+-        RecorderCaptureLevel::MetadataOnly,
++        grdr_schema::capture::CaptureLevel::Metadata,
+     )?;
+     if meta_only.first().is_none_or(|r| !r.payload.is_empty()) {
+         return Err("MetadataOnly capture must withhold payload".into());
+diff --git a/crates/grdr-wire/src/checkin_reply.rs b/crates/grdr-wire/src/checkin_reply.rs
+index c45ed3debd518bb954ced2b604d86dab6851ea4e..315b37bebb572b3a65c8ab05cf2a1ab8168c7dbf 100644
+--- a/crates/grdr-wire/src/checkin_reply.rs
++++ b/crates/grdr-wire/src/checkin_reply.rs
+@@ -126,6 +126,7 @@ pub fn checkin_reply_to_proto(reply: &DeviceCheckinResponse) -> pb::DeviceChecki
+         kill_switch: Some(kill_switch_to_proto(&reply.kill_switch)),
+         server_time: reply.server_time.to_string(),
+         trusted_keys: reply.trusted_keys.iter().map(key_to_proto).collect(),
++        capture_level: reply.capture_level.as_str().to_owned(),
+     }
+ }
+ 
+@@ -144,7 +145,14 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
+         .server_time
+         .parse()
+         .map_err(|e| WireError::Codec(format!("check-in reply server_time invalid: {e}")))?;
++    let capture_level = if message.capture_level.is_empty() {
++        grdr_schema::capture::CaptureLevel::default()
++    } else {
++        grdr_schema::capture::CaptureLevel::from_name(&message.capture_level)
++            .ok_or_else(|| WireError::Codec("check-in reply capture level invalid".into()))?
++    };
+     Ok(DeviceCheckinResponse {
++        capture_level,
+         device: proto_to_device(device).map_err(codec)?,
+         packs: message
+             .packs
+@@ -182,6 +190,7 @@ mod tests {
+         };
+         fleet.sign_pack(&mut pack).expect("sign pack");
+         DeviceCheckinResponse {
++            capture_level: Default::default(),
+             device: Device {
+                 id: "dev-1".into(),
+                 hostname: "host-1".into(),
+diff --git a/programs/grdr-daemon/src/child_loop.rs b/programs/grdr-daemon/src/child_loop.rs
+index 38e748a07345b93dc8f2f4bcfa83dade85c59cdf..300069c6c83f7d85c3ea2a0fdf8cd77fdcc58268 100644
+--- a/programs/grdr-daemon/src/child_loop.rs
++++ b/programs/grdr-daemon/src/child_loop.rs
+@@ -363,6 +363,9 @@ pub(crate) fn build_uplink_args(
+             args.push(pk.clone());
+         }
+     }
++    if let Ok(level) = std::env::var("GRDR_UPLOAD_CAPTURE_CEILING") {
++        args.extend(["--capture-ceiling".to_owned(), level]);
++    }
+     for pin in spki_pins {
+         args.push("--spki-pin".to_string());
+         args.push(pin.clone());
+diff --git a/programs/grdr-daemon/src/uplink.rs b/programs/grdr-daemon/src/uplink.rs
+index 749fda3fb32e20b793c943cc57736f2ddde7333a..be6605b29d66f0096df3ee04674879ca668ff74f 100644
+--- a/programs/grdr-daemon/src/uplink.rs
++++ b/programs/grdr-daemon/src/uplink.rs
+@@ -509,6 +509,7 @@ mod tests {
+ 
+     fn reply_for(data: &DaemonData, at: Timestamp) -> DeviceCheckinResponse {
+         DeviceCheckinResponse {
++            capture_level: Default::default(),
+             device: Device {
+                 id: data.device_id.clone(),
+                 hostname: data.hostname.clone(),
+diff --git a/programs/grdr-server/README.md b/programs/grdr-server/README.md
+index d5b7c4efd1a4cbef98030c1a649934c17b68d6b8..f247549355e83126ac86571f966e71859f2a9ed3 100644
+--- a/programs/grdr-server/README.md
++++ b/programs/grdr-server/README.md
+@@ -32,6 +32,7 @@ For containers and Kubernetes see [`deploy/`](../../deploy/).
+ - Sends exports and notifications through a durable outbox.
+ - Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events.
+ - Enrolls devices with an enrolment token.
++- Applies the organisation's capture level to endpoint batches. Metadata is the default. Any permitted trace content is stored separately under the session's encryption key. An increase applies after advance notice and appears in the audit log.
+ - Console and Operator tokens must be different. On a loopback address a missing token is generated at start-up; on any other address the server refuses to start without one.
+ 
+ ## Limits
+diff --git a/programs/grdr-server/src/store/lake_ops.rs b/programs/grdr-server/src/store/lake_ops.rs
+index 59958c71f9a070ac602583d9c691978ff88422fc..21a096d07c7a78966305f05a0a3b22dbff6308b1 100644
+--- a/programs/grdr-server/src/store/lake_ops.rs
++++ b/programs/grdr-server/src/store/lake_ops.rs
+@@ -8,10 +8,32 @@ use serde_json::Value;
+ use grdr_blob::FilesystemBlobStore;
+ use grdr_lake::LakeStore;
+ use grdr_model::CodedError;
++use grdr_model::error::CODE_STORE_IO;
+ use grdr_ports::{
+-    EventsPort, FencingToken, LakeBatch, LakeObservable, LakeRecord, RetentionClass, SingleCtx,
++    ErasureReceipt, EventsPort, FencingToken, LakeBatch, LakeObservable, LakeRecord,
++    RetentionClass, SingleCtx,
+ };
+ 
++use super::AppState;
++
++impl AppState {
++    pub(crate) fn erase_lake_session(
++        &self,
++        root_session_id: &str,
++        reason: &str,
++        now_ms: i64,
++    ) -> Result<ErasureReceipt, CodedError> {
++        let Some(store) = &self.storage else {
++            return Err(CodedError::new(
++                CODE_STORE_IO,
++                "Lake session erasure requires disk-backed EmbeddedStorage.",
++                "Initialize server with StorageBackend::Disk.",
++            ));
++        };
++        store.erase_lake_session(root_session_id, reason, now_ms)
++    }
++}
++
+ pub(crate) fn append_event_to_lake(
+     lake: &LakeStore<FilesystemBlobStore>,
+     org_ctx: &SingleCtx,
+diff --git a/programs/grdr-server/src/store/mod.rs b/programs/grdr-server/src/store/mod.rs
+index 9c8fd069ebf77de3a130647fbf8d139088a1f044..ff31f07fe3a84065e2f1ef081e598478407d7094 100644
+--- a/programs/grdr-server/src/store/mod.rs
++++ b/programs/grdr-server/src/store/mod.rs
+@@ -13,6 +13,7 @@ mod policy_ops;
+ pub mod profile;
+ mod query_ir;
+ mod response_ops;
++mod session_capture;
+ mod session_ops;
+ mod surfaces_comply;
+ mod surfaces_comply_helpers;
+@@ -112,7 +113,7 @@ use grdr_model::{
+     DeploymentKey, Device, Finding, Grant, IntegrationEntry, KillSwitchState, LiveEvent,
+     OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack, SigningKeypairExt as _, StorageMode, Verdict,
+ };
+-use grdr_ports::{ErasureReceipt, ProfileKind};
++use grdr_ports::ProfileKind;
+ #[cfg(test)]
+ use grdr_ports::{
+     LakeCompactionResult, LakeFlushResult, LakeManifest, LakeQueryIr, LakeQueryResult,
+@@ -568,22 +569,6 @@ impl AppState {
+         store.query_lake(query)
+     }
+ 
+-    pub(crate) fn erase_lake_session(
+-        &self,
+-        root_session_id: &str,
+-        reason: &str,
+-        now_ms: i64,
+-    ) -> Result<ErasureReceipt, CodedError> {
+-        let Some(store) = &self.storage else {
+-            return Err(CodedError::new(
+-                CODE_STORE_IO,
+-                "Lake session erasure requires disk-backed EmbeddedStorage.",
+-                "Initialize server with StorageBackend::Disk.",
+-            ));
+-        };
+-        store.erase_lake_session(root_session_id, reason, now_ms)
+-    }
+-
+     #[cfg(test)]
+     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
+         let Some(store) = &self.storage else {
+diff --git a/programs/grdr-server/src/store/persistence.rs b/programs/grdr-server/src/store/persistence.rs
+index 52cb359ca0140d2d4281d8c2ad43eb29a8679199..c912be534b4cb110b568d44558e9c23ced86b511 100644
+--- a/programs/grdr-server/src/store/persistence.rs
++++ b/programs/grdr-server/src/store/persistence.rs
+@@ -25,11 +25,9 @@ use grdr_model::{
+     PolicyPack, Verdict, summarize_sessions,
+ };
+ use grdr_ports::{
+-    BusAppendMessage, ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest,
+-    LeaseAcquireOutcome, LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
++    BusAppendMessage, FencingToken, JobPort, LeaseAcquireOutcome, LeaseState, OrgId, SingleCtx,
++    TenantCtx, TenantUserRecord,
+ };
+-#[cfg(test)]
+-use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
+ use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
+ use grdr_rel_sqlite::SqliteRelationalStore;
+ 
+@@ -38,6 +36,9 @@ use super::lake_ops::append_event_to_lake;
+ use super::users::DirectoryUserRecord;
+ use super::{MAX_RETAINED_EVENTS, StoreData};
+ 
++#[path = "persistence_lake.rs"]
++mod lake;
++
+ const EMBEDDED_ORG_ID: &str = "org-embedded";
+ const KV_NAMESPACE_STATE: &str = "server_state";
+ const EVENTS_STREAM: &str = "events";
+@@ -394,51 +395,6 @@ impl EmbeddedStorage {
+         )?;
+         Ok(())
+     }
+-
+-    #[cfg(test)]
+-    pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
+-        let fence = *self.bus_fence.lock().map_err(|_| {
+-            CodedError::new(
+-                CODE_STORE_IO,
+-                "Embedded bus fence mutex poisoned.",
+-                "Restart server.",
+-            )
+-        })?;
+-        self.lake.flush(&self.org_ctx, fence, now_ms, now_ms)
+-    }
+-
+-    #[cfg(test)]
+-    pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
+-        let fence = *self.bus_fence.lock().map_err(|_| {
+-            CodedError::new(
+-                CODE_STORE_IO,
+-                "Embedded bus fence mutex poisoned.",
+-                "Restart server.",
+-            )
+-        })?;
+-        self.lake.compact_and_retain(&self.org_ctx, fence, now_ms)
+-    }
+-
+-    #[cfg(test)]
+-    pub(crate) fn query_lake(&self, query: &LakeQueryIr) -> Result<LakeQueryResult, CodedError> {
+-        let read_ctx = TenantCtx::Single(self.org_ctx.clone());
+-        self.lake.execute_query_ir(&read_ctx, query)
+-    }
+-
+-    pub(crate) fn erase_lake_session(
+-        &self,
+-        root_session_id: &str,
+-        reason: &str,
+-        now_ms: i64,
+-    ) -> Result<ErasureReceipt, CodedError> {
+-        self.lake
+-            .erase_session(&self.org_ctx, root_session_id, reason, now_ms)
+-    }
+-
+-    pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
+-        let read_ctx = TenantCtx::Single(self.org_ctx.clone());
+-        self.lake.manifest(&read_ctx)
+-    }
+ }
+ 
+ fn load_kv_json<T: DeserializeOwned>(
+diff --git a/programs/grdr-server/src/store/persistence_lake.rs b/programs/grdr-server/src/store/persistence_lake.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9836db976ab3e4e38e30bf433e1de993afdb0aa
+--- /dev/null
++++ b/programs/grdr-server/src/store/persistence_lake.rs
+@@ -0,0 +1,77 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use std::collections::BTreeMap;
++
++use grdr_model::CodedError;
++#[cfg(test)]
++use grdr_model::error::CODE_STORE_IO;
++use grdr_ports::{ErasureReceipt, EventsPort, LakeManifest, TenantCtx};
++#[cfg(test)]
++use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
++use jiff::Timestamp;
++
++use super::EmbeddedStorage;
++
++impl EmbeddedStorage {
++    pub(in crate::store) fn seal_session_content(
++        &self,
++        session: &str,
++        record: &str,
++        content: &BTreeMap<String, String>,
++        now: Timestamp,
++    ) -> Result<BTreeMap<String, String>, CodedError> {
++        self.lake.seal_session_content(
++            &self.org_ctx,
++            session,
++            record,
++            content,
++            now.as_millisecond(),
++        )
++    }
++
++    #[cfg(test)]
++    pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
++        let fence = *self.bus_fence.lock().map_err(|_| {
++            CodedError::new(
++                CODE_STORE_IO,
++                "Embedded bus fence mutex poisoned.",
++                "Restart server.",
++            )
++        })?;
++        self.lake.flush(&self.org_ctx, fence, now_ms, now_ms)
++    }
++
++    #[cfg(test)]
++    pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
++        let fence = *self.bus_fence.lock().map_err(|_| {
++            CodedError::new(
++                CODE_STORE_IO,
++                "Embedded bus fence mutex poisoned.",
++                "Restart server.",
++            )
++        })?;
++        self.lake.compact_and_retain(&self.org_ctx, fence, now_ms)
++    }
++
++    #[cfg(test)]
++    pub(crate) fn query_lake(&self, query: &LakeQueryIr) -> Result<LakeQueryResult, CodedError> {
++        let read_ctx = TenantCtx::Single(self.org_ctx.clone());
++        self.lake.execute_query_ir(&read_ctx, query)
++    }
++
++    pub(crate) fn erase_lake_session(
++        &self,
++        root_session_id: &str,
++        reason: &str,
++        now_ms: i64,
++    ) -> Result<ErasureReceipt, CodedError> {
++        self.lake
++            .erase_session(&self.org_ctx, root_session_id, reason, now_ms)
++    }
++
++    pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
++        let read_ctx = TenantCtx::Single(self.org_ctx.clone());
++        self.lake.manifest(&read_ctx)
++    }
++}
+diff --git a/programs/grdr-server/src/store/session_capture.rs b/programs/grdr-server/src/store/session_capture.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad470f5cfa9b18627f23ff4aadf9240291eddeb8
+--- /dev/null
++++ b/programs/grdr-server/src/store/session_capture.rs
+@@ -0,0 +1,131 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use std::collections::BTreeMap;
++
++use grdr_core::capture::{CaptureSource, capture_attempt, capture_receipt};
++use grdr_model::error::CODE_STORE_IO;
++use grdr_model::{BatchEventsInput, CodedError, SignatureStatus, TrustedKeyInfo, verify_receipt};
++use grdr_schema::capture::CaptureLevel;
++use jiff::Timestamp;
++
++use super::persistence::EmbeddedStorage;
++use super::surfaces_comply::ops::activate_due_capture_and_audit;
++use super::{AppState, StoreData};
++
++const CONTENT_NAMESPACE: &str = "session_content";
++
++#[cfg(test)]
++#[path = "session_capture_tests.rs"]
++mod tests;
++
++impl AppState {
++    pub(super) fn effective_capture_level(
++        &self,
++        state: &mut StoreData,
++        now: Timestamp,
++    ) -> Result<CaptureLevel, CodedError> {
++        let previous = state
++            .surfaces
++            .compliance
++            .as_ref()
++            .map(|comp| (comp.capture_level, comp.pending_capture_change.clone()));
++        if activate_due_capture_and_audit(state, now)
++            && let Err(error) = self.persist_store(state)
++        {
++            if let Some((level, pending)) = previous
++                && let Some(comp) = state.surfaces.compliance.as_mut()
++            {
++                comp.capture_level = level;
++                comp.pending_capture_change = pending;
++            }
++            state.audit.drain(..1);
++            return Err(error);
++        }
++        Ok(state
++            .surfaces
++            .compliance
++            .as_ref()
++            .map_or_else(CaptureLevel::default, |comp| comp.capture_level))
++    }
++
++    pub(super) fn capture_batch(
++        &self,
++        mut batch: BatchEventsInput,
++        level: CaptureLevel,
++        keys: &[TrustedKeyInfo],
++        now: Timestamp,
++    ) -> Result<BatchEventsInput, CodedError> {
++        for attempt in &mut batch.attempts {
++            let captured = capture_attempt(attempt, level, CaptureSource::Ingest)?;
++            if let Some(storage) = &self.storage {
++                storage.persist_sealed_session_content(
++                    &attempt.session_id,
++                    "attempt",
++                    &attempt.id,
++                    &captured.content,
++                    now,
++                )?;
++            }
++            *attempt = captured.metadata;
++        }
++        for receipt in &mut batch.receipts {
++            let captured = capture_receipt(receipt, level, CaptureSource::Ingest)?;
++            if let Some(storage) = &self.storage {
++                storage.persist_sealed_session_content(
++                    &receipt.session_id,
++                    "receipt",
++                    &receipt.receipt_id,
++                    &captured.content,
++                    now,
++                )?;
++            }
++            let mut metadata = captured.metadata;
++            metadata.signature_verified = match verify_receipt(receipt, keys) {
++                SignatureStatus::Verified => Some(true),
++                SignatureStatus::Invalid => Some(false),
++                SignatureStatus::Unsigned => None,
++            };
++            if metadata.target != receipt.target {
++                metadata.signature = None;
++                metadata.key_id = None;
++                metadata.receipt_digest.clear();
++            }
++            *receipt = metadata;
++        }
++        Ok(batch)
++    }
++}
++
++impl EmbeddedStorage {
++    fn persist_sealed_session_content(
++        &self,
++        session: &str,
++        kind: &str,
++        id: &str,
++        content: &BTreeMap<String, String>,
++        now: Timestamp,
++    ) -> Result<(), CodedError> {
++        if content.is_empty() {
++            return Ok(());
++        }
++        let key = serde_json::to_string(&(session, kind, id)).map_err(|_| content_store_error())?;
++        if self.kv_get(CONTENT_NAMESPACE, &key)?.is_some() {
++            return Ok(());
++        }
++        let sealed = self.seal_session_content(session, &key, content, now)?;
++        if !sealed.is_empty() {
++            let encoded = serde_json::to_string(&sealed).map_err(|_| content_store_error())?;
++            self.kv_put_if_unchanged(CONTENT_NAMESPACE, &key, None, &encoded)?;
++        }
++        Ok(())
++    }
++}
++
++fn content_store_error() -> CodedError {
++    CodedError::new(
++        CODE_STORE_IO,
++        "Could not encode sealed session content.",
++        "Check session storage.",
++    )
++}
+diff --git a/programs/grdr-server/src/store/session_capture_tests.rs b/programs/grdr-server/src/store/session_capture_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..089c7b36adb9ae9944baab82c307e8f71fe1cf8c
+--- /dev/null
++++ b/programs/grdr-server/src/store/session_capture_tests.rs
+@@ -0,0 +1,168 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use grdr_core::capture::{CaptureSource, capture_attempt};
++use grdr_model::{ActionAttempt, BatchEventsInput};
++
++use super::*;
++use crate::store::StorageBackend;
++use crate::store::surfaces_comply_seed::ensure_compliance_seeded;
++use crate::store::surfaces_types::PendingCaptureChange;
++
++const SESSION: &str = "sess-capture-test";
++const TARGET: &str = "run customer-only trace target";
++const SUMMARY: &str = "customer-only trace summary";
++const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
++
++fn batch(target: &str) -> BatchEventsInput {
++    BatchEventsInput {
++        device_id: "dev-capture-test".into(),
++        attempts: vec![ActionAttempt {
++            id: "att-capture-test".into(),
++            session_id: SESSION.into(),
++            device_id: "dev-capture-test".into(),
++            target: target.into(),
++            summary: SUMMARY.into(),
++            timestamp: Timestamp::now(),
++            ..ActionAttempt::default()
++        }],
++        receipts: Vec::new(),
++    }
++}
++
++async fn set_level(state: &AppState, level: CaptureLevel) {
++    let mut data = state.inner.write().await;
++    ensure_compliance_seeded(&mut data, Timestamp::now());
++    data.surfaces.compliance.as_mut().unwrap().capture_level = level;
++}
++
++async fn assert_session_metadata(state: &AppState) {
++    let detail = state.session_detail(SESSION).await.unwrap();
++    assert_eq!(detail.session.id, SESSION);
++    assert_eq!(detail.attempts.len(), 1);
++    assert!(detail.attempts[0].target.is_empty());
++    assert!(detail.attempts[0].summary.is_empty());
++}
++
++#[tokio::test]
++async fn metadata_strips_content_and_keeps_session_renderable() {
++    let state = AppState::init(StorageBackend::Memory, false).unwrap();
++    state.ingest_batch(batch(TARGET)).await.unwrap();
++    assert_session_metadata(&state).await;
++    let data = state.inner.read().await;
++    assert!(data.attempts[0].target.is_empty());
++    assert!(data.attempts[0].summary.is_empty());
++}
++
++#[tokio::test]
++async fn redacted_arguments_strips_unmarked_secret() {
++    let state = AppState::init(StorageBackend::Memory, false).unwrap();
++    set_level(&state, CaptureLevel::RedactedArguments).await;
++    state.ingest_batch(batch(SECRET)).await.unwrap();
++    assert_session_metadata(&state).await;
++    let data = state.inner.read().await;
++    assert!(data.attempts[0].target.is_empty());
++}
++
++#[test]
++fn redacted_endpoint_projection_satisfies_ingest_without_sending_the_secret() {
++    let input = ActionAttempt {
++        target: format!("login --token {SECRET}"),
++        summary: SUMMARY.into(),
++        ..ActionAttempt::default()
++    };
++    let level = CaptureLevel::RedactedArguments;
++    let upload = capture_attempt(&input, level, CaptureSource::Endpoint)
++        .unwrap()
++        .into_upload()
++        .unwrap();
++    assert!(!upload.target.contains(SECRET));
++    assert!(upload.target.contains("[REDACTED:"));
++    assert!(upload.summary.is_empty());
++
++    let captured = capture_attempt(&upload, level, CaptureSource::Ingest).unwrap();
++    assert_eq!(captured.content.get("/target"), Some(&upload.target));
++    assert!(captured.metadata.target.is_empty());
++
++    let forged = ActionAttempt {
++        target: format!("{} {SECRET}", upload.target),
++        ..upload
++    };
++    let captured = capture_attempt(&forged, level, CaptureSource::Ingest).unwrap();
++    assert!(captured.content.is_empty());
++}
++
++#[tokio::test]
++async fn activated_capture_seals_content_before_disk_writes() {
++    let dir = std::env::temp_dir().join(format!("grdr-capture-{}", uuid::Uuid::now_v7()));
++    let backend = StorageBackend::Disk(dir.clone());
++    {
++        let state = AppState::init(backend.clone(), false).unwrap();
++        let now = Timestamp::now();
++        {
++            let mut data = state.inner.write().await;
++            ensure_compliance_seeded(&mut data, now);
++            data.surfaces
++                .compliance
++                .as_mut()
++                .unwrap()
++                .pending_capture_change = Some(PendingCaptureChange {
++                target_capture_level: CaptureLevel::FullContent,
++                requested_at: now.to_string(),
++                effective_at: now.to_string(),
++                notice_rule: "advance notice".into(),
++                actor: "privacy-admin".into(),
++            });
++        }
++        state.ingest_batch(batch(TARGET)).await.unwrap();
++        state.ingest_batch(batch(TARGET)).await.unwrap();
++        assert_session_metadata(&state).await;
++        let records = state
++            .storage
++            .as_ref()
++            .unwrap()
++            .kv_list(CONTENT_NAMESPACE)
++            .unwrap();
++        let [(_, record)] = records.as_slice() else {
++            panic!("expected one sealed record after retry");
++        };
++        let sealed: BTreeMap<String, String> = serde_json::from_str(record).unwrap();
++        assert_eq!(sealed.len(), 2);
++        assert!(sealed.contains_key("/target"));
++        assert!(sealed.contains_key("/summary"));
++        let data = state.inner.read().await;
++        assert_eq!(
++            data.audit
++                .iter()
++                .filter(|row| row.kind == "compliance.capture.activated")
++                .count(),
++            1
++        );
++    }
++    {
++        let state = AppState::init(backend, false).unwrap();
++        assert_session_metadata(&state).await;
++        assert_no_plaintext(&dir);
++    }
++    std::fs::remove_dir_all(dir).unwrap();
++}
++
++fn assert_no_plaintext(dir: &std::path::Path) {
++    for entry in std::fs::read_dir(dir).unwrap() {
++        let entry = entry.unwrap();
++        if entry.file_type().unwrap().is_dir() {
++            assert_no_plaintext(&entry.path());
++            continue;
++        }
++        let bytes = std::fs::read(entry.path()).unwrap();
++        for plaintext in [TARGET, SUMMARY] {
++            assert!(
++                !bytes
++                    .windows(plaintext.len())
++                    .any(|window| window == plaintext.as_bytes()),
++                "plaintext found in {}",
++                entry.path().display()
++            );
++        }
++    }
++}
+diff --git a/programs/grdr-server/src/store/session_ops.rs b/programs/grdr-server/src/store/session_ops.rs
+index 69c303775592dba4571b56bd6ff640315f4b9ea1..1b02db6da1a51e897e5c105f8d4eb63595386dd9 100644
+--- a/programs/grdr-server/src/store/session_ops.rs
++++ b/programs/grdr-server/src/store/session_ops.rs
+@@ -5,7 +5,7 @@ use jiff::Timestamp;
+ use uuid::Uuid;
+ 
+ use grdr_core::{detect, policy, session};
+-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
++use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_STORE_IO};
+ use grdr_model::eval::add_seconds;
+ use grdr_model::{
+     ActionAttempt, ApprovalRequest, ApprovalState, AuditEntry, BatchEventsInput,
+@@ -93,8 +93,9 @@ impl AppState {
+             last_refusal,
+         };
+ 
+-        let (packs, grants, kill_switch) = {
++        let (packs, grants, kill_switch, capture_level) = {
+             let mut guard = self.inner.write().await;
++            let capture_level = self.effective_capture_level(&mut guard, now)?;
+             let code_before = guard
+                 .devices
+                 .iter()
+@@ -152,6 +153,7 @@ impl AppState {
+                     .cloned()
+                     .collect(),
+                 guard.kill_switch.clone(),
++                capture_level,
+             )
+         };
+ 
+@@ -166,6 +168,7 @@ impl AppState {
+         );
+ 
+         Ok(DeviceCheckinResponse {
++            capture_level,
+             device,
+             packs,
+             grants,
+@@ -242,14 +245,28 @@ impl AppState {
+         batch: BatchEventsInput,
+     ) -> Result<BatchEventsResponse, CodedError> {
+         let now = Timestamp::now();
+-        let accepted = batch.receipts.len();
++        let accepted = batch.attempts.len().saturating_add(batch.receipts.len());
+         let mut findings_created: usize = 0;
+ 
+-        let bus_payload = serde_json::to_vec(&batch).unwrap_or_default();
+-        let device_id_for_bus = batch.device_id.clone();
+-
+         {
+             let mut guard = self.inner.write().await;
++            let level = self.effective_capture_level(&mut guard, now)?;
++            let mut keys = self.trusted_keys();
++            keys.extend(
++                guard
++                    .devices
++                    .iter()
++                    .filter_map(|device| device.public_key.clone()),
++            );
++            let batch = self.capture_batch(batch, level, &keys, now)?;
++            let bus_payload = serde_json::to_vec(&batch).map_err(|_| {
++                CodedError::new(
++                    CODE_STORE_IO,
++                    "Could not encode captured batch.",
++                    "Check event storage.",
++                )
++            })?;
++            let device_id_for_bus = batch.device_id.clone();
+             let device_name = guard
+                 .devices
+                 .iter()
+@@ -326,7 +343,7 @@ impl AppState {
+         if accepted > 0 {
+             self.emit_live(
+                 "uplink.batch",
+-                format!("Ingested {accepted} endpoint decision receipt(s)"),
++                format!("Ingested {accepted} endpoint event(s)"),
+                 None,
+             );
+         }
+@@ -409,7 +426,7 @@ impl AppState {
+                 r.signature_verified = match verify_receipt(&r, &keys) {
+                     SignatureStatus::Verified => Some(true),
+                     SignatureStatus::Invalid => Some(false),
+-                    SignatureStatus::Unsigned => None,
++                    SignatureStatus::Unsigned => r.signature_verified,
+                 };
+                 r
+             })
+diff --git a/programs/grdr-server/src/store/surfaces_comply.rs b/programs/grdr-server/src/store/surfaces_comply.rs
+index 1f65e353c987d84590c5a4ab06dd612f6d4bc42c..a098ad2a76b21aea2b4bf3743704b880c1d3443c 100644
+--- a/programs/grdr-server/src/store/surfaces_comply.rs
++++ b/programs/grdr-server/src/store/surfaces_comply.rs
+@@ -52,31 +52,13 @@ impl AppState {
+         tenant_id: &str,
+     ) -> GetComplianceWorkspaceResponse {
+         let now = Timestamp::now();
+-        let mut persist_error: Option<String> = None;
+-        {
++        let persist_error = {
+             let mut guard = self.inner.write().await;
+             ensure_compliance_seeded(&mut guard, now);
+-            let prev_snapshot = guard
+-                .surfaces
+-                .compliance
+-                .as_ref()
+-                .map(|c| (c.capture_level.clone(), c.pending_capture_change.clone()));
+-            let audit_len_before = guard.audit.len();
+-            if ops::activate_due_capture_and_audit(&mut guard, now)
+-                && let Err(err) = self.persist_store(&guard)
+-            {
+-                if let (Some((prev_cap, prev_pending)), Some(comp)) =
+-                    (prev_snapshot, guard.surfaces.compliance.as_mut())
+-                {
+-                    comp.capture_level = prev_cap;
+-                    comp.pending_capture_change = prev_pending;
+-                }
+-                if guard.audit.len() > audit_len_before && !guard.audit.is_empty() {
+-                    guard.audit.remove(0);
+-                }
+-                persist_error = Some(err.message);
+-            }
+-        }
++            self.effective_capture_level(&mut guard, now)
++                .err()
++                .map(|error| error.message)
++        };
+         let lake_result = match &self.storage {
+             Some(s) => match s.lake_manifest() {
+                 Ok(manifest) => Ok(manifest),
+@@ -168,23 +150,15 @@ impl AppState {
+         let mut guard = self.inner.write().await;
+         ensure_compliance_seeded(&mut guard, now);
+ 
+-        if let Some(ref mut comp) = guard.surfaces.compliance
+-            && let Some(pending) = ops::activate_due_capture_change(comp, now)
++        let current_capture = self.effective_capture_level(&mut guard, now)?;
++        if requested_capture.is_some_and(|level| level > current_capture)
++            && (!auth.confirmation.is_step_up() || caller_basis.is_none())
+         {
+-            guard.audit.insert(
+-                0,
+-                AuditEntry {
+-                    id: format!("aud_{}", Uuid::now_v7().simple()),
+-                    timestamp: now,
+-                    kind: "compliance.capture.activated".to_owned(),
+-                    actor: pending.actor,
+-                    summary: format!(
+-                        "Activated scheduled capture increase to `{}` after advance notice",
+-                        pending.target_capture_level
+-                    ),
+-                    target: "compliance-capture".to_owned(),
+-                },
+-            );
++            return Err(CodedError::new(
++                CODE_INVALID_INPUT,
++                "Increasing capture requires step-up verification and a recorded legal basis.",
++                "Provide a legal basis and confirm the capture increase.",
++            ));
+         }
+ 
+         let current_profile = guard
+@@ -208,7 +182,6 @@ impl AppState {
+             ));
+         }
+ 
+-        let requested_capture_str = requested_capture.map(|c| ops::capture_level_str(c).to_owned());
+         let actor = auth.principal_id.clone();
+         if is_downgrade {
+             let staged_summary = policy::stage_or_complete_downgrade(
+@@ -218,7 +191,7 @@ impl AppState {
+                     actor: &actor,
+                     presets: &presets,
+                     caller_basis: &caller_basis,
+-                    requested_capture_str: &requested_capture_str,
++                    requested_capture,
+                     now,
+                 },
+             )?;
+@@ -241,6 +214,7 @@ impl AppState {
+             guard.privacy.user_risk_scoring = false;
+         }
+ 
++        let mut capture_level = current_capture;
+         let mut notice_note = String::new();
+         if let Some(ref mut comp) = guard.surfaces.compliance {
+             notice_note = policy::apply_capture_schedule_update(
+@@ -250,6 +224,7 @@ impl AppState {
+                 &actor,
+                 now,
+             )?;
++            capture_level = comp.capture_level;
+             comp.privacy_profile = profile;
+             comp.presets = presets;
+             comp.override_legal_basis = caller_basis;
+@@ -273,7 +248,7 @@ impl AppState {
+             );
+         }
+ 
+-        let summary = retention_summary_from_policy(&resolved);
++        let summary = retention_summary_from_policy(&resolved, capture_level);
+         guard.audit.insert(
+             0,
+             AuditEntry {
+diff --git a/programs/grdr-server/src/store/surfaces_comply_helpers.rs b/programs/grdr-server/src/store/surfaces_comply_helpers.rs
+index 9fc44a04d4f16aa5c9f8db56c6f33c52213fb9c0..64d5ea4fc34066fc360a290db4651e49dd1aa860 100644
+--- a/programs/grdr-server/src/store/surfaces_comply_helpers.rs
++++ b/programs/grdr-server/src/store/surfaces_comply_helpers.rs
+@@ -203,6 +203,8 @@ pub(crate) fn build_retention_summary(
+                     backup_days_max: 0,
+                     legal_basis: Vec::new(),
+                     conflict_note: err.to_string(),
++                    capture_level: comp.capture_level.as_str().to_owned(),
++                    capture_levels: capture_levels(),
+                 };
+             }
+         };
+@@ -236,7 +238,7 @@ pub(crate) fn build_retention_summary(
+         audit_days: None,
+         hot_days: None,
+     }) {
+-        Ok(policy) => retention_summary_from_policy(&policy),
++        Ok(policy) => retention_summary_from_policy(&policy, comp.capture_level),
+         Err(err) => RetentionStateSummary {
+             organisation: organisation.to_owned(),
+             privacy_profile: profile_str(comp.privacy_profile).to_owned(),
+@@ -253,11 +255,23 @@ pub(crate) fn build_retention_summary(
+             backup_days_max: 35,
+             legal_basis: Vec::new(),
+             conflict_note: err.to_string(),
++            capture_level: comp.capture_level.as_str().to_owned(),
++            capture_levels: capture_levels(),
+         },
+     }
+ }
+ 
+-pub(crate) fn retention_summary_from_policy(policy: &RetentionPolicy) -> RetentionStateSummary {
++fn capture_levels() -> Vec<String> {
++    grdr_schema::capture::CAPTURE_LEVELS
++        .iter()
++        .map(|level| level.name.to_owned())
++        .collect()
++}
++
++pub(crate) fn retention_summary_from_policy(
++    policy: &RetentionPolicy,
++    capture_level: grdr_schema::capture::CaptureLevel,
++) -> RetentionStateSummary {
+     RetentionStateSummary {
+         organisation: policy.organisation.clone(),
+         privacy_profile: profile_str(policy.ceilings_from).to_owned(),
+@@ -278,6 +292,8 @@ pub(crate) fn retention_summary_from_policy(policy: &RetentionPolicy) -> Retenti
+             .map(|b| clean_customer_basis(b))
+             .collect(),
+         conflict_note: String::new(),
++        capture_level: capture_level.as_str().to_owned(),
++        capture_levels: capture_levels(),
+     }
+ }
+ 
+diff --git a/programs/grdr-server/src/store/surfaces_comply_ops.rs b/programs/grdr-server/src/store/surfaces_comply_ops.rs
+index acee28f255085d81da41b540f235af8e0ff5b093..828d1e72f7810336376b20a14e777afb9ff79286 100644
+--- a/programs/grdr-server/src/store/surfaces_comply_ops.rs
++++ b/programs/grdr-server/src/store/surfaces_comply_ops.rs
+@@ -100,7 +100,7 @@ pub(crate) fn build_server_ropa_doc(
+             dpo_contact: dpo.to_owned(),
+             org_region: "local-deployment".to_owned(),
+             judge_region: "local-only".to_owned(),
+-            capture_level: comp.capture_level.clone(),
++            capture_level: comp.capture_level.as_str().to_owned(),
+             data_categories: vec![
+                 "pseudonymous-action-metadata".to_owned(),
+                 "signed-decision-receipts".to_owned(),
+@@ -176,8 +176,8 @@ pub(crate) fn build_server_privacy_docs(
+     let policy = resolve_policy_for_comp(comp, tenant_id)?;
+     let sched = schedule_capture_change(
+         comp.privacy_profile,
+-        CaptureLevel::MetadataOnly,
+-        CaptureLevel::MetadataAndSignals,
++        CaptureLevel::Metadata,
++        CaptureLevel::RedactedArguments,
+         now,
+     )
+     .map_err(comply_to_coded)?;
+@@ -205,10 +205,10 @@ pub(crate) fn build_server_privacy_docs(
+     let cfg = PrivacyDocConfig {
+         organisation: tenant_id.to_owned(),
+         profile: comp.privacy_profile,
+-        capture_level: comp.capture_level.clone(),
++        capture_level: comp.capture_level.as_str().to_owned(),
+         retention_summary: format!(
+             "capture={} | profile={:?} | {}d activity / {}d audit / {}d max backup age-out",
+-            comp.capture_level,
++            comp.capture_level.as_str(),
+             comp.privacy_profile,
+             policy.activity_days,
+             policy.audit_days,
+@@ -339,14 +339,6 @@ fn count_oversight_reviewers(data: &StoreData) -> usize {
+     reviewers.len()
+ }
+ 
+-pub(crate) fn capture_level_str(level: CaptureLevel) -> &'static str {
+-    match level {
+-        CaptureLevel::MetadataOnly => "metadata-only",
+-        CaptureLevel::MetadataAndSignals => "metadata-and-signals",
+-        CaptureLevel::ContentGrantOnly => "content-grant-only",
+-    }
+-}
+-
+ pub(crate) fn activate_due_capture_change(
+     comp: &mut ComplianceGovernanceState,
+     now: Timestamp,
+@@ -357,7 +349,7 @@ pub(crate) fn activate_due_capture_change(
+         return None;
+     }
+     let activated = comp.pending_capture_change.take()?;
+-    comp.capture_level = activated.target_capture_level.clone();
++    comp.capture_level = activated.target_capture_level;
+     Some(activated)
+ }
+ 
+@@ -379,7 +371,7 @@ pub(crate) fn activate_due_capture_and_audit(guard: &mut StoreData, now: Timesta
+             actor: pending.actor,
+             summary: format!(
+                 "Activated scheduled capture increase to `{}` after advance notice",
+-                pending.target_capture_level
++                pending.target_capture_level.as_str()
+             ),
+             target: "compliance-capture".to_owned(),
+         },
+@@ -391,11 +383,11 @@ pub(crate) fn extend_pending_capture_for_works_council(
+     comp: &mut ComplianceGovernanceState,
+     now: Timestamp,
+ ) -> Result<Option<String>, CodedError> {
+-    let prev_cap = parse_capture_level(&comp.capture_level).unwrap_or(CaptureLevel::MetadataOnly);
++    let prev_cap = comp.capture_level;
+     let Some(ref mut pending) = comp.pending_capture_change else {
+         return Ok(None);
+     };
+-    let target_cap = parse_capture_level(&pending.target_capture_level)?;
++    let target_cap = pending.target_capture_level;
+     let orig_req = pending.requested_at.parse::<Timestamp>().unwrap_or(now);
+     let sched = schedule_capture_change(
+         grdr_comply::PrivacyCeilingProfile::WorksCouncil,
+@@ -457,14 +449,11 @@ pub(crate) fn validate_live_incident_and_finding_refs(
+ }
+ 
+ pub(crate) fn parse_capture_level(raw: &str) -> Result<CaptureLevel, CodedError> {
+-    match raw.trim().to_ascii_lowercase().as_str() {
+-        "metadata-only" | "metadata_only" => Ok(CaptureLevel::MetadataOnly),
+-        "metadata-and-signals" | "metadata_and_signals" => Ok(CaptureLevel::MetadataAndSignals),
+-        "content-grant-only" | "content_grant_only" => Ok(CaptureLevel::ContentGrantOnly),
+-        _ => Err(CodedError::new(
++    CaptureLevel::from_name(raw.trim()).ok_or_else(|| {
++        CodedError::new(
+             CODE_INVALID_INPUT,
+-            format!("Unsupported capture level `{raw}`."),
+-            "Use `metadata-only`, `metadata-and-signals`, or `content-grant-only`.",
+-        )),
+-    }
++            "Unsupported capture level.",
++            "Use one of the capture levels listed in the compliance workspace.",
++        )
++    })
+ }
+diff --git a/programs/grdr-server/src/store/surfaces_comply_policy.rs b/programs/grdr-server/src/store/surfaces_comply_policy.rs
+index e753854a37779f8823d5c7dfd6e81c9a2ae4550a..dcd7f3428f69aac4c104e86c3cb8fbc1491dfccf 100644
+--- a/programs/grdr-server/src/store/surfaces_comply_policy.rs
++++ b/programs/grdr-server/src/store/surfaces_comply_policy.rs
+@@ -13,9 +13,7 @@ use grdr_model::{AuditEntry, CodedError};
+ use grdr_proto::api::surfaces::RetentionStateSummary;
+ 
+ use crate::store::StoreData;
+-use crate::store::surfaces_comply::ops::{
+-    capture_level_str, extend_pending_capture_for_works_council, parse_capture_level,
+-};
++use crate::store::surfaces_comply::ops::extend_pending_capture_for_works_council;
+ use crate::store::surfaces_comply_helpers::{build_retention_summary, comply_to_coded};
+ use crate::store::surfaces_types::{
+     ComplianceGovernanceState, DisclosureRecord, PendingCaptureChange, PendingProfileDowngrade,
+@@ -26,7 +24,7 @@ pub(crate) struct DowngradeProposal<'a> {
+     pub(crate) actor: &'a str,
+     pub(crate) presets: &'a [RetentionPreset],
+     pub(crate) caller_basis: &'a Option<String>,
+-    pub(crate) requested_capture_str: &'a Option<String>,
++    pub(crate) requested_capture: Option<CaptureLevel>,
+     pub(crate) now: Timestamp,
+ }
+ 
+@@ -43,7 +41,7 @@ pub(crate) fn stage_or_complete_downgrade(
+                     first_approver: input.actor.to_owned(),
+                     presets: input.presets.to_vec(),
+                     override_legal_basis: input.caller_basis.clone(),
+-                    requested_capture_level: input.requested_capture_str.clone(),
++                    requested_capture_level: input.requested_capture,
+                     requested_at: input.now.to_string(),
+                 });
+                 comp.disclosures.insert(
+@@ -66,7 +64,7 @@ pub(crate) fn stage_or_complete_downgrade(
+             Some(pending) => {
+                 if pending.presets.as_slice() != input.presets
+                     || pending.override_legal_basis != *input.caller_basis
+-                    || pending.requested_capture_level != *input.requested_capture_str
++                    || pending.requested_capture_level != input.requested_capture
+                 {
+                     return Err(CodedError::new(
+                         CODE_INVALID_INPUT,
+@@ -109,14 +107,13 @@ pub(crate) fn apply_capture_schedule_update(
+     actor: &str,
+     now: Timestamp,
+ ) -> Result<String, CodedError> {
+-    let prev_capture =
+-        parse_capture_level(&comp.capture_level).unwrap_or(CaptureLevel::MetadataOnly);
++    let prev_capture = comp.capture_level;
+     if let Some(next_cap) = requested_capture {
+         let sched = schedule_capture_change(profile, prev_capture, next_cap, now)
+             .map_err(comply_to_coded)?;
+         return match sched.schedule {
+             NoticeChangeState::Immediate => {
+-                comp.capture_level = capture_level_str(next_cap).to_owned();
++                comp.capture_level = next_cap;
+                 comp.pending_capture_change = None;
+                 Ok(String::new())
+             }
+@@ -126,7 +123,7 @@ pub(crate) fn apply_capture_schedule_update(
+                 effective_at,
+             } => {
+                 comp.pending_capture_change = Some(PendingCaptureChange {
+-                    target_capture_level: capture_level_str(next_cap).to_owned(),
++                    target_capture_level: next_cap,
+                     requested_at: now.to_string(),
+                     effective_at: effective_at.to_string(),
+                     notice_rule: format!(
+diff --git a/programs/grdr-server/src/store/surfaces_comply_seed.rs b/programs/grdr-server/src/store/surfaces_comply_seed.rs
+index 7708db2562fd7ea77cbf2939bd620f630790557b..91a1d34a52725ea1908955cd01f55cebc3c860c1 100644
+--- a/programs/grdr-server/src/store/surfaces_comply_seed.rs
++++ b/programs/grdr-server/src/store/surfaces_comply_seed.rs
+@@ -75,7 +75,7 @@ pub(crate) fn ensure_compliance_seeded(data: &mut StoreData, _now: Timestamp) {
+         },
+         presets: vec![RetentionPreset::Default],
+         override_legal_basis: None,
+-        capture_level: "metadata-only".to_owned(),
++        capture_level: grdr_schema::capture::CaptureLevel::default(),
+         legal_holds: Vec::new(),
+         pending_holds: Vec::new(),
+         subject_requests: Vec::new(),
+diff --git a/programs/grdr-server/src/store/surfaces_comply_tests.rs b/programs/grdr-server/src/store/surfaces_comply_tests.rs
+index 845514e48b47f8a53154bb70c5017912bb18dd53..5aae3dc2513ca53fff657acbb07cce7a00edb000 100644
+--- a/programs/grdr-server/src/store/surfaces_comply_tests.rs
++++ b/programs/grdr-server/src/store/surfaces_comply_tests.rs
+@@ -108,8 +108,8 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
+             UpdateCompliancePolicyRequest {
+                 privacy_profile: "works-council".into(),
+                 presets: vec!["default".into()],
+-                override_legal_basis: None,
+-                capture_level: Some("metadata-and-signals".into()),
++                override_legal_basis: Some("Organisational security operations".into()),
++                capture_level: Some("redacted_arguments".into()),
+             },
+             &auth,
+         )
+@@ -597,8 +597,8 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
+             UpdateCompliancePolicyRequest {
+                 privacy_profile: "standard".into(),
+                 presets: vec!["default".into()],
+-                override_legal_basis: None,
+-                capture_level: Some("metadata-and-signals".into()),
++                override_legal_basis: Some("Organisational security operations".into()),
++                capture_level: Some("redacted_arguments".into()),
+             },
+             &dpo_a,
+         )
+@@ -607,7 +607,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
+     {
+         let mut g = state.inner.write().await;
+         let comp = g.surfaces.compliance.as_mut().unwrap();
+-        assert_eq!(comp.capture_level, "metadata-only");
++        assert_eq!(comp.capture_level, grdr_comply::CaptureLevel::Metadata);
+         let pending = comp.pending_capture_change.as_mut().unwrap();
+         pending.effective_at =
+             Timestamp::from_second(Timestamp::now().as_second().saturating_sub(60))
+@@ -618,7 +618,10 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
+     {
+         let g = state.inner.read().await;
+         let comp = g.surfaces.compliance.as_ref().unwrap();
+-        assert_eq!(comp.capture_level, "metadata-and-signals");
++        assert_eq!(
++            comp.capture_level,
++            grdr_comply::CaptureLevel::RedactedArguments
++        );
+         assert!(comp.pending_capture_change.is_none());
+     }
+ 
+@@ -660,7 +663,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
+                 privacy_profile: "works-council".into(),
+                 presets: vec!["default".into()],
+                 override_legal_basis: None,
+-                capture_level: Some("metadata-only".into()),
++                capture_level: Some("metadata".into()),
+             },
+             &dpo_a,
+         )
+@@ -963,8 +966,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
+             UpdateCompliancePolicyRequest {
+                 privacy_profile: "standard".into(),
+                 presets: vec!["default".into()],
+-                override_legal_basis: None,
+-                capture_level: Some("metadata-and-signals".into()),
++                override_legal_basis: Some("Organisational security operations".into()),
++                capture_level: Some("redacted_arguments".into()),
+             },
+             &dpo_a,
+         )
+diff --git a/programs/grdr-server/src/store/surfaces_types.rs b/programs/grdr-server/src/store/surfaces_types.rs
+index c458bf813a6c15468e68e753a239ec6ef4cb66e3..ee7ee1d443b20bd535a25dce33cae0ae1290bf52 100644
+--- a/programs/grdr-server/src/store/surfaces_types.rs
++++ b/programs/grdr-server/src/store/surfaces_types.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
++use grdr_schema::capture::CaptureLevel;
++
+ use std::collections::BTreeMap;
+ 
+ use serde::{Deserialize, Serialize};
+@@ -123,7 +125,7 @@ pub struct PendingLegalHoldRecord {
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ pub struct PendingCaptureChange {
+-    pub target_capture_level: String,
++    pub target_capture_level: CaptureLevel,
+     pub requested_at: String,
+     pub effective_at: String,
+     pub notice_rule: String,
+@@ -138,7 +140,7 @@ pub struct PendingProfileDowngrade {
+     pub presets: Vec<RetentionPreset>,
+     pub override_legal_basis: Option<String>,
+     #[serde(default)]
+-    pub requested_capture_level: Option<String>,
++    pub requested_capture_level: Option<CaptureLevel>,
+     pub requested_at: String,
+ }
+ 
+@@ -156,7 +158,7 @@ pub struct ComplianceGovernanceState {
+     pub privacy_profile: PrivacyCeilingProfile,
+     pub presets: Vec<RetentionPreset>,
+     pub override_legal_basis: Option<String>,
+-    pub capture_level: String,
++    pub capture_level: CaptureLevel,
+     pub legal_holds: Vec<Hold>,
+     #[serde(default)]
+     pub pending_holds: Vec<PendingLegalHoldRecord>,
+diff --git a/programs/grdr-uplink/Cargo.toml b/programs/grdr-uplink/Cargo.toml
+index a3c7c97c4b21e6c6405b01f776a9553f03ecee94..f3add528dc8983c7344434bfff142391a5af0898 100644
+--- a/programs/grdr-uplink/Cargo.toml
++++ b/programs/grdr-uplink/Cargo.toml
+@@ -13,6 +13,7 @@ renders = "none"
+ [dependencies]
+ base64 = { workspace = true }
+ clap = { workspace = true }
++grdr-core = { workspace = true }
+ grdr-crypto = { workspace = true }
+ grdr-ipc-os = { workspace = true }
+ grdr-model = { workspace = true }
+@@ -20,6 +21,7 @@ grdr-os-clock = { workspace = true }
+ grdr-os-service = { workspace = true }
+ grdr-peer-os = { workspace = true }
+ grdr-proto = { workspace = true }
++grdr-schema = { workspace = true }
+ grdr-wire = { workspace = true }
+ jiff = { workspace = true }
+ reqwest = { workspace = true }
+diff --git a/programs/grdr-uplink/README.md b/programs/grdr-uplink/README.md
+index 8387e4d673d3e5513a0de8035a567d18b14a4af3..4f207b7cc96e016bccadd07fd0a4c1116ba1b4c9 100644
+--- a/programs/grdr-uplink/README.md
++++ b/programs/grdr-uplink/README.md
+@@ -24,6 +24,7 @@ cargo run -p grdr-uplink -- herd-sim --devices 1000000 --cells 100 --duration-se
+ - Runs without elevated privileges and talks only to the server address it is given.
+ - Signs requests with HTTP message signatures (RFC 9421), spreads reconnect times with jitter and back-off, and keeps separate lanes for different kinds of traffic.
+ - Uses an allow-list and pinned server keys.
++- Uploads metadata by default. Set the daemon service's `GRDR_UPLOAD_CAPTURE_CEILING` to approve a higher limit locally. The signed organisation setting may further restrict what the endpoint sends.
+ 
+ ## Related
+ 
+diff --git a/programs/grdr-uplink/src/main.rs b/programs/grdr-uplink/src/main.rs
+index f4993477e9f6bf8912cf16541d733722c240ea0a..cb905649523dd891c6d49011417f15cd22bc5202 100644
+--- a/programs/grdr-uplink/src/main.rs
++++ b/programs/grdr-uplink/src/main.rs
+@@ -12,6 +12,7 @@ use std::process::ExitCode;
+ 
+ use clap::{Parser, Subcommand};
+ use grdr_os_clock::{Clock, SystemClock};
++use grdr_schema::capture::{CaptureLevel, DEFAULT_CAPTURE_LEVEL};
+ use tracing_subscriber::EnvFilter;
+ 
+ use grdr_uplink::allowlist::{AllowEntry, parse_https_target};
+@@ -76,6 +77,8 @@ enum UplinkCommand {
+         spki_pins: Vec<String>,
+         #[arg(long)]
+         auth_file: Option<PathBuf>,
++        #[arg(long, default_value = DEFAULT_CAPTURE_LEVEL)]
++        capture_ceiling: String,
+     },
+ }
+ 
+@@ -210,6 +213,7 @@ fn run_cli(cli: Cli) -> Result<(), String> {
+             pinned_keys,
+             spki_pins,
+             auth_file,
++            capture_ceiling,
+         } => {
+             let network_mode = if isolated {
+                 let parsed = allow_list
+@@ -248,7 +252,14 @@ fn run_cli(cli: Cli) -> Result<(), String> {
+                 }
+                 None => OutboundAuth::default(),
+             };
++            let capture_ceiling = CaptureLevel::from_name(&capture_ceiling).ok_or_else(|| {
++                grdr_uplink::error::UplinkError::InvalidEndpoint {
++                    detail: "unknown endpoint capture ceiling".into(),
++                }
++                .to_string()
++            })?;
+             let config = UplinkWorkerConfig {
++                capture_ceiling,
+                 device_id: resolved_device_id,
+                 server_url: server.filter(|s| !s.trim().is_empty()),
+                 network_mode,
+diff --git a/programs/grdr-uplink/src/worker.rs b/programs/grdr-uplink/src/worker.rs
+index a0e7b724a3975f00faeaa2ca3d790892f0bc8b1a..b931bc223a8201bd3830ab059c8452e471e88bb0 100644
+--- a/programs/grdr-uplink/src/worker.rs
++++ b/programs/grdr-uplink/src/worker.rs
+@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, VecDeque};
+ use std::path::PathBuf;
+ 
+ use grdr_os_clock::Clock;
++use grdr_schema::capture::CaptureLevel;
+ use grdr_wire::limits::embedded_limits;
+ use grdr_wire::messages::{UplinkCommandFrame, UplinkEventFrame};
+ 
+@@ -41,6 +42,7 @@ const MAX_TRACKED_WAL_HASHES: usize = 32_768;
+ /// Startup configuration provisioned by `grdr-daemon` or CLI for an `UplinkWorkerState`.
+ #[derive(Clone, Debug)]
+ pub struct UplinkWorkerConfig {
++    pub capture_ceiling: CaptureLevel,
+     pub device_id: String,
+     pub server_url: Option<String>,
+     pub network_mode: NetworkMode,
+@@ -53,6 +55,8 @@ pub struct UplinkWorkerConfig {
+ /// Stateful worker coordinating fleet schedules, priority lane packing, staging, and verification.
+ #[derive(Debug)]
+ pub struct UplinkWorkerState {
++    capture_ceiling: CaptureLevel,
++    capture_policy: Option<(String, CaptureLevel)>,
+     device_id: String,
+     server_url: Option<String>,
+     schedule: ScheduleManager,
+@@ -76,6 +80,7 @@ pub struct UplinkWorkerState {
+ impl Default for UplinkWorkerConfig {
+     fn default() -> Self {
+         Self {
++            capture_ceiling: CaptureLevel::default(),
+             device_id: "dev-unassigned".to_string(),
+             server_url: None,
+             network_mode: NetworkMode::Standard,
+@@ -161,6 +166,8 @@ impl UplinkWorkerState {
+             now_mono_ms,
+         );
+         Ok(Self {
++            capture_policy: None,
++            capture_ceiling: config.capture_ceiling,
+             device_id: config.device_id,
+             server_url: config.server_url,
+             schedule,
+@@ -394,6 +401,7 @@ impl UplinkWorkerState {
+                         server_url: &srv,
+                         resolved_ips: &directive.resolved_ips,
+                         batch,
++                        capture_policy: self.capture_policy.as_ref(),
+                     },
+                 ),
+                 _ => {
+@@ -516,6 +524,10 @@ impl UplinkWorkerState {
+             }
+         };
+ 
++        self.capture_policy = Some((
++            outcome.server_url.clone(),
++            outcome.capture_level.min(self.capture_ceiling),
++        ));
+         self.channel.enter_subscribe("cell-0", now_mono);
+         UplinkEventFrame {
+             command_id: cmd.command_id.clone(),
+diff --git a/programs/grdr-uplink/src/worker_connect.rs b/programs/grdr-uplink/src/worker_connect.rs
+index 32b630d5ad8ea5472a3910eddc902b8db7f4588b..cdffaf632d8ced9a857589079dc59830b45b213c 100644
+--- a/programs/grdr-uplink/src/worker_connect.rs
++++ b/programs/grdr-uplink/src/worker_connect.rs
+@@ -246,6 +246,7 @@ mod tests {
+         let _ = std::fs::remove_dir_all(&stage_dir);
+ 
+         let checkin_resp = DeviceCheckinResponse {
++            capture_level: Default::default(),
+             device: Device {
+                 id: "dev-connect-1".to_owned(),
+                 hostname: "ws-connect".to_owned(),
+diff --git a/programs/grdr-uplink/src/worker_http.rs b/programs/grdr-uplink/src/worker_http.rs
+index 1512af2895ce3615f946b67e97b5cbe8b9810ce7..b1a3e730fbb2e0bd9b969d2e1f37a74ebf50e927 100644
+--- a/programs/grdr-uplink/src/worker_http.rs
++++ b/programs/grdr-uplink/src/worker_http.rs
+@@ -7,8 +7,9 @@
+ use std::collections::VecDeque;
+ use std::net::IpAddr;
+ 
++use grdr_schema::capture::CaptureLevel;
+ use grdr_wire::WireError;
+-use grdr_wire::checkin_reply::verify_checkin_reply;
++use grdr_wire::checkin_reply::open_checkin_reply;
+ use grdr_wire::messages::UplinkCommandFrame;
+ 
+ use crate::auth::{
+@@ -53,6 +54,7 @@ pub(crate) struct FlushRequest<'a> {
+     pub(crate) server_url: &'a str,
+     pub(crate) resolved_ips: &'a [IpAddr],
+     pub(crate) batch: &'a PackedPushBatch,
++    pub(crate) capture_policy: Option<&'a (String, CaptureLevel)>,
+ }
+ 
+ /// The signature over a check-in reply and the certificate that vouches for its key, as the
+@@ -64,12 +66,14 @@ pub(crate) struct CheckInProof {
+ }
+ 
+ pub(crate) struct LiveCheckInReply {
++    pub(crate) capture_level: CaptureLevel,
+     pub(crate) server_url: String,
+     pub(crate) body: Vec<u8>,
+     pub(crate) proof: CheckInProof,
+ }
+ 
+ pub(crate) struct LiveCheckInOutcome {
++    pub(crate) capture_level: CaptureLevel,
+     pub(crate) server_url: String,
+     pub(crate) proof: CheckInProof,
+     pub(crate) response_body: Vec<u8>,
+@@ -125,7 +129,7 @@ pub(crate) fn process_checkin_command(
+             Some(cert) => cert.to_header_b64().map_err(checkin_unverified)?,
+             None => String::new(),
+         };
+-        if !sig.is_empty()
++        let capture_level = if !sig.is_empty()
+             && let Some(anchor) = pinned_anchor
+         {
+             let cert = directive
+@@ -133,10 +137,14 @@ pub(crate) fn process_checkin_command(
+                 .as_ref()
+                 .ok_or_else(missing_response_cert)?;
+             let trusted = anchor_to_trusted_keys(anchor);
+-            verify_checkin_reply(&trusted, &directive.response_payload, &sig, cert)
+-                .map_err(checkin_unverified)?;
+-        }
++            open_checkin_reply(&trusted, &directive.response_payload, &sig, cert)
++                .map_err(checkin_unverified)?
++                .capture_level
++        } else {
++            CaptureLevel::default()
++        };
+         return Ok(LiveCheckInOutcome {
++            capture_level,
+             server_url: directive.server_url,
+             proof: CheckInProof {
+                 signature_b64: sig,
+@@ -158,6 +166,7 @@ pub(crate) fn process_checkin_command(
+         &directive,
+     )?;
+     Ok(LiveCheckInOutcome {
++        capture_level: reply.capture_level,
+         server_url: reply.server_url,
+         proof: reply.proof,
+         response_body: reply.body,
+@@ -297,9 +306,10 @@ pub(crate) fn execute_live_checkin(
+             .as_ref()
+             .ok_or_else(missing_response_cert)?;
+         let trusted = anchor_to_trusted_keys(anchor);
+-        verify_checkin_reply(&trusted, &body, &checkin_sig_b64, cert)
++        let reply = open_checkin_reply(&trusted, &body, &checkin_sig_b64, cert)
+             .map_err(checkin_unverified)?;
+         return Ok(LiveCheckInReply {
++            capture_level: reply.capture_level,
+             server_url: directive.server_url.clone(),
+             body,
+             proof: CheckInProof {
+@@ -311,6 +321,7 @@ pub(crate) fn execute_live_checkin(
+ 
+     validate_connect_checkin_response(&body, expected_device_id, now_wall_s)?;
+     Ok(LiveCheckInReply {
++        capture_level: CaptureLevel::default(),
+         server_url: directive.server_url.clone(),
+         body,
+         proof: CheckInProof::default(),
+@@ -340,13 +351,17 @@ pub(crate) fn execute_live_flush_batch(
+         server_url,
+         resolved_ips,
+         batch,
++        capture_policy,
+     } = *request;
+     if verifier.is_none() && !outbound_auth.has_credentials() && signer.is_none() {
+         return Err(UplinkError::AckUnverified {
+             reason: "offline-queued: awaiting pinned fleet trust anchor or credentials".to_string(),
+         });
+     }
+-    let payload = build_ingest_batch_request(device_id, &batch.records)?;
++    let capture_level = capture_policy
++        .filter(|(origin, _)| origin == server_url)
++        .map_or_else(CaptureLevel::default, |(_, level)| *level);
++    let payload = build_ingest_batch_request(device_id, &batch.records, capture_level)?;
+     let expected_count = payload
+         .receipts
+         .len()
+@@ -451,7 +466,8 @@ mod tests {
+             enqueued_mono_ms: 100,
+             payload,
+         };
+-        let batch = build_ingest_batch_request("dev-1", &[rec]).expect("build IngestBatchRequest");
++        let batch = build_ingest_batch_request("dev-1", &[rec], CaptureLevel::default())
++            .expect("build IngestBatchRequest");
+         assert_eq!(batch.device_id, "dev-1");
+         assert_eq!(batch.receipts.len(), 1);
+         assert!(batch.attempts.is_empty());
+diff --git a/programs/grdr-uplink/src/worker_wire.rs b/programs/grdr-uplink/src/worker_wire.rs
+index 29c5f2c79f012ccb1a9fc935ac9c8e3d19c34746..c9435c0f769be9676181eb1d4c0731f08601fe4c 100644
+--- a/programs/grdr-uplink/src/worker_wire.rs
++++ b/programs/grdr-uplink/src/worker_wire.rs
+@@ -6,11 +6,15 @@
+ 
+ use base64::Engine as _;
+ use base64::engine::general_purpose::STANDARD;
++use grdr_core::capture::{CaptureSource, capture_attempt, capture_receipt};
+ use grdr_crypto::sha256_digest;
+-use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
++use grdr_model::proto_conv::{
++    attempt_to_proto, proto_to_attempt, proto_to_receipt, receipt_to_proto,
++};
+ use grdr_model::{ActionAttempt, DecisionReceipt, TrustedKeyInfo};
+ use grdr_proto::api::verdict::IngestBatchRequest;
+ use grdr_proto::common as pb;
++use grdr_schema::capture::CaptureLevel;
+ use grdr_wire::fleet_response::{
+     HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_RESPONSE_CERT, HEADER_SERVER_TIME,
+     HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, compute_rfc9530_sha256_digest,
+@@ -37,18 +41,21 @@ struct EnvelopeSigField {
+ pub(crate) fn build_ingest_batch_request(
+     device_id: &str,
+     records: &[QueuedRecord],
++    capture_level: CaptureLevel,
+ ) -> Result<IngestBatchRequest, UplinkError> {
+     let mut attempts = Vec::new();
+     let mut receipts = Vec::new();
+     for rec in records {
+         if let Ok(r) = serde_json::from_slice::<DecisionReceipt>(&rec.payload) {
+-            receipts.push(receipt_to_proto(&r));
++            receipts.push(receipt_to_proto(&upload_receipt(r, capture_level)?));
+         } else if let Ok(a) = serde_json::from_slice::<ActionAttempt>(&rec.payload) {
+-            attempts.push(attempt_to_proto(&a));
++            attempts.push(attempt_to_proto(&upload_attempt(&a, capture_level)?));
+         } else if let Ok(pr) = serde_json::from_slice::<pb::DecisionReceipt>(&rec.payload) {
+-            receipts.push(pr);
++            let receipt = proto_to_receipt(pr).map_err(|_| invalid_capture_record())?;
++            receipts.push(receipt_to_proto(&upload_receipt(receipt, capture_level)?));
+         } else if let Ok(pa) = serde_json::from_slice::<pb::ActionAttempt>(&rec.payload) {
+-            attempts.push(pa);
++            let attempt = proto_to_attempt(pa).map_err(|_| invalid_capture_record())?;
++            attempts.push(attempt_to_proto(&upload_attempt(&attempt, capture_level)?));
+         } else {
+             return Err(UplinkError::InvalidEndpoint {
+                 detail: format!(
+@@ -65,6 +72,37 @@ pub(crate) fn build_ingest_batch_request(
+     })
+ }
+ 
++fn invalid_capture_record() -> UplinkError {
++    UplinkError::InvalidEndpoint {
++        detail: "spool record does not match the capture schema".into(),
++    }
++}
++
++fn upload_attempt(
++    attempt: &ActionAttempt,
++    level: CaptureLevel,
++) -> Result<ActionAttempt, UplinkError> {
++    capture_attempt(attempt, level, CaptureSource::Endpoint)
++        .and_then(|captured| captured.into_upload())
++        .map_err(|_| invalid_capture_record())
++}
++
++fn upload_receipt(
++    receipt: DecisionReceipt,
++    level: CaptureLevel,
++) -> Result<DecisionReceipt, UplinkError> {
++    let mut upload = capture_receipt(&receipt, level, CaptureSource::Endpoint)
++        .and_then(|captured| captured.into_upload())
++        .map_err(|_| invalid_capture_record())?;
++    if upload.target != receipt.target {
++        upload.signature = None;
++        upload.key_id = None;
++        upload.receipt_digest.clear();
++        upload.signature_verified = None;
++    }
++    Ok(upload)
++}
++
+ pub(crate) fn build_bound_request_headers(
+     provided: Option<&Rfc9421RequestHeaders>,
+     signer: Option<&EphemeralTransportSigner>,
+diff --git a/programs/grdr/src/comply.rs b/programs/grdr/src/comply.rs
+index fa175d1b22d4b566389c8fbe686bfba776738141..e4d84e50fec0259aaad99a20692cf2413ece108b 100644
+--- a/programs/grdr/src/comply.rs
++++ b/programs/grdr/src/comply.rs
+@@ -160,7 +160,7 @@ pub struct RopaArgs {
+     pub(crate) org_region: String,
+     #[arg(long, default_value = "eu-central-1")]
+     pub(crate) judge_region: String,
+-    #[arg(long, default_value = "metadata-only")]
++    #[arg(long, default_value = grdr_schema::capture::DEFAULT_CAPTURE_LEVEL)]
+     pub(crate) capture_level: String,
+     #[arg(long, value_enum, default_value_t = ProfileArg::WorksCouncil)]
+     pub(crate) profile: ProfileArg,
+@@ -176,7 +176,7 @@ pub struct NoticeArgs {
+     pub(crate) organisation: String,
+     #[arg(long, value_enum, default_value_t = LocaleArg::En)]
+     pub(crate) locale: LocaleArg,
+-    #[arg(long, default_value = "metadata-only")]
++    #[arg(long, default_value = grdr_schema::capture::DEFAULT_CAPTURE_LEVEL)]
+     pub(crate) capture_level: String,
+     #[arg(long, value_enum, default_value_t = ProfileArg::WorksCouncil)]
+     pub(crate) profile: ProfileArg,
+diff --git a/programs/grdr/src/enrol.rs b/programs/grdr/src/enrol.rs
+index 69d628bd6578becb6afa7257c062a517f64b0fbd..3fb69b3dd2c8ef690ace2b245ba1246e9cde72b4 100644
+--- a/programs/grdr/src/enrol.rs
++++ b/programs/grdr/src/enrol.rs
+@@ -8,6 +8,7 @@ use std::process::ExitCode;
+ 
+ use clap::Args;
+ use grdr_model::InstallProfile;
++use grdr_schema::capture::CaptureLevel;
+ use grdr_update::RolloutHaltEntry;
+ use jiff::Timestamp;
+ use serde::{Deserialize, Serialize};
+@@ -24,13 +25,6 @@ use crate::fs_safe::reject_symlinks_on_existing_prefixes;
+ const CODE_ENROL_INVALID: &str = "GRDR-ENROL-0001";
+ const CODE_PROTECT_UNVERIFIED: &str = "GRDR-UPD-0002";
+ 
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+-#[serde(rename_all = "snake_case")]
+-pub enum CaptureLevel {
+-    Metadata,
+-    Structural,
+-}
+-
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(tag = "state", rename_all = "snake_case")]
+ pub enum DeviceLifecycleState {
+@@ -253,7 +247,7 @@ pub fn execute_join(opts: &JoinOptions) -> Result<DeviceLifecycleState, EnrolCli
+     let next = DeviceLifecycleState::Enrolled {
+         server_url: opts.server.clone(),
+         profile,
+-        capture_level: CaptureLevel::Metadata,
++        capture_level: CaptureLevel::default(),
+         local_org_alias: local_org_id,
+         server_org_id: consumed.server_org_id,
+         readers: consumed.readers,
+@@ -287,7 +281,7 @@ pub fn execute_leave(state_dir: Option<&Path>) -> Result<DeviceLifecycleState, E
+ 
+     let next = DeviceLifecycleState::Standalone {
+         profile,
+-        capture_level: CaptureLevel::Metadata,
++        capture_level: CaptureLevel::default(),
+         local_org_id,
+         history_preserved_entries: history_count,
+         updated_at: now,
+diff --git a/programs/grdr/src/enrol_state.rs b/programs/grdr/src/enrol_state.rs
+index 33ca0878fd0e44e6cbbefcb57e58ed0cd20ce2c6..44eecb11c68539066dad929290dd5b6d7226cd4b 100644
+--- a/programs/grdr/src/enrol_state.rs
++++ b/programs/grdr/src/enrol_state.rs
+@@ -13,7 +13,9 @@ use serde::Deserialize;
+ use zeroize::Zeroize;
+ 
+ use crate::egress::{parse_endpoint_host_port, unwrap_embedded_ipv4};
+-use crate::enrol::{CaptureLevel, DeviceLifecycleState, EnrolCliError};
++use grdr_schema::capture::CaptureLevel;
++
++use crate::enrol::{DeviceLifecycleState, EnrolCliError};
+ use crate::fs_safe::{
+     atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular, read_bounded_utf8,
+     secure_delete_file,
+@@ -301,7 +303,7 @@ pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliEr
+         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+             Ok(DeviceLifecycleState::Standalone {
+                 profile: InstallProfile::User,
+-                capture_level: CaptureLevel::Metadata,
++                capture_level: CaptureLevel::default(),
+                 local_org_id: "org_local_standalone".into(),
+                 history_preserved_entries: count_local_audit_entries(dir),
+                 updated_at: Timestamp::now(),
+diff --git a/web/apps/console/src/pages/SettingsPrivacyPage.tsx b/web/apps/console/src/pages/SettingsPrivacyPage.tsx
+index abbdc1088a1052251a771d35c7637bc9d64d977e..5971d5f7d19679a3e27c2a4f52f61ba9aa156713 100644
+--- a/web/apps/console/src/pages/SettingsPrivacyPage.tsx
++++ b/web/apps/console/src/pages/SettingsPrivacyPage.tsx
+@@ -2,7 +2,7 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ import { useState } from "react";
+ import { useQuery } from "@tanstack/react-query";
+-import { api, type ComplianceWorkspaceResponse, type RetentionStateSummary } from "@grdr/api";
++import { api, type ComplianceWorkspaceResponse } from "@grdr/api";
+ import { capitalizeLabel } from "@grdr/i18n";
+ import { Quoted } from "@grdr/kit";
+ import {
+@@ -48,16 +48,6 @@ interface ReidFormState {
+   copiedRequestId?: string;
+ }
+ 
+-function readServerCaptureLevel(retention: RetentionStateSummary | undefined): string | null {
+-  if (!retention) return null;
+-  if ("capture_level" in retention && typeof retention.capture_level === "string") {
+-    return retention.capture_level;
+-  }
+-  return retention.privacy_profile === "works-council" || retention.content_days === 0
+-    ? "metadata-only"
+-    : "metadata-and-signals";
+-}
+-
+ export function SettingsPrivacyPage({ onChanged }: { onChanged?: () => Promise<void> }) {
+   const wsQuery = useQuery<ComplianceWorkspaceResponse>({
+     queryKey: consoleQueryKeys.complianceWorkspace(),
+@@ -73,7 +63,8 @@ export function SettingsPrivacyPage({ onChanged }: { onChanged?: () => Promise<v
+   const [reidForm, setReidForm] = useState<ReidFormState>({ reason: "" });
+   const [phase, setPhase] = useState<SettingsPhase>({ kind: "idle" });
+ 
+-  const serverCaptureLevel = readServerCaptureLevel(retention) ?? "metadata-only";
++  const serverCaptureLevel = retention?.capture_level;
++  const captureLevels = retention?.capture_levels ?? [];
+   const privacyProfile = policyDraft.privacyProfile ?? retention?.privacy_profile ?? "standard";
+   const preset = policyDraft.preset ?? retention?.presets[0] ?? "default";
+   const captureLevel = policyDraft.captureLevel ?? serverCaptureLevel;
+@@ -87,7 +78,9 @@ export function SettingsPrivacyPage({ onChanged }: { onChanged?: () => Promise<v
+   const reidLegalBasis = reidForm.legalBasis ?? retention?.legal_basis[0] ?? "";
+ 
+   const isDowngradingWorksCouncil = retention?.privacy_profile === "works-council" && privacyProfile === "standard";
+-  const isWideningCapture = Boolean(retention) && serverCaptureLevel === "metadata-only" && captureLevel !== "metadata-only";
++  const currentCaptureRank = captureLevels.indexOf(serverCaptureLevel ?? "");
++  const nextCaptureRank = captureLevels.indexOf(captureLevel ?? "");
++  const isWideningCapture = currentCaptureRank >= 0 && nextCaptureRank > currentCaptureRank;
+   const requiresEthicalStepUp = isDowngradingWorksCouncil || isWideningCapture;
+ 
+   async function writeClipboardRequestRef(requestId: string) {
+@@ -134,7 +127,7 @@ export function SettingsPrivacyPage({ onChanged }: { onChanged?: () => Promise<v
+         privacy_profile: privacyProfile,
+         presets: [preset],
+         override_legal_basis: policyDraft.overrideBasis.trim() || undefined,
+-        capture_level: captureLevel,
++        capture_level: policyDraft.captureLevel,
+         step_up: token.length > 0,
+         step_up_token: token || undefined,
+       });
+@@ -266,15 +259,17 @@ export function SettingsPrivacyPage({ onChanged }: { onChanged?: () => Promise<v
+             </VStack>
+ 
+             <VStack gap={2}>
+-              <GrdrSelect
+-                label="Endpoint capture ceiling"
+-                value={captureLevel}
+-                onChange={(next) => setPolicyDraft((prev) => ({ ...prev, captureLevel: next }))}
+-                options={[
+-                  { value: "metadata-only", label: "Metadata only (strict)" },
+-                  { value: "metadata-and-signals", label: "Metadata + anomaly signals" },
+-                ]}
+-              />
++              {captureLevel && captureLevels.length > 0 && (
++                <GrdrSelect
++                  label="Endpoint capture ceiling"
++                  value={captureLevel}
++                  onChange={(next) => setPolicyDraft((prev) => ({ ...prev, captureLevel: next }))}
++                  options={captureLevels.map((value) => ({
++                    value,
++                    label: capitalizeLabel(value.replaceAll("_", " ")),
++                  }))}
++                />
++              )}
+               <TextInput
+                 label={requiresEthicalStepUp ? "Explicit legal basis override (required)" : "Explicit legal basis override (optional)"}
+                 placeholder="Required when leaving works-council or widening capture"
+diff --git a/web/packages/api/src/normalize-surfaces.ts b/web/packages/api/src/normalize-surfaces.ts
+index d5724952d2891bbf7b10eaf250d43a5d2a6392f0..a7661bd239527d57c159472a9c43f319ae7b4e17 100644
+--- a/web/packages/api/src/normalize-surfaces.ts
++++ b/web/packages/api/src/normalize-surfaces.ts
+@@ -126,6 +126,8 @@ export function normRetention(raw: RawRecord): RetentionStateSummary {
+   return {
+     organisation: str(raw.organisation, "org-default"),
+     privacy_profile: prof === "works-council" ? "works-council" : "standard",
++    capture_level: str(raw.captureLevel ?? raw.capture_level),
++    capture_levels: strArr(raw.captureLevels ?? raw.capture_levels),
+     presets: presets.length > 0 ? presets : ["default"],
+     content_days: num(raw.contentDays ?? raw.content_days, 30),
+     activity_days: num(raw.activityDays ?? raw.activity_days, 90),
+diff --git a/web/packages/api/src/types-surfaces.ts b/web/packages/api/src/types-surfaces.ts
+index c28a1eb0fde768b6067dcaabafc0ea3a0d66a0a5..0550c1385a371645fa67d045f4686962ff7c4789 100644
+--- a/web/packages/api/src/types-surfaces.ts
++++ b/web/packages/api/src/types-surfaces.ts
+@@ -84,6 +84,8 @@ export interface ComplianceEvidenceEntry {
+ export interface RetentionStateSummary {
+   organisation: string;
+   privacy_profile: "standard" | "works-council";
++  capture_level?: string;
++  capture_levels?: string[];
+   presets: string[];
+   content_days: number;
+   activity_days: number;

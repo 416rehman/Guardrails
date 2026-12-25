@@ -1,0 +1,1742 @@
+# worktree: E:/guardrails-wt/issue-514
+# branch: feat/514-offline-mode-once
+# base: 5a14c00627a305763441a56191b7b0f165c2198a
+# apply: git checkout 5a14c00627a305763441a56191b7b0f165c2198a && git apply --index guardrails-wt-issue-514.patch
+diff --git a/contracts/codes/registry.toml b/contracts/codes/registry.toml
+index 83e14bcc4c8f3e83f1234b982c18c7bdd677fd6a..d55eb62dd8efd82b04ee32ee591c32516410c90a 100644
+--- a/contracts/codes/registry.toml
++++ b/contracts/codes/registry.toml
+@@ -140,6 +140,7 @@ GRDR-CFG-0007 = { owner = "grdr-ports", file = "crates/grdr-ports/src/dist.rs" }
+ GRDR-CFG-0008 = { owner = "grdr-ports", file = "crates/grdr-ports/src/dist_target.rs" }
+ GRDR-CFG-0020 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs", shared_with = ["grdr"] }
+ GRDR-CFG-0021 = { owner = "grdr", file = "programs/grdr/src/egress.rs" }
++GRDR-CFG-0022 = { owner = "grdr", file = "programs/grdr/src/network_mode.rs" }
+ GRDR-CFG-0030 = { owner = "grdr-server-config", file = "crates/grdr-server-config/src/lib.rs" }
+ GRDR-CFG-0031 = { owner = "grdr-server-config", file = "crates/grdr-server-config/src/lib.rs" }
+ GRDR-CFG-0040 = { owner = "grdr-schema", file = "crates/grdr-schema/src/defaults.rs", shared_with = ["grdr-wire"] }
+diff --git a/crates/grdr-wire/src/lib.rs b/crates/grdr-wire/src/lib.rs
+index 39154233de8e440488c1c1469b0008de6840fb00..73a0d42128e42d551103a948b87798b1fbe95a21 100644
+--- a/crates/grdr-wire/src/lib.rs
++++ b/crates/grdr-wire/src/lib.rs
+@@ -30,6 +30,7 @@ pub mod install_file;
+ pub mod install_layout;
+ pub mod install_settings;
+ mod install_settings_toml;
++pub mod network_setting;
+ pub mod socket_units;
+ pub mod tar_archive;
+ #[cfg(feature = "json-envelope")]
+diff --git a/crates/grdr-wire/src/network_setting.rs b/crates/grdr-wire/src/network_setting.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fdabcad4a5b516277067e03d4339e43bec44e4bc
+--- /dev/null
++++ b/crates/grdr-wire/src/network_setting.rs
+@@ -0,0 +1,218 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The network mode a machine follows, chosen once and read by every program through this one
++//! type. An explicit `install.toml` or `config.d` value wins; otherwise the starting defaults
++//! decide. A settings file or defaults layer that cannot be read fails closed to isolated.
++
++use std::fmt;
++use std::path::{Path, PathBuf};
++
++use serde::{Deserialize, Serialize};
++
++use crate::defaults::{
++    DefaultsLoadError, ResolvedDefaults, ValueSource, load_effective_defaults_for_state_dir,
++};
++use crate::install_settings::{InstallNetworkMode, InstallSettings};
++
++const NETWORK_MODE_KEY: &str = "network.mode";
++
++/// Where the effective mode came from.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(tag = "kind", rename_all = "snake_case")]
++pub enum NetworkModeSource {
++    /// A layer of the starting defaults: shipped, distribution, organisation or install.
++    Defaults { layer: ValueSource },
++    /// The install settings file, and any `config.d` drop-ins layered over it.
++    InstallSettings {
++        file: Option<PathBuf>,
++        dropins: bool,
++    },
++    /// A file that sets the mode could not be read, so the mode is isolated.
++    FailedClosed { reason: String },
++}
++
++/// The mode and where it came from.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub struct NetworkSetting {
++    pub mode: InstallNetworkMode,
++    pub source: NetworkModeSource,
++}
++
++impl NetworkSetting {
++    /// Resolves the saved setting for `settings`, taking the default from the starting defaults
++    /// found for `state_dir`.
++    #[must_use]
++    pub fn load(settings: &InstallSettings, state_dir: Option<&Path>) -> Self {
++        Self::resolve(settings, load_effective_defaults_for_state_dir(state_dir))
++    }
++
++    fn resolve(
++        settings: &InstallSettings,
++        defaults: Result<ResolvedDefaults, DefaultsLoadError>,
++    ) -> Self {
++        if let Some(reason) = &settings.parse_error {
++            return Self::failed_closed(reason.clone());
++        }
++        if let Some(mode) = settings.network_mode {
++            return Self {
++                mode,
++                source: NetworkModeSource::InstallSettings {
++                    file: settings.config_path.clone(),
++                    dropins: settings.has_dropin,
++                },
++            };
++        }
++        let defaults = match defaults {
++            Ok(defaults) => defaults,
++            Err(err) => return Self::failed_closed(err.to_string()),
++        };
++        match InstallNetworkMode::parse(&defaults.config.network.mode) {
++            Some(mode) => Self {
++                mode,
++                source: NetworkModeSource::Defaults {
++                    layer: defaults.source_of(NETWORK_MODE_KEY),
++                },
++            },
++            None => Self::failed_closed(format!(
++                "unknown {NETWORK_MODE_KEY} `{}` in the starting defaults",
++                defaults.config.network.mode
++            )),
++        }
++    }
++
++    fn failed_closed(reason: String) -> Self {
++        Self {
++            mode: InstallNetworkMode::Isolated,
++            source: NetworkModeSource::FailedClosed { reason },
++        }
++    }
++
++    #[must_use]
++    pub fn is_isolated(&self) -> bool {
++        self.mode == InstallNetworkMode::Isolated
++    }
++}
++
++impl fmt::Display for NetworkSetting {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let mode = match self.mode {
++            InstallNetworkMode::Standard => "standard",
++            InstallNetworkMode::Isolated => "isolated",
++        };
++        write!(f, "{mode} (set by {})", self.source)
++    }
++}
++
++impl fmt::Display for NetworkModeSource {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        match self {
++            Self::Defaults { layer } => write!(f, "{layer} default"),
++            Self::InstallSettings {
++                file: Some(file),
++                dropins: false,
++            } => write!(f, "install settings ({})", file.display()),
++            Self::InstallSettings {
++                file: Some(file),
++                dropins: true,
++            } => write!(f, "install settings ({}) and config.d", file.display()),
++            Self::InstallSettings {
++                file: None,
++                dropins: _,
++            } => f.write_str("config.d drop-in"),
++            Self::FailedClosed { reason } => write!(f, "failed closed: {reason}"),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use grdr_schema::defaults::load_embedded_defaults;
++
++    use super::*;
++
++    fn shipped() -> Result<ResolvedDefaults, DefaultsLoadError> {
++        Ok(load_embedded_defaults().expect("embedded defaults"))
++    }
++
++    #[test]
++    fn nothing_saved_follows_the_shipped_default() {
++        let setting = NetworkSetting::resolve(&InstallSettings::default(), shipped());
++        assert_eq!(setting.mode, InstallNetworkMode::Standard);
++        assert_eq!(
++            setting.source,
++            NetworkModeSource::Defaults {
++                layer: ValueSource::Shipped
++            }
++        );
++        assert_eq!(setting.source.to_string(), "shipped default");
++        assert_eq!(setting.to_string(), "standard (set by shipped default)");
++    }
++
++    #[test]
++    fn a_saved_mode_wins_over_the_default_and_names_its_file() {
++        let settings = InstallSettings {
++            network_mode: Some(InstallNetworkMode::Isolated),
++            config_path: Some(PathBuf::from("/etc/guardrails/install.toml")),
++            ..InstallSettings::default()
++        };
++        let setting = NetworkSetting::resolve(&settings, shipped());
++        assert!(setting.is_isolated());
++        assert_eq!(
++            setting.source.to_string(),
++            "install settings (/etc/guardrails/install.toml)"
++        );
++    }
++
++    #[test]
++    fn a_drop_in_without_a_file_is_named_as_a_drop_in() {
++        let settings = InstallSettings {
++            network_mode: Some(InstallNetworkMode::Isolated),
++            has_dropin: true,
++            ..InstallSettings::default()
++        };
++        let setting = NetworkSetting::resolve(&settings, shipped());
++        assert_eq!(setting.source.to_string(), "config.d drop-in");
++    }
++
++    #[test]
++    fn an_unreadable_settings_file_fails_closed_to_isolated() {
++        let settings = InstallSettings {
++            parse_error: Some("install.toml: bad".to_owned()),
++            network_mode: Some(InstallNetworkMode::Standard),
++            ..InstallSettings::default()
++        };
++        let setting = NetworkSetting::resolve(&settings, shipped());
++        assert!(setting.is_isolated());
++        assert!(matches!(
++            setting.source,
++            NetworkModeSource::FailedClosed { .. }
++        ));
++    }
++
++    #[test]
++    fn unreadable_defaults_fail_closed_to_isolated() {
++        let err = DefaultsLoadError::Io {
++            path: "defaults.toml".to_owned(),
++            detail: "denied".to_owned(),
++        };
++        let setting = NetworkSetting::resolve(&InstallSettings::default(), Err(err));
++        assert!(setting.is_isolated());
++        assert!(setting.source.to_string().starts_with("failed closed"));
++    }
++
++    #[test]
++    fn the_source_survives_a_round_trip_through_json() {
++        let setting = NetworkSetting {
++            mode: InstallNetworkMode::Isolated,
++            source: NetworkModeSource::InstallSettings {
++                file: Some(PathBuf::from("install.toml")),
++                dropins: true,
++            },
++        };
++        let json = serde_json::to_string(&setting).expect("encode");
++        let back: NetworkSetting = serde_json::from_str(&json).expect("decode");
++        assert_eq!(back, setting);
++    }
++}
+diff --git a/deploy/qa/run-airgap-s31.sh b/deploy/qa/run-airgap-s31.sh
+index b161c45ac5eb7481100a8d3cd61e1f9101593856..a683e192f6f8134eeac735d4193a52cfd15902ad 100644
+--- a/deploy/qa/run-airgap-s31.sh
++++ b/deploy/qa/run-airgap-s31.sh
+@@ -20,14 +20,17 @@ cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --bin grdr --locked
+ GRDR_BIN="$ROOT_DIR/target/debug/grdr"
+ 
+ echo "[3/8] Verifying isolated egress allow-list and authority-bypass refusal (GRDR-CFG-0020)..."
+-"$GRDR_BIN" egress --isolated --json > "$WORK_DIR/egress.json"
++ISOLATED_STATE="$WORK_DIR/isolated-state"
++mkdir -p "$ISOLATED_STATE"
++printf 'schema = "grdr.install.v1alpha1"\n[network]\nmode = "isolated"\n' > "$ISOLATED_STATE/install.toml"
++"$GRDR_BIN" egress --state-dir "$ISOLATED_STATE" --json > "$WORK_DIR/egress.json"
+ grep -q '"destinations": \[\]' "$WORK_DIR/egress.json"
+-if "$GRDR_BIN" server egress --isolated --allow ".airgap.test" --sink "https://outside.invalid/ingest" --json >/dev/null 2>&1; then
++if "$GRDR_BIN" server egress --network-mode isolated --allow ".airgap.test" --sink "https://outside.invalid/ingest" --json >/dev/null 2>&1; then
+   echo "ERROR: isolated server egress allowed unlisted destination" >&2
+   exit 1
+ fi
+ for BAD_URL in "https://evil.com?.airgap.test" "https://evil.com#x.airgap.test" "http://2130706433/"; do
+-  if "$GRDR_BIN" server egress --isolated --allow ".airgap.test" --sink "$BAD_URL" --json >/dev/null 2>&1; then
++  if "$GRDR_BIN" server egress --network-mode isolated --allow ".airgap.test" --sink "$BAD_URL" --json >/dev/null 2>&1; then
+     echo "ERROR: isolated server egress accepted confused destination $BAD_URL" >&2
+     exit 1
+   fi
+@@ -270,7 +273,9 @@ if [ -e "$WORK_DIR/enrol.tok" ]; then
+   echo "ERROR: consumed enrol token file was not deleted after join" >&2
+   exit 1
+ fi
+-"$GRDR_BIN" egress --isolated --allow ".airgap.test" --state-dir "$WORK_DIR/state" --json > "$WORK_DIR/joined-egress.json"
++mkdir -p "$WORK_DIR/state"
++printf 'schema = "grdr.install.v1alpha1"\n[network]\nmode = "isolated"\nallow = [".airgap.test"]\n' > "$WORK_DIR/state/install.toml"
++"$GRDR_BIN" egress --state-dir "$WORK_DIR/state" --json > "$WORK_DIR/joined-egress.json"
+ grep -q "server.airgap.test" "$WORK_DIR/joined-egress.json"
+ "$GRDR_BIN" leave --state-dir "$WORK_DIR/state" --json >/dev/null
+ grep -q "rcp_s31_verified_01" "$WORK_DIR/state/audit.log.jsonl"
+@@ -278,7 +283,7 @@ grep -q "rcp_s31_verified_01" "$WORK_DIR/state/audit.log.jsonl"
+ 
+ echo "[8/8] Verifying zero outbound external socket connectivity under isolated network namespace..."
+ if command -v unshare >/dev/null 2>&1 && unshare -Ur -n true >/dev/null 2>&1; then
+-  unshare -Ur -n "$GRDR_BIN" egress --isolated --json > "$WORK_DIR/netns-egress.json"
++  unshare -Ur -n "$GRDR_BIN" egress --state-dir "$ISOLATED_STATE" --json > "$WORK_DIR/netns-egress.json"
+   unshare -Ur -n python3 -c '
+ import socket, sys
+ s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+diff --git a/docs/compliance/cra-technical-file.md b/docs/compliance/cra-technical-file.md
+index 491340ddafb7a16d807172ff66d6bea905e2b8df..0d912c2ca0478846f61b4c127335a647bdd0db0e 100644
+--- a/docs/compliance/cra-technical-file.md
++++ b/docs/compliance/cra-technical-file.md
+@@ -43,7 +43,7 @@ implementing work item E7.1 of `docs/design/29-compliance-and-privacy.md` and
+     agent edits to control files, bypass flags, and honeytoken misuse while gating
+     credential-store reads and out-of-workspace recursive deletions with step-up approval.
+   - Telemetry and network egress default to minimal metadata with zero undeclared outbound
+-    destinations (`grdr egress --isolated`, `P8`, `P16`).
++    destinations (`grdr egress`, `P8`, `P16`).
+ - **Cryptographic update and rollback protection:**
+   - Dual-root TUF chains (project root + deployment root) and DSSE envelopes (`grdr-update`)
+     enforce strict monotonic version/generation checks, security-floor invariants, digest
+diff --git a/docs/product/reference/_generated/error-codes.md b/docs/product/reference/_generated/error-codes.md
+index 2ac8772c70cdb57d983523dd4a73a17b90b34551..46ed3856c364004f428cb927daed2699adf00bfc 100644
+--- a/docs/product/reference/_generated/error-codes.md
++++ b/docs/product/reference/_generated/error-codes.md
+@@ -19,7 +19,7 @@ title: Registered Error Codes
+ 
+ # Registered Error Codes (`contracts/codes/registry.toml`)
+ 
+-Generated automatically from `contracts/codes/registry.toml` (823 registered codes).
++Generated automatically from `contracts/codes/registry.toml` (825 registered codes).
+ 
+ | Code | Owner Crate | Source File |
+ | --- | --- | --- |
+@@ -160,6 +160,7 @@ Generated automatically from `contracts/codes/registry.toml` (823 registered cod
+ | `GRDR-CFG-0008` | `grdr-ports` | `crates/grdr-ports/src/dist_target.rs` |
+ | `GRDR-CFG-0020` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
+ | `GRDR-CFG-0021` | `grdr` | `programs/grdr/src/egress.rs` |
++| `GRDR-CFG-0022` | `grdr` | `programs/grdr/src/network_mode.rs` |
+ | `GRDR-CFG-0030` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
+ | `GRDR-CFG-0031` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
+ | `GRDR-CFG-0040` | `grdr-schema` | `crates/grdr-schema/src/defaults.rs` |
+diff --git a/programs/grdr-daemon/README.md b/programs/grdr-daemon/README.md
+index 564336fda65c363f5560e16f5a7d176423f66c51..f2ec8be723f50db03ed1c603ba8442cd2dc7a405 100644
+--- a/programs/grdr-daemon/README.md
++++ b/programs/grdr-daemon/README.md
+@@ -24,7 +24,9 @@ cargo run -p grdr-daemon -- --profile user --data-dir ./grdr-daemon-data \
+   --uplink-bin target/debug/grdr-uplink --server http://127.0.0.1:8787
+ ```
+ 
+-Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endpoint`, `--local-endpoint`, `--sensor-ingest-endpoint`, `--engine-bin`, `--uplink-bin`, `--updater-bin`, `--server`, `--isolated` (no outbound connections beyond an allow-list), `--deployment-id` and `--pinned-key <purpose>[,<purpose>]:<key_id>=<base64>` (each key names what it may verify; `checkin-reply` keys need `--deployment-id`; pin the fleet key for `policy-bundle,grant,receipt,org-intel,catalogue-pack,checkin-reply`, which `grdr-server` prints at start).
++Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endpoint`, `--local-endpoint`, `--sensor-ingest-endpoint`, `--engine-bin`, `--uplink-bin`, `--updater-bin`, `--server`, `--deployment-id` and `--pinned-key <purpose>[,<purpose>]:<key_id>=<base64>` (each key names what it may verify; `checkin-reply` keys need `--deployment-id`; pin the fleet key for `policy-bundle,grant,receipt,org-intel,catalogue-pack,checkin-reply`, which `grdr-server` prints at start).
++
++The daemon has no option for offline mode. It follows the network mode saved for the machine (`[network] mode` in `install.toml` or a `config.d` drop-in, else the starting default): `isolated` dials only the allow-list. It reads the setting when it starts and again each time it starts the uplink, so a mode saved by `grdr join` applies to that join, and `grdr status` shows the mode the daemon follows and where it was saved.
+ 
+ ## What it does
+ 
+diff --git a/programs/grdr-daemon/src/cli_args.rs b/programs/grdr-daemon/src/cli_args.rs
+index d55f75c5e1cf49d19f54ea2b6b3cf4608c352c00..0e5b64431f1fe09720e162b3f776b90895d96cd5 100644
+--- a/programs/grdr-daemon/src/cli_args.rs
++++ b/programs/grdr-daemon/src/cli_args.rs
+@@ -75,8 +75,6 @@ pub(crate) struct Args {
+     #[arg(long, conflicts_with = "self_test")]
+     pub(crate) service: bool,
+     #[arg(long)]
+-    pub(crate) isolated: bool,
+-    #[arg(long)]
+     pub(crate) deployment_id: Option<String>,
+     #[arg(long)]
+     pub(crate) pinned_key: Vec<String>,
+diff --git a/programs/grdr-daemon/src/cli_startup.rs b/programs/grdr-daemon/src/cli_startup.rs
+index 3b6281887107885c6959bcc32c8d4f2a20f3f9f6..d72c2fbd56098b05acdba9a9a6eb2dba98895bcc 100644
+--- a/programs/grdr-daemon/src/cli_startup.rs
++++ b/programs/grdr-daemon/src/cli_startup.rs
+@@ -92,4 +92,10 @@ mod tests {
+             );
+         }
+     }
++
++    #[test]
++    fn the_network_mode_is_no_daemon_option() {
++        let refused = Args::try_parse_from(["grdr-daemon", "--isolated"]);
++        assert!(refused.is_err(), "the daemon takes its mode from settings");
++    }
+ }
+diff --git a/programs/grdr-daemon/src/daemon_runtime.rs b/programs/grdr-daemon/src/daemon_runtime.rs
+index cbe8940468b0c23e788338bba8d17b3e45158423..f28ca1a1b1c9713fecf244ad0bc9564efa697984 100644
+--- a/programs/grdr-daemon/src/daemon_runtime.rs
++++ b/programs/grdr-daemon/src/daemon_runtime.rs
+@@ -129,7 +129,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
+     let mut uplink = UplinkLauncher::new(
+         workers.uplink,
+         profile,
+-        args.isolated,
+         UplinkOverrides {
+             server: args.server.clone(),
+             deployment_id: args.deployment_id.clone(),
+@@ -381,7 +380,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
+             proxy_bin: args.proxy_bin.clone(),
+             infer_bin: args.infer_bin.clone(),
+             server: args.server.clone(),
+-            isolated: args.isolated,
+             deployment_id: args.deployment_id.clone(),
+             pinned_key: args.pinned_key.clone(),
+             spki_pin: args.spki_pin.clone(),
+diff --git a/programs/grdr-daemon/src/local_queries.rs b/programs/grdr-daemon/src/local_queries.rs
+index a2ee2e97b623607a54e7e098f4b7734121248099..3920586f6deb36b4612ced1bf20642da98ca519e 100644
+--- a/programs/grdr-daemon/src/local_queries.rs
++++ b/programs/grdr-daemon/src/local_queries.rs
+@@ -113,6 +113,7 @@ pub(crate) fn handle_local_status(
+                 "device_key": device_key,
+                 "key_custody_tier": key_custody_tier,
+                 "identity_signing_custody": "software-file",
++                "network": g.network,
+                 "update_authority": g.update_authority.as_str(),
+                 "update_status": update_status,
+                 "update_missing_root_reason": g.update_missing_root_reason,
+diff --git a/programs/grdr-daemon/src/managed_config.rs b/programs/grdr-daemon/src/managed_config.rs
+index a1a388e6a78be5cbbfd0beb575f4163a26ba4e2f..6307203bb3be7ae6c73e4c7e63e4feba16d7c498 100644
+--- a/programs/grdr-daemon/src/managed_config.rs
++++ b/programs/grdr-daemon/src/managed_config.rs
+@@ -14,9 +14,12 @@ use grdr_model::{InstallProfile, UpdateAuthority};
+ use grdr_peer_os::win_registry::{
+     WindowsPolicy, read_windows_policy, read_windows_update_authority,
+ };
++use grdr_wire::data_dirs::current_platform;
+ use grdr_wire::install_settings::{
+-    InstallSettings, ResolvedUpdateEnvironment, resolve_update_environment_with_dist_keyring,
++    InstallSettings, ResolvedUpdateEnvironment, load_install_settings,
++    resolve_update_environment_with_dist_keyring,
+ };
++use grdr_wire::network_setting::NetworkSetting;
+ 
+ const ENV_UPDATE_AUTHORITY: &str = "GRDR_UPDATE_AUTHORITY";
+ 
+@@ -46,6 +49,16 @@ pub(crate) fn resolve_managed_update_environment(
+     )
+ }
+ 
++/// The network mode the daemon follows, read from the saved settings.
++pub(crate) fn resolve_network_setting(
++    profile: InstallProfile,
++    data_dir: &Path,
++    state_dir: &Path,
++) -> NetworkSetting {
++    let settings = load_install_settings(profile, current_platform(), data_dir, Some(state_dir));
++    NetworkSetting::load(&settings, Some(state_dir))
++}
++
+ fn resolve_with(
+     profile: InstallProfile,
+     data_dir: &Path,
+diff --git a/programs/grdr-daemon/src/managed_config_tests.rs b/programs/grdr-daemon/src/managed_config_tests.rs
+index 2b2219d52cf599d0bd48c3950284e11feea1a69f..881b8cf2a5c9bc65fa0be3d365c0a642c5514ce1 100644
+--- a/programs/grdr-daemon/src/managed_config_tests.rs
++++ b/programs/grdr-daemon/src/managed_config_tests.rs
+@@ -77,3 +77,43 @@ fn the_msi_registry_value_applies_when_nothing_above_it_is_set() {
+     let managed = folders.resolve(Some(UpdateAuthority::Image), &WindowsPolicy::default());
+     assert_eq!(managed.resolved.authority, UpdateAuthority::Image);
+ }
++
++#[test]
++fn the_daemon_follows_the_saved_network_mode_with_no_flag() {
++    let folders = Folders::new(Some("[network]\nmode = \"isolated\"\n"));
++    let setting = resolve_network_setting(
++        InstallProfile::Protected,
++        &folders.root.join("data"),
++        &folders.root.join("state"),
++    );
++    assert!(setting.is_isolated());
++    assert!(matches!(
++        setting.source,
++        grdr_wire::network_setting::NetworkModeSource::InstallSettings { file: Some(_), .. }
++    ));
++}
++
++#[test]
++fn a_saved_mode_that_cannot_be_read_runs_the_daemon_isolated() {
++    let folders = Folders::new(Some("[network\nmode = \"standard\"\n"));
++    let setting = resolve_network_setting(
++        InstallProfile::Protected,
++        &folders.root.join("data"),
++        &folders.root.join("state"),
++    );
++    assert!(setting.is_isolated());
++}
++
++#[test]
++fn nothing_saved_follows_the_starting_defaults() {
++    let folders = Folders::new(None);
++    let setting = resolve_network_setting(
++        InstallProfile::Protected,
++        &folders.root.join("data"),
++        &folders.root.join("state"),
++    );
++    assert!(matches!(
++        setting.source,
++        grdr_wire::network_setting::NetworkModeSource::Defaults { .. }
++    ));
++}
+diff --git a/programs/grdr-daemon/src/state.rs b/programs/grdr-daemon/src/state.rs
+index 8d71d742f0bcf9a842689a72fe0c8c8c33adbffa..a8ffc444b9373648a4e9ea36f91d6ef1f2647674 100644
+--- a/programs/grdr-daemon/src/state.rs
++++ b/programs/grdr-daemon/src/state.rs
+@@ -20,6 +20,7 @@ use grdr_os_clock::{Clock, SystemClock};
+ use grdr_store_local::checkpoint::load_and_verify_checkpoint_checked;
+ use grdr_store_local::recorder::FlightRecorderDb;
+ use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
++use grdr_wire::network_setting::NetworkSetting;
+ use jiff::Timestamp;
+ 
+ use crate::brand::platform_hostname;
+@@ -310,6 +311,7 @@ impl DaemonState {
+             last_state_reset_id,
+             last_refusal: None,
+             server_pins: Default::default(),
++            network: NetworkSetting::load(&update_env.settings, Some(&state_dir)),
+             data_dir,
+             state_dir,
+             local_store,
+diff --git a/programs/grdr-daemon/src/supervisor/child_link_tests.rs b/programs/grdr-daemon/src/supervisor/child_link_tests.rs
+index a66a35844e966536fa6069f7294e0b8cbf1c3295..ff67718d5a5bef1ce47bf8bc718fefa7bd1a6552 100644
+--- a/programs/grdr-daemon/src/supervisor/child_link_tests.rs
++++ b/programs/grdr-daemon/src/supervisor/child_link_tests.rs
+@@ -2528,7 +2528,6 @@ fn runtime_follow_record_local_store_failure_degrades_uplink_without_launching()
+     let mut uplink = UplinkLauncher::new(
+         Some(std::path::PathBuf::from("grdr-uplink-missing")),
+         grdr_wire::peer_auth::Profile::Protected,
+-        false,
+         crate::enrolment_record::UplinkOverrides::default(),
+     )
+     .expect("launcher");
+@@ -2593,7 +2592,6 @@ fn runtime_trust_key_sync_failure_launches_uplink_sets_applied_and_recovers_with
+     let mut uplink = UplinkLauncher::new(
+         Some(std::path::PathBuf::from("grdr-uplink-missing")),
+         grdr_wire::peer_auth::Profile::Protected,
+-        false,
+         crate::enrolment_record::UplinkOverrides::default(),
+     )
+     .expect("launcher");
+@@ -2736,7 +2734,6 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
+     let mut launcher = UplinkLauncher::new(
+         Some(std::path::PathBuf::from("grdr-uplink-missing")),
+         grdr_wire::peer_auth::Profile::Protected,
+-        false,
+         crate::enrolment_record::UplinkOverrides::default(),
+     )
+     .expect("launcher");
+@@ -3337,7 +3334,6 @@ fn uplink_launch_retires_joining_uplink_even_when_trust_sync_is_deferred() {
+     let mut launcher = crate::uplink_launch::UplinkLauncher::new(
+         Some(std::path::PathBuf::from("grdr-uplink-missing")),
+         grdr_wire::peer_auth::Profile::User,
+-        false,
+         crate::enrolment_record::UplinkOverrides::default(),
+     )
+     .expect("launcher");
+diff --git a/programs/grdr-daemon/src/types.rs b/programs/grdr-daemon/src/types.rs
+index aa8310af5ab7bc568e9a2694a5addbab07e0347a..3a612e1b29496dc5124cac4410b9717625c48cd5 100644
+--- a/programs/grdr-daemon/src/types.rs
++++ b/programs/grdr-daemon/src/types.rs
+@@ -194,6 +194,8 @@ pub struct DaemonData {
+     pub(crate) peer_reader: Arc<dyn grdr_peer_os::PeerReader>,
+     pub(crate) process_sessions: crate::session_lineage::ProcessSessionTracker,
+     pub(crate) reconciler: crate::reconcile::SessionReconciler,
++    /// The network mode the daemon follows and where it was saved.
++    pub network: grdr_wire::network_setting::NetworkSetting,
+     pub update_authority: grdr_model::UpdateAuthority,
+     pub update_status: Option<grdr_wire::update_ipc::UpdateStatusSnapshot>,
+     pub update_missing_root_reason: Option<String>,
+diff --git a/programs/grdr-daemon/src/update_handover.rs b/programs/grdr-daemon/src/update_handover.rs
+index 825a2490ac92feecd5c885e0d0ffebd839516c7b..991ede32f4ab40d2828b8d9982bb8d70a800c900 100644
+--- a/programs/grdr-daemon/src/update_handover.rs
++++ b/programs/grdr-daemon/src/update_handover.rs
+@@ -62,7 +62,6 @@ pub(crate) struct HandoverChildParams {
+     pub(crate) proxy_bin: Option<PathBuf>,
+     pub(crate) infer_bin: Option<PathBuf>,
+     pub(crate) server: Option<String>,
+-    pub(crate) isolated: bool,
+     pub(crate) deployment_id: Option<String>,
+     pub(crate) pinned_key: Vec<String>,
+     pub(crate) spki_pin: Vec<String>,
+@@ -316,9 +315,6 @@ pub(crate) fn build_handover_child_args(params: &HandoverChildParams) -> Vec<Str
+         out.push("--state-dir".to_owned());
+         out.push(s.display().to_string());
+     }
+-    if params.isolated {
+-        out.push("--isolated".to_owned());
+-    }
+     for k in &params.pinned_key {
+         out.push("--pinned-key".to_owned());
+         out.push(k.clone());
+diff --git a/programs/grdr-daemon/src/update_handover_tests.rs b/programs/grdr-daemon/src/update_handover_tests.rs
+index 8fd0063d433f006d36f4020fcd66542c2ee63412..aa7781e8a34011781d60616a42c5de1332267f86 100644
+--- a/programs/grdr-daemon/src/update_handover_tests.rs
++++ b/programs/grdr-daemon/src/update_handover_tests.rs
+@@ -19,7 +19,6 @@ fn handover_child_args_strip_overrides_in_protected_profile_and_set_handover_fla
+         proxy_bin: Some(PathBuf::from("/tmp/prx")),
+         infer_bin: Some(PathBuf::from("/tmp/inf")),
+         server: Some("https://evil.example".into()),
+-        isolated: true,
+         deployment_id: Some("dep-1".into()),
+         pinned_key: vec!["k1".into()],
+         spki_pin: vec!["a".repeat(64)],
+@@ -27,7 +26,7 @@ fn handover_child_args_strip_overrides_in_protected_profile_and_set_handover_fla
+     let args = build_handover_child_args(&protected_params);
+     assert!(args.windows(2).any(|w| w == ["--profile", "protected"]));
+     assert!(args.iter().any(|a| a == "--handover"));
+-    assert!(args.iter().any(|a| a == "--isolated"));
++    assert!(!args.iter().any(|a| a == "--isolated"));
+     assert!(!args.iter().any(|a| a == "--server"));
+     assert!(!args.iter().any(|a| a == "--engine-bin"));
+     assert!(!args.iter().any(|a| a == "--decide-endpoint"));
+diff --git a/programs/grdr-daemon/src/update_ops_tests.rs b/programs/grdr-daemon/src/update_ops_tests.rs
+index e9e90b9a6bb81e038d2d9ef5f7675f9d9621bf8e..a6d29ab90f3b4cd5c85ce342cffa9d896bff56d2 100644
+--- a/programs/grdr-daemon/src/update_ops_tests.rs
++++ b/programs/grdr-daemon/src/update_ops_tests.rs
+@@ -720,7 +720,6 @@ fn uplink_launcher_syncs_enrolled_deployment_and_org_ids_onto_daemon_data() {
+     let mut launcher = UplinkLauncher::new(
+         Some(std::path::PathBuf::from("grdr-uplink-missing")),
+         Profile::Protected,
+-        false,
+         UplinkOverrides::default(),
+     )
+     .expect("launcher");
+diff --git a/programs/grdr-daemon/src/uplink_launch.rs b/programs/grdr-daemon/src/uplink_launch.rs
+index 6b93a824a21a0994a57ef1ba19026d6ff4fcd257..6f4f121518fb3f20cff1cac559080f0d472c6544 100644
+--- a/programs/grdr-daemon/src/uplink_launch.rs
++++ b/programs/grdr-daemon/src/uplink_launch.rs
+@@ -4,7 +4,7 @@
+ 
+ use std::path::{Path, PathBuf};
+ 
+-use grdr_model::{KeyPurpose, TrustedKeyInfo};
++use grdr_model::{InstallProfile, KeyPurpose, TrustedKeyInfo};
+ use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label, reject_traversal};
+ use grdr_wire::peer_auth::Profile;
+ 
+@@ -30,6 +30,7 @@ const UPLINK_TLS_ANCHORS_FILE: &str = "uplink-tls-anchors.pem";
+ struct LaunchPaths {
+     state_dir: PathBuf,
+     data_dir: PathBuf,
++    install_profile: InstallProfile,
+     device_id: String,
+     dir_trust: DirTrust,
+ }
+@@ -37,7 +38,6 @@ struct LaunchPaths {
+ pub(crate) struct UplinkLauncher {
+     bin_path: Option<PathBuf>,
+     profile: Profile,
+-    isolated: bool,
+     overrides: UplinkOverrides,
+     applied: Option<FleetLink>,
+     applied_root_digest: Option<String>,
+@@ -57,14 +57,12 @@ impl UplinkLauncher {
+     pub(crate) fn new(
+         bin_path: Option<PathBuf>,
+         profile: Profile,
+-        isolated: bool,
+         overrides: UplinkOverrides,
+     ) -> Result<Self, String> {
+         check_overrides_allowed(profile, &overrides)?;
+         Ok(Self {
+             bin_path,
+             profile,
+-            isolated,
+             overrides,
+             applied: None,
+             applied_root_digest: None,
+@@ -328,6 +326,15 @@ impl UplinkLauncher {
+                 (a, b) => a.or(b),
+             }
+         };
++        let network = crate::managed_config::resolve_network_setting(
++            paths.install_profile,
++            &paths.data_dir,
++            &paths.state_dir,
++        );
++        let isolated = network.is_isolated();
++        if let Ok(mut guard) = state.inner.lock() {
++            guard.network = network;
++        }
+         #[cfg_attr(not(windows), allow(unused_mut))]
+         let mut spec = uplink_spec(
+             bin,
+@@ -335,7 +342,7 @@ impl UplinkLauncher {
+             link,
+             &paired_pinned_keys(state, link),
+             SpecOptions {
+-                isolated: self.isolated,
++                isolated,
+                 protected: self.profile == Profile::Protected,
+                 tls_ca_file: tls_ca_file.as_deref(),
+                 server_time_floor_s,
+@@ -493,6 +500,7 @@ fn launch_paths(state: &DaemonState) -> Option<LaunchPaths> {
+     Some(LaunchPaths {
+         state_dir: guard.state_dir.clone(),
+         data_dir: guard.data_dir.clone(),
++        install_profile: guard.install_profile,
+         device_id: guard.device_id.clone(),
+         dir_trust: guard.dir_trust,
+     })
+diff --git a/programs/grdr/README.md b/programs/grdr/README.md
+index 0a4131f56c7d32b10dc70dbea08ff2d524ba871e..8c886946f0bae5306909455b026f3fc3dab9f8f0 100644
+--- a/programs/grdr/README.md
++++ b/programs/grdr/README.md
+@@ -31,7 +31,7 @@ More commands (run each with `--help`):
+ | `status [--json]` | Show what the daemon reports about itself: its version, the strictest Mode in effect, whether its rule bundle is current, the kill switch, the active packs and the state of each helper; a figure it does not report reads `unavailable` |
+ | `run -- <command>` | Run a command with secrets stripped from its environment, contained by default |
+ | `mcp-proxy -- <command>` | Wrap a stdio MCP server and judge each tool call |
+-| `egress` | Show which outbound destinations this machine would use |
++| `egress` | Show which outbound destinations this machine would use, and the saved network mode behind them |
+ | `support-bundle` | Build a redacted support bundle on the device |
+ | `comply` | Evidence, exports, notices and deadlines for audits |
+ | `airgap build` and `airgap verify` | Package and verify content for offline sites |
+@@ -43,6 +43,8 @@ More commands (run each with `--help`):
+ 
+ `grdr join <server>` reads the enrolment key from exactly one place: the `enrol.toml` the console or `grdr server init` produced (`--enrol-file`), a key file (`--key-file`, or `--key-file -` to read standard input) or `GRDR_ENROL_KEY`. The key is never a command-line argument. `grdr server init` places the online deployment key set (`deployment-keys.json` and `root.key`, reusing an existing set when already placed), keeps `signing.key` separate, signs `enrol.toml` with the placed `fleet` key, and prints both key fingerprints and pinned-key specs (only the `fleet` key carries `checkin-reply`). The command checks the server's TLS, fetches the terms the server signed and verifies them against a fleet key pinned before it asked: the key in the signed `enrol.toml`, or, without one, the key the server presents when you pin its certificate with `--server-fingerprint sha256:<hex>` (or confirm the key's fingerprint at the terminal). It then shows the organisation, what is recorded, who reads it and which rules are locked, and asks before it joins; `--yes` skips the question for deployment tools. The Guardrails service writes the enrolment record and waits for the first verified check-in. `join` reports `joined`, or `waiting_for_approval` when the organisation approves new machines first, and exits nonzero if the server refuses the key or does not answer in time. A loopback or private server needs an enrolment file that carries its TLS root, or `--server-fingerprint`. A completed join deletes an enrolment file that carried the key.
+ 
++**Offline mode is saved once.** A machine's network mode (`standard` or `isolated`, where `isolated` dials only the allow-list) is the `[network] mode` setting in `install.toml` or a `config.d` drop-in, falling back to the starting default. Every command and the service read it through one reader, so `grdr egress`, `grdr doctor`, `grdr init` and `grdr join` need no option to be offline, and `grdr egress` and `grdr status` show the mode with where it was saved. `grdr join --network-mode isolated --allow <host>` saves the choice (and the allow-list) in the machine's `install.toml` once you confirm the join; a `config.d` drop-in that overrides it is reported as `GRDR-CFG-0022`. In isolated mode `grdr init` offers no online step and points to `grdr update import` for bringing content in from removable media. `grdr server egress` and `grdr server mirror sync` keep `--network-mode` for the server tools.
++
+ `grdr install apply` is the step a silent install runs. It reads the install settings file named by `--install-file`, then `GRDR_INSTALL_FILE`, then `install.toml` in the machine's protected configuration folder, and does nothing when there is none. The file (schema `grdr.install.v1alpha1`, see [`contracts/install.schema.json`](../../contracts/install.schema.json)) carries the settings the endpoint programs read (profile, first-run choice, update authority, update policy, network policy) and, optionally, an `[enrolment]` section: `server_origin` plus an `enrol_file` (the signed `enrol.toml`) or a `key_file` with a `server_fingerprint`. The key is never in the file. The command keeps the settings (without the enrolment section) in the protected configuration folder, enrols through the same code path as `grdr join`, and deletes the enrolment file and key file once the join is accepted. Applying again for a server the machine already joined changes nothing. A file it cannot apply (an unknown key, another schema version, no way to pin the server) leaves the machine standalone with `GRDR-INST-0001` or `GRDR-INST-0002`, which `grdr doctor` shows in its enrolment section; `--state-dir` keeps the machine's state and the kept settings in another folder.
+ 
+ `grdr leave` asks the server to release this machine and returns it to standalone (pass `--force` to return to standalone locally when the server cannot be reached or the local record cannot be verified). `grdr protect` verifies an upgrade bundle and previews status without writing the service's enrolment record.
+diff --git a/programs/grdr/src/cli_commands.rs b/programs/grdr/src/cli_commands.rs
+index 2be37232c439a716f5bb76308ff4c4a80cc301a6..7c5e1550b1a166be626e5a4ac9233f368542a9ef 100644
+--- a/programs/grdr/src/cli_commands.rs
++++ b/programs/grdr/src/cli_commands.rs
+@@ -191,6 +191,17 @@ pub fn handle_init(args: InitArgs) -> ExitCode {
+         "{}",
+         term.kv("Agents found", &report.agents.len().to_string())
+     );
++    let network = crate::network_mode::effective_setting(None);
++    if network.is_isolated() {
++        println!("{}", term.kv("Network mode", &network.to_string()));
++        println!(
++            "{}",
++            term.kv(
++                "Offline content",
++                "Nothing is downloaded. Bring updates and packs in with `grdr update import` from removable media."
++            )
++        );
++    }
+     println!(
+         "{}",
+         term.kv(
+diff --git a/programs/grdr/src/doctor/mod.rs b/programs/grdr/src/doctor/mod.rs
+index 3529ce5353ac983474e4497051870a4c54d2d801..32f787bc0cb9d33267ae2d4bbe4f66a2bd1c8981 100644
+--- a/programs/grdr/src/doctor/mod.rs
++++ b/programs/grdr/src/doctor/mod.rs
+@@ -204,10 +204,11 @@ pub fn collect_doctor_report_with_options(opts: &DoctorProbeOptions) -> DoctorRe
+     let device_name = detect_hostname();
+     let detected_profile = detect_install_profile();
+     let install_config = load_local_install_config(opts.profile, opts.state_dir.as_deref());
+-    let network_mode = opts
+-        .network_mode_override
+-        .or(install_config.network_mode)
+-        .unwrap_or(NetworkMode::Standard);
++    let network_mode = opts.network_mode_override.unwrap_or_else(|| {
++        crate::network_mode::effective_setting(opts.state_dir.as_deref())
++            .mode
++            .into()
++    });
+     let allow_patterns = if opts.allow_patterns_override.is_empty() {
+         install_config.network_allow.clone()
+     } else {
+diff --git a/programs/grdr/src/doctor/probes_env.rs b/programs/grdr/src/doctor/probes_env.rs
+index 217b2249240ecca15e008086465b3b401ca1951d..8faacd1c0879f67a941477d2f35ea397d9797169 100644
+--- a/programs/grdr/src/doctor/probes_env.rs
++++ b/programs/grdr/src/doctor/probes_env.rs
+@@ -205,6 +205,7 @@ pub fn probe_net(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
+     let egress_eval = evaluate_egress(&EgressEvalOptions {
+         component: EgressComponent::Endpoint,
+         network_mode: ctx.network_mode,
++        network_mode_source: None,
+         state_dir: None,
+         allow_patterns: ctx.allow_patterns.to_vec(),
+         mirrors: Vec::new(),
+diff --git a/programs/grdr/src/egress.rs b/programs/grdr/src/egress.rs
+index 4c61b999c1a6361ef0a7cfefc87e0aa33171bd3a..d0c07b7dba893199a5b51e295b66a8425f6595e2 100644
+--- a/programs/grdr/src/egress.rs
++++ b/programs/grdr/src/egress.rs
+@@ -6,7 +6,8 @@ use std::path::PathBuf;
+ use std::process::ExitCode;
+ 
+ use clap::{Args, ValueEnum};
+-use grdr_wire::install_settings::InstallEndpoints;
++use grdr_wire::install_settings::{InstallEndpoints, InstallNetworkMode};
++use grdr_wire::network_setting::NetworkModeSource;
+ use serde::{Deserialize, Serialize};
+ 
+ use crate::egress_config::resolve_cli_egress_options;
+@@ -63,6 +64,8 @@ pub struct EgressReport {
+     pub kind: String,
+     pub component: EgressComponent,
+     pub network_mode: NetworkMode,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub network_mode_source: Option<NetworkModeSource>,
+     pub isolated: bool,
+     pub allow_patterns: Vec<String>,
+     pub destinations: Vec<EgressDestination>,
+@@ -72,6 +75,8 @@ pub struct EgressReport {
+ pub struct EgressEvalOptions {
+     pub component: EgressComponent,
+     pub network_mode: NetworkMode,
++    /// Where the mode was saved; `None` when a flag chose it for this run.
++    pub network_mode_source: Option<NetworkModeSource>,
+     pub state_dir: Option<PathBuf>,
+     pub allow_patterns: Vec<String>,
+     pub mirrors: Vec<String>,
+@@ -90,10 +95,6 @@ pub enum UpdatesPolicyArg {
+ 
+ #[derive(Debug, Clone, Args)]
+ pub struct EgressCliArgs {
+-    #[arg(long, value_enum)]
+-    pub network_mode: Option<NetworkMode>,
+-    #[arg(long, default_value_t = false)]
+-    pub isolated: bool,
+     #[arg(long)]
+     pub state_dir: Option<PathBuf>,
+     #[arg(long = "allow")]
+@@ -125,6 +126,24 @@ pub enum EgressError {
+     MalformedDestination(String),
+ }
+ 
++impl From<InstallNetworkMode> for NetworkMode {
++    fn from(mode: InstallNetworkMode) -> Self {
++        match mode {
++            InstallNetworkMode::Standard => Self::Standard,
++            InstallNetworkMode::Isolated => Self::Isolated,
++        }
++    }
++}
++
++impl From<NetworkMode> for InstallNetworkMode {
++    fn from(mode: NetworkMode) -> Self {
++        match mode {
++            NetworkMode::Standard => Self::Standard,
++            NetworkMode::Isolated => Self::Isolated,
++        }
++    }
++}
++
+ impl EgressError {
+     #[must_use]
+     pub const fn code(&self) -> &'static str {
+@@ -162,6 +181,9 @@ pub fn run_egress_command(opts: &EgressEvalOptions, json: bool) -> ExitCode {
+                     report.allow_patterns.len(),
+                     report.destinations.len()
+                 );
++                if let Some(source) = &report.network_mode_source {
++                    println!("  mode set by: {source}");
++                }
+                 if report.destinations.is_empty() {
+                     println!("  (no outbound destinations configured)");
+                 } else {
+@@ -330,6 +352,7 @@ pub fn evaluate_egress(opts: &EgressEvalOptions) -> Result<EgressReport, EgressE
+         kind,
+         component: opts.component,
+         network_mode: opts.network_mode,
++        network_mode_source: opts.network_mode_source.clone(),
+         isolated: opts.network_mode == NetworkMode::Isolated,
+         allow_patterns,
+         destinations,
+diff --git a/programs/grdr/src/egress_config.rs b/programs/grdr/src/egress_config.rs
+index 37963562594353e2a0e68782f5a27b33c3896427..2eeaf0f6fbb091acc10d3faa42384454f346cb5b 100644
+--- a/programs/grdr/src/egress_config.rs
++++ b/programs/grdr/src/egress_config.rs
+@@ -7,9 +7,8 @@ use std::path::Path;
+ 
+ use grdr_model::InstallProfile;
+ use grdr_wire::data_dirs::{current_platform, data_dirs};
+-use grdr_wire::install_settings::{
+-    InstallNetworkMode, InstallSettings, load_install_settings, merge_config_dropins,
+-};
++use grdr_wire::install_settings::{InstallSettings, load_install_settings, merge_config_dropins};
++use grdr_wire::network_setting::NetworkSetting;
+ use grdr_wire::peer_auth::Profile;
+ 
+ use crate::egress::{
+@@ -20,24 +19,19 @@ pub(crate) fn resolve_cli_egress_options(
+     args: EgressCliArgs,
+ ) -> Result<EgressEvalOptions, EgressError> {
+     let install = load_effective_install_settings(args.state_dir.as_deref());
+-    resolve_egress_options_with_install(args, &install)
++    let setting = NetworkSetting::load(&install, args.state_dir.as_deref());
++    resolve_egress_options_with_install(args, &install, setting)
+ }
+ 
+ pub(crate) fn resolve_egress_options_with_install(
+     args: EgressCliArgs,
+     install: &InstallSettings,
++    setting: NetworkSetting,
+ ) -> Result<EgressEvalOptions, EgressError> {
+     if let Some(err) = install.parse_error.as_deref() {
+         return Err(EgressError::MalformedDestination(err.to_owned()));
+     }
+-    let network_mode = if args.isolated {
+-        NetworkMode::Isolated
+-    } else {
+-        args.network_mode.unwrap_or(match install.network_mode {
+-            Some(InstallNetworkMode::Isolated) => NetworkMode::Isolated,
+-            Some(InstallNetworkMode::Standard) | None => NetworkMode::Standard,
+-        })
+-    };
++    let network_mode = NetworkMode::from(setting.mode);
+     let allow_patterns = if args.allow.is_empty() {
+         install.network_allow.clone()
+     } else {
+@@ -66,6 +60,7 @@ pub(crate) fn resolve_egress_options_with_install(
+     Ok(EgressEvalOptions {
+         component: EgressComponent::Endpoint,
+         network_mode,
++        network_mode_source: Some(setting.source),
+         state_dir: args.state_dir,
+         allow_patterns,
+         mirrors: args.mirrors,
+@@ -77,7 +72,7 @@ pub(crate) fn resolve_egress_options_with_install(
+     })
+ }
+ 
+-fn load_effective_install_settings(state_dir: Option<&Path>) -> InstallSettings {
++pub(crate) fn load_effective_install_settings(state_dir: Option<&Path>) -> InstallSettings {
+     let platform = current_platform();
+     if let Some(dir) = state_dir {
+         let base = load_install_settings(InstallProfile::Protected, platform, dir, Some(dir));
+diff --git a/programs/grdr/src/egress_tests.rs b/programs/grdr/src/egress_tests.rs
+index 78cd395d61b500d94a89c6ebda50fc5b74471ed5..4caad52d1dbc3a6884aeb725f1376a0ec7582ee1 100644
+--- a/programs/grdr/src/egress_tests.rs
++++ b/programs/grdr/src/egress_tests.rs
+@@ -2,14 +2,13 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+ use grdr_wire::install_settings::InstallEndpoints;
++use grdr_wire::network_setting::NetworkModeSource;
+ 
+ use super::*;
+ use crate::egress_config::resolve_cli_egress_options;
+ 
+-fn cli_args(state_dir: Option<PathBuf>, isolated: bool) -> EgressCliArgs {
++fn cli_args(state_dir: Option<PathBuf>) -> EgressCliArgs {
+     EgressCliArgs {
+-        network_mode: None,
+-        isolated,
+         state_dir,
+         allow: Vec::new(),
+         mirrors: Vec::new(),
+@@ -30,6 +29,7 @@ fn isolated_mode_drops_defaults_and_enforces_allow_list() {
+     let isolated_empty = evaluate_egress(&EgressEvalOptions {
+         component: EgressComponent::Endpoint,
+         network_mode: NetworkMode::Isolated,
++        network_mode_source: None,
+         state_dir: Some(missing_base.join("case-empty")),
+         allow_patterns: vec![],
+         mirrors: vec![],
+@@ -45,6 +45,7 @@ fn isolated_mode_drops_defaults_and_enforces_allow_list() {
+     let rejected = evaluate_egress(&EgressEvalOptions {
+         component: EgressComponent::Server,
+         network_mode: NetworkMode::Isolated,
++        network_mode_source: None,
+         state_dir: Some(missing_base.join("case-rejected")),
+         allow_patterns: vec![".airgap.test".into()],
+         mirrors: vec![],
+@@ -62,6 +63,7 @@ fn isolated_mode_drops_defaults_and_enforces_allow_list() {
+     let allowed = evaluate_egress(&EgressEvalOptions {
+         component: EgressComponent::Server,
+         network_mode: NetworkMode::Isolated,
++        network_mode_source: None,
+         state_dir: Some(missing_base.join("case-allowed")),
+         allow_patterns: vec![".airgap.test".into(), "10.77.0.0/16".into()],
+         mirrors: vec!["https://mirror.airgap.test:8443".into()],
+@@ -87,7 +89,7 @@ fn cli_egress_reports_installed_dist_defaults_and_enforces_operator_dropins() {
+     .expect("write default install.toml");
+ 
+     let standard = evaluate_egress(
+-        &resolve_cli_egress_options(cli_args(Some(dir.clone()), false)).expect("resolve standard"),
++        &resolve_cli_egress_options(cli_args(Some(dir.clone()))).expect("resolve standard"),
+     )
+     .expect("standard egress report");
+     assert_eq!(standard.network_mode, NetworkMode::Standard);
+@@ -107,33 +109,29 @@ fn cli_egress_reports_installed_dist_defaults_and_enforces_operator_dropins() {
+             && d.destination == "416rehman.github.io"
+     }));
+ 
++    std::fs::write(
++        dir.join("config.d/10-isolated.toml"),
++        "[network]\nmode = \"isolated\"\n",
++    )
++    .expect("write isolated drop-in");
+     let isolated = evaluate_egress(
+-        &resolve_cli_egress_options(cli_args(Some(dir.clone()), true)).expect("resolve isolated"),
++        &resolve_cli_egress_options(cli_args(Some(dir.clone()))).expect("resolve isolated"),
+     )
+-    .expect("isolated mode drops default install.toml origins");
++    .expect("the saved isolated mode drops default install.toml origins");
+     assert!(isolated.isolated);
+     assert!(isolated.destinations.is_empty());
++    assert!(matches!(
++        isolated.network_mode_source,
++        Some(NetworkModeSource::InstallSettings { dropins: true, .. })
++    ));
+ 
+-    let mut explicit_bad = cli_args(Some(dir.clone()), true);
++    let mut explicit_bad = cli_args(Some(dir.clone()));
+     explicit_bad.update_sources = vec!["https://outside.example/updates".to_owned()];
+     assert!(matches!(
+         evaluate_egress(&resolve_cli_egress_options(explicit_bad).expect("resolve explicit")),
+         Err(EgressError::OutsideIsolatedAllowList { .. })
+     ));
+ 
+-    std::fs::write(
+-        dir.join("config.d/10-isolated.toml"),
+-        "[network]\nmode = \"isolated\"\n",
+-    )
+-    .expect("write isolated drop-in");
+-    let config_isolated = evaluate_egress(
+-        &resolve_cli_egress_options(cli_args(Some(dir.clone()), false))
+-            .expect("resolve drop-in isolated"),
+-    )
+-    .expect("drop-in network.mode=isolated drops shipped defaults");
+-    assert!(config_isolated.isolated);
+-    assert!(config_isolated.destinations.is_empty());
+-
+     std::fs::write(
+         dir.join("config.d/15-allow.toml"),
+         "[network]\nallow = [\"status.airgap.test\"]\n",
+@@ -145,7 +143,7 @@ fn cli_egress_reports_installed_dist_defaults_and_enforces_operator_dropins() {
+     )
+     .expect("write allowed operator status_origin drop-in");
+     let status_only = evaluate_egress(
+-        &resolve_cli_egress_options(cli_args(Some(dir.clone()), false))
++        &resolve_cli_egress_options(cli_args(Some(dir.clone())))
+             .expect("resolve status-only operator endpoint"),
+     )
+     .expect("shipped default docs_origin must stay dropped when drop-in sets only status_origin");
+@@ -162,14 +160,14 @@ fn cli_egress_reports_installed_dist_defaults_and_enforces_operator_dropins() {
+     )
+     .expect("write unallowed operator endpoint drop-in");
+     let op_ep_err = evaluate_egress(
+-        &resolve_cli_egress_options(cli_args(Some(dir.clone()), false))
++        &resolve_cli_egress_options(cli_args(Some(dir.clone())))
+             .expect("resolve operator endpoint"),
+     )
+     .expect_err("unallowed operator endpoint must fail closed");
+     assert_eq!(op_ep_err.code(), CODE_CFG_ISOLATED_EGRESS_REJECTED);
+ 
+     std::fs::write(dir.join("config.d/30-bad.toml"), "[broken\n").expect("write bad drop-in");
+-    let bad_err = resolve_cli_egress_options(cli_args(Some(dir.clone()), false))
++    let bad_err = resolve_cli_egress_options(cli_args(Some(dir.clone())))
+         .expect_err("malformed drop-in fails closed");
+     assert_eq!(bad_err.code(), CODE_CFG_MALFORMED_DESTINATION);
+ 
+diff --git a/programs/grdr/src/enrol.rs b/programs/grdr/src/enrol.rs
+index 0ae25e6d08a5b40fe1a031c826015551012ff635..bb310e0192faa74494a156380e2856a18f6deaa8 100644
+--- a/programs/grdr/src/enrol.rs
++++ b/programs/grdr/src/enrol.rs
+@@ -14,10 +14,11 @@ use zeroize::Zeroizing;
+ use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
+ use crate::egress::NetworkMode;
+ use crate::enrol_credential::JoinSources;
+-use crate::enrol_join::{JoinOptions, Prompt, execute_join, execute_leave};
++use crate::enrol_join::{JoinNetwork, JoinOptions, Prompt, execute_join, execute_leave};
+ use crate::enrol_output::{print_enrol_error, print_joined, print_lifecycle_output};
+ use crate::enrol_state::{load_enrolled_server, load_or_init_state, resolve_state_dir};
+ use crate::fs_safe::reject_symlinks_on_existing_prefixes;
++use crate::network_mode::NetworkChoice;
+ 
+ const CODE_ENROL_INVALID: &str = "GRDR-ENROL-0001";
+ const CODE_PROTECT_UNVERIFIED: &str = "GRDR-UPD-0002";
+@@ -51,8 +52,11 @@ pub struct JoinCliArgs {
+     pub server_fingerprint: Option<String>,
+     #[arg(long, default_value_t = false)]
+     pub backfill: bool,
+-    #[arg(long, value_enum, default_value_t = NetworkMode::Standard)]
+-    pub network_mode: NetworkMode,
++    /// Save this machine's network mode (`isolated` dials only the allow-list). Without it, the
++    /// join follows the mode already saved.
++    #[arg(long, value_enum)]
++    pub network_mode: Option<NetworkMode>,
++    /// Save and use this allow-list for the machine; repeat for more entries.
+     #[arg(long = "allow")]
+     pub allow: Vec<String>,
+     /// Join without asking to confirm the organisation's terms.
+@@ -114,8 +118,14 @@ pub fn handle_join_args(args: JoinCliArgs) -> ExitCode {
+             server_fingerprint: args.server_fingerprint,
+         },
+         backfill: args.backfill,
+-        network_mode: args.network_mode,
+-        allow_patterns: args.allow,
++        network: if args.network_mode.is_none() && args.allow.is_empty() {
++            JoinNetwork::Saved { state_dir: None }
++        } else {
++            JoinNetwork::Choose(NetworkChoice {
++                mode: args.network_mode,
++                allow: args.allow,
++            })
++        },
+     };
+     let prompt = Prompt::for_terminal(args.yes || args.json);
+     match execute_join(&opts, &prompt) {
+diff --git a/programs/grdr/src/enrol_install.rs b/programs/grdr/src/enrol_install.rs
+index a82dca76b92f01a362328bb059368588abe8215a..4abb476484888a1e59844bfb522517e8c0aa8bc1 100644
+--- a/programs/grdr/src/enrol_install.rs
++++ b/programs/grdr/src/enrol_install.rs
+@@ -15,18 +15,17 @@ use grdr_model::enrolment_join::JOIN_KEY_ENV;
+ use grdr_wire::data_dirs::{DirEnv, current_platform, data_dirs};
+ use grdr_wire::defaults::ENV_INSTALL_FILE;
+ use grdr_wire::install_file::{InstallFile, InstallFileError};
+-use grdr_wire::install_settings::{InstallNetworkMode, install_config_candidates, os_config_dir};
++use grdr_wire::install_settings::{install_config_candidates, os_config_dir};
+ use jiff::Timestamp;
+ use serde::Serialize;
+ use url::Url;
+ use zeroize::Zeroizing;
+ 
+ use crate::check::{active_default_profile, wire_to_install_profile};
+-use crate::egress::NetworkMode;
+ use crate::enrol::EnrolCliError;
+ use crate::enrol_credential::{JoinSources, delete_enrolment_file};
+ use crate::enrol_install_status::InstallApplyRecord;
+-use crate::enrol_join::{JoinOptions, JoinOutcome, Prompt, execute_join};
++use crate::enrol_join::{JoinNetwork, JoinOptions, JoinOutcome, Prompt, execute_join};
+ use crate::enrol_state::{load_or_init_state, resolve_state_dir};
+ use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_utf8};
+ 
+@@ -179,7 +178,6 @@ fn apply_file(source: &Path, places: &ApplyPlaces) -> Result<ApplyOutcome, Apply
+         remove_credential_sources(sources)?;
+         return Ok(ApplyOutcome::AlreadyEnrolled { server_url });
+     }
+-    let (network_mode, allow_patterns) = egress_of(&file);
+     let joined = execute_join(
+         &JoinOptions {
+             server: enrolment.server_origin.clone(),
+@@ -190,8 +188,9 @@ fn apply_file(source: &Path, places: &ApplyPlaces) -> Result<ApplyOutcome, Apply
+                 server_fingerprint: enrolment.server_fingerprint.clone(),
+             },
+             backfill: false,
+-            network_mode,
+-            allow_patterns,
++            network: JoinNetwork::Saved {
++                state_dir: places.config_dir.clone(),
++            },
+         },
+         &Prompt::for_terminal(true),
+     )
+@@ -289,14 +288,6 @@ fn enrolled_origin(state_dir: &Path, server_origin: &str) -> Result<Option<Strin
+     })
+ }
+ 
+-fn egress_of(file: &InstallFile) -> (NetworkMode, Vec<String>) {
+-    let mode = match file.network.mode {
+-        Some(InstallNetworkMode::Isolated) => NetworkMode::Isolated,
+-        Some(InstallNetworkMode::Standard) | None => NetworkMode::Standard,
+-    };
+-    (mode, file.network.allow.clone())
+-}
+-
+ fn remove_credential_sources(sources: [&Option<PathBuf>; 2]) -> Result<(), ApplyError> {
+     for path in sources.into_iter().flatten() {
+         if path_exists_nofollow(path).unwrap_or(false) {
+diff --git a/programs/grdr/src/enrol_join.rs b/programs/grdr/src/enrol_join.rs
+index 47c5b2c6fce9e38f9be17e169d993eabcc9e3479..9a7a097bc5baca39ab61b3d5e71fd806baeef118 100644
+--- a/programs/grdr/src/enrol_join.rs
++++ b/programs/grdr/src/enrol_join.rs
+@@ -3,9 +3,11 @@
+ //! `grdr join` and `grdr leave` ask the Guardrails service to change the machine's enrolment. The
+ //! command proves the enrolment key to the server, checks the terms the server signed against a
+ //! fleet key pinned before it asked, shows them to the person joining, hands the service the
+-//! request and waits while the service gets the machine admitted. It writes no record itself.
++//! request and waits while the service gets the machine admitted. It writes no enrolment record
++//! itself; the one thing it saves is the network mode a person chose for the machine.
+ 
+ use std::io::{BufRead as _, IsTerminal as _, Write as _};
++use std::path::PathBuf;
+ use std::time::{Duration, Instant};
+ 
+ use grdr_egress::EnrolmentTlsTrust;
+@@ -21,14 +23,23 @@ use crate::enrol_credential::{
+     JoinMaterial, JoinSources, delete_enrolment_file, load_join_material,
+ };
+ use crate::enrol_tls::fetch_offer;
++use crate::network_mode::{NetworkChoice, effective_setting, save_choice, saved_allow_patterns};
+ 
+ #[derive(Debug, Clone)]
+ pub struct JoinOptions {
+     pub server: String,
+     pub sources: JoinSources,
+     pub backfill: bool,
+-    pub network_mode: NetworkMode,
+-    pub allow_patterns: Vec<String>,
++    pub network: JoinNetwork,
++}
++
++/// How the join gets its network mode and allow-list.
++#[derive(Debug, Clone)]
++pub enum JoinNetwork {
++    /// Follow the setting saved for the machine.
++    Saved { state_dir: Option<PathBuf> },
++    /// Save the person's choice once they commit to the join, then follow it.
++    Choose(NetworkChoice),
+ }
+ 
+ /// Where the join ended.
+@@ -79,6 +90,23 @@ impl Prompt {
+     }
+ }
+ 
++impl JoinNetwork {
++    fn mode_and_allow(&self) -> (NetworkMode, Vec<String>) {
++        let (state_dir, choice) = match self {
++            Self::Saved { state_dir } => (state_dir.as_deref(), None),
++            Self::Choose(choice) => (None, Some(choice)),
++        };
++        let mode = choice
++            .and_then(|choice| choice.mode)
++            .unwrap_or_else(|| effective_setting(state_dir).mode.into());
++        let allow = match choice {
++            Some(choice) if !choice.allow.is_empty() => choice.allow.clone(),
++            _ => saved_allow_patterns(state_dir),
++        };
++        (mode, allow)
++    }
++}
++
+ pub fn execute_join(opts: &JoinOptions, prompt: &Prompt) -> Result<Joined, EnrolCliError> {
+     let limits = crate::brand::cli_limits().map_err(EnrolCliError::Invalid)?;
+     let material = load_join_material(
+@@ -87,12 +115,8 @@ pub fn execute_join(opts: &JoinOptions, prompt: &Prompt) -> Result<Joined, Enrol
+         limits.enrolment_credential_max_bytes,
+     )?;
+     let (host, _) = parse_endpoint_host_port(&material.origin.origin().ascii_serialization())?;
+-    check_destination_allowed(
+-        opts.network_mode,
+-        &opts.allow_patterns,
+-        &host,
+-        "enrolment.server_url",
+-    )?;
++    let (network_mode, allow_patterns) = opts.network.mode_and_allow();
++    check_destination_allowed(network_mode, &allow_patterns, &host, "enrolment.server_url")?;
+     let signed = fetch_offer(
+         &material.origin,
+         &material.token,
+@@ -112,6 +136,9 @@ pub fn execute_join(opts: &JoinOptions, prompt: &Prompt) -> Result<Joined, Enrol
+             ));
+         }
+     }
++    if let JoinNetwork::Choose(choice) = &opts.network {
++        save_choice(choice)?;
++    }
+     let request = join_request(&material, offer, opts.backfill);
+     let mut joined = Joined {
+         server_url: request.server_url.clone(),
+diff --git a/programs/grdr/src/main.rs b/programs/grdr/src/main.rs
+index 8b69203fd8688c7f003ffb3da07160b0365f6fb1..69535448419eb29e3cf58ee4c217a2edf5584e03 100644
+--- a/programs/grdr/src/main.rs
++++ b/programs/grdr/src/main.rs
+@@ -38,6 +38,7 @@ mod import;
+ mod intel;
+ mod lineage;
+ mod mcp_proxy;
++mod network_mode;
+ mod release_tuf;
+ mod runner;
+ mod sensor_coverage;
+@@ -436,6 +437,36 @@ mod tests {
+         }
+     }
+ 
++    fn spellings_of_the_network_mode_option(command: &clap::Command, found: &mut Vec<String>) {
++        for arg in command.get_arguments() {
++            let long = arg.get_long().unwrap_or_default();
++            if long == "isolated" || long == "network-mode" {
++                found.push(format!("{} --{long}", command.get_name()));
++            }
++        }
++        for sub in command.get_subcommands() {
++            spellings_of_the_network_mode_option(sub, found);
++        }
++    }
++
++    #[test]
++    fn the_network_mode_has_one_option_spelling_and_egress_takes_none() {
++        let mut found = Vec::new();
++        spellings_of_the_network_mode_option(&Cli::command(), &mut found);
++        assert!(
++            found.iter().all(|entry| entry.ends_with("--network-mode")),
++            "one spelling only, found {found:?}"
++        );
++        assert!(
++            !found.iter().any(|entry| entry.starts_with("egress ")),
++            "`grdr egress` follows the saved mode, found {found:?}"
++        );
++        assert!(found.iter().any(|entry| entry.starts_with("join ")));
++        for flag in ["--isolated", "--network-mode"] {
++            assert!(Cli::try_parse_from(["grdr", "egress", flag, "isolated"]).is_err());
++        }
++    }
++
+     #[test]
+     fn verify_artefact_with_tuf_state_dir_is_mutating_for_agent_gate() {
+         let contract = Contract::load().unwrap();
+diff --git a/programs/grdr/src/network_mode.rs b/programs/grdr/src/network_mode.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d9e5e5ad9fd1debb55583fde83bd6741400f2d1
+--- /dev/null
++++ b/programs/grdr/src/network_mode.rs
+@@ -0,0 +1,114 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The saved network mode as the CLI reads and writes it. Reading goes through the
++//! `NetworkSetting` the daemon uses too; `grdr join` is the one command that saves a choice, in
++//! the same `install.toml` a silent install writes.
++
++use std::path::{Path, PathBuf};
++
++use grdr_wire::data_dirs::{DirEnv, current_platform};
++use grdr_wire::install_file::InstallFile;
++use grdr_wire::install_settings::{InstallNetworkMode, os_config_dir};
++use grdr_wire::network_setting::NetworkSetting;
++
++use crate::check::{active_default_profile, wire_to_install_profile};
++use crate::egress::NetworkMode;
++use crate::egress_config::load_effective_install_settings;
++use crate::enrol::EnrolCliError;
++use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_utf8};
++
++pub const CODE_CFG_NETWORK_MODE_NOT_SAVED: &str = "GRDR-CFG-0022";
++const INSTALL_FILE_NAME: &str = "install.toml";
++
++/// What `grdr join` was told about the network, to be saved once the machine commits to the join.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct NetworkChoice {
++    pub mode: Option<NetworkMode>,
++    pub allow: Vec<String>,
++}
++
++/// The mode every command follows, and where it was saved.
++pub(crate) fn effective_setting(state_dir: Option<&Path>) -> NetworkSetting {
++    NetworkSetting::load(&load_effective_install_settings(state_dir), state_dir)
++}
++
++/// The allow-list saved with the mode.
++pub(crate) fn saved_allow_patterns(state_dir: Option<&Path>) -> Vec<String> {
++    load_effective_install_settings(state_dir).network_allow
++}
++
++/// Saves `choice` in the machine's install settings, then proves the setting every command reads
++/// now says the same, so a `config.d` drop-in that overrides it is reported, not ignored.
++pub(crate) fn save_choice(choice: &NetworkChoice) -> Result<(), EnrolCliError> {
++    save_choice_in(&config_folder()?, None, choice)
++}
++
++/// `save_choice` for the settings folder `folder`, checked as the commands read it from `state_dir`.
++fn save_choice_in(
++    folder: &Path,
++    state_dir: Option<&Path>,
++    choice: &NetworkChoice,
++) -> Result<(), EnrolCliError> {
++    let path = folder.join(INSTALL_FILE_NAME);
++    let mut file = read_existing(&path)?;
++    if let Some(mode) = choice.mode {
++        file.network.mode = Some(mode.into());
++    }
++    if !choice.allow.is_empty() {
++        file.network.allow.clone_from(&choice.allow);
++    }
++    let text = toml::to_string(&file).map_err(|err| not_saved(&path, &err.to_string()))?;
++    atomic_write_bytes(&path, text.as_bytes(), false)
++        .map_err(|err| not_saved(&path, &err.to_string()))?;
++    let Some(mode) = choice.mode else {
++        return Ok(());
++    };
++    let setting = effective_setting(state_dir);
++    if setting.mode != InstallNetworkMode::from(mode) {
++        return Err(not_saved(
++            &path,
++            &format!(
++                "the network mode is still {:?}, set by {}",
++                setting.mode, setting.source
++            ),
++        ));
++    }
++    Ok(())
++}
++
++fn config_folder() -> Result<PathBuf, EnrolCliError> {
++    let profile = wire_to_install_profile(active_default_profile());
++    os_config_dir(profile, current_platform(), &DirEnv::from_process()).ok_or_else(|| {
++        EnrolCliError::Invalid(format!(
++            "{CODE_CFG_NETWORK_MODE_NOT_SAVED}: this machine has no folder for its install settings"
++        ))
++    })
++}
++
++fn read_existing(path: &Path) -> Result<InstallFile, EnrolCliError> {
++    let exists = path_exists_nofollow(path).map_err(|err| not_saved(path, &err.to_string()))?;
++    if !exists {
++        return Ok(InstallFile::default());
++    }
++    let limits = crate::brand::cli_limits().map_err(EnrolCliError::Invalid)?;
++    let raw = read_bounded_utf8(path, limits.enrolment_credential_max_bytes)
++        .map_err(|err| not_saved(path, &err.to_string()))?;
++    let file: InstallFile =
++        toml::from_str(&raw).map_err(|err| not_saved(path, &err.message().to_owned()))?;
++    file.validate()
++        .map_err(|err| not_saved(path, &err.to_string()))?;
++    Ok(file)
++}
++
++fn not_saved(path: &Path, reason: &str) -> EnrolCliError {
++    EnrolCliError::Invalid(format!(
++        "{CODE_CFG_NETWORK_MODE_NOT_SAVED}: the network mode was not saved in `{}`: {reason}",
++        path.display()
++    ))
++}
++
++#[cfg(test)]
++#[path = "network_mode_tests.rs"]
++mod tests;
+diff --git a/programs/grdr/src/network_mode_tests.rs b/programs/grdr/src/network_mode_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2d32c66a77ce91c615d450e309e8776f083dc81
+--- /dev/null
++++ b/programs/grdr/src/network_mode_tests.rs
+@@ -0,0 +1,105 @@
++use grdr_wire::install_settings::InstallNetworkMode;
++use grdr_wire::network_setting::NetworkModeSource;
++
++use super::*;
++use crate::egress::EgressCliArgs;
++use crate::egress_config::resolve_cli_egress_options;
++
++fn scratch(name: &str) -> PathBuf {
++    let dir = std::env::temp_dir().join(format!(
++        "grdr-network-mode-{name}-{}",
++        uuid::Uuid::now_v7().simple()
++    ));
++    std::fs::create_dir_all(&dir).expect("create scratch folder");
++    dir
++}
++
++fn egress_args(state_dir: &Path) -> EgressCliArgs {
++    EgressCliArgs {
++        state_dir: Some(state_dir.to_path_buf()),
++        allow: Vec::new(),
++        mirrors: Vec::new(),
++        update_sources: Vec::new(),
++        server: None,
++        sinks: Vec::new(),
++        updates: None,
++        json: true,
++    }
++}
++
++fn isolated(allow: &[&str]) -> NetworkChoice {
++    NetworkChoice {
++        mode: Some(NetworkMode::Isolated),
++        allow: allow.iter().map(|entry| (*entry).to_owned()).collect(),
++    }
++}
++
++#[test]
++fn isolated_saved_once_is_what_egress_reports_with_no_options() {
++    let dir = scratch("saved");
++    let before = resolve_cli_egress_options(egress_args(&dir)).expect("resolve before");
++    assert_eq!(before.network_mode, NetworkMode::Standard);
++
++    save_choice_in(&dir, Some(&dir), &isolated(&[])).expect("save");
++
++    let after = resolve_cli_egress_options(egress_args(&dir)).expect("resolve after");
++    assert_eq!(after.network_mode, NetworkMode::Isolated);
++    assert!(matches!(
++        after.network_mode_source,
++        Some(NetworkModeSource::InstallSettings { file: Some(_), .. })
++    ));
++    let _ = std::fs::remove_dir_all(&dir);
++}
++
++#[test]
++fn saving_keeps_the_other_settings_in_the_file() {
++    let dir = scratch("keeps");
++    std::fs::write(
++        dir.join(INSTALL_FILE_NAME),
++        "schema = \"grdr.install.v1alpha1\"\n[updates]\nchannel = \"beta\"\n",
++    )
++    .expect("write install.toml");
++
++    save_choice_in(&dir, Some(&dir), &isolated(&[".fleet.test"])).expect("save");
++
++    let saved = std::fs::read_to_string(dir.join(INSTALL_FILE_NAME)).expect("read back");
++    assert!(saved.contains("channel = \"beta\""), "{saved}");
++    assert_eq!(saved_allow_patterns(Some(&dir)), vec![".fleet.test"]);
++    let _ = std::fs::remove_dir_all(&dir);
++}
++
++#[test]
++fn a_drop_in_that_overrides_the_saved_mode_is_reported() {
++    let dir = scratch("override");
++    std::fs::create_dir_all(dir.join("config.d")).expect("create config.d");
++    std::fs::write(
++        dir.join("config.d/50-site.toml"),
++        "[network]\nmode = \"standard\"\n",
++    )
++    .expect("write drop-in");
++
++    let err = save_choice_in(&dir, Some(&dir), &isolated(&[])).expect_err("override reported");
++
++    assert!(err.to_string().starts_with(CODE_CFG_NETWORK_MODE_NOT_SAVED));
++    assert_eq!(
++        effective_setting(Some(&dir)).mode,
++        InstallNetworkMode::Standard
++    );
++    let _ = std::fs::remove_dir_all(&dir);
++}
++
++#[test]
++fn a_settings_file_that_cannot_be_read_is_left_as_it_is() {
++    let dir = scratch("unreadable");
++    let file = dir.join(INSTALL_FILE_NAME);
++    std::fs::write(&file, "schema = \"grdr.install.v1alpha1\"\n[broken\n").expect("write");
++
++    let err = save_choice_in(&dir, Some(&dir), &isolated(&[])).expect_err("refused");
++
++    assert!(err.to_string().starts_with(CODE_CFG_NETWORK_MODE_NOT_SAVED));
++    assert_eq!(
++        std::fs::read_to_string(&file).expect("read back"),
++        "schema = \"grdr.install.v1alpha1\"\n[broken\n"
++    );
++    let _ = std::fs::remove_dir_all(&dir);
++}
+diff --git a/programs/grdr/src/server_cmd.rs b/programs/grdr/src/server_cmd.rs
+index ef7d28ce09907c6ff4357844e4629d03e0b0fb8d..f753911582da7d95285184d590097546e26345db 100644
+--- a/programs/grdr/src/server_cmd.rs
++++ b/programs/grdr/src/server_cmd.rs
+@@ -156,8 +156,6 @@ pub enum ServerCommand {
+     Egress {
+         #[arg(long, value_enum, default_value_t = NetworkMode::Standard)]
+         network_mode: NetworkMode,
+-        #[arg(long, default_value_t = false)]
+-        isolated: bool,
+         #[arg(long = "allow")]
+         allow: Vec<String>,
+         #[arg(long = "mirror")]
+@@ -186,33 +184,26 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
+         ServerCommand::Init(args) => crate::server_init::run(&args),
+         ServerCommand::Egress {
+             network_mode,
+-            isolated,
+             allow,
+             mirrors,
+             sinks,
+             json,
+-        } => {
+-            let mode = if isolated {
+-                NetworkMode::Isolated
+-            } else {
+-                network_mode
+-            };
+-            run_egress_command(
+-                &EgressEvalOptions {
+-                    component: EgressComponent::Server,
+-                    network_mode: mode,
+-                    state_dir: None,
+-                    allow_patterns: allow,
+-                    mirrors,
+-                    update_sources: Vec::new(),
+-                    endpoints: grdr_wire::install_settings::InstallEndpoints::default(),
+-                    server_origin: None,
+-                    export_sinks: sinks,
+-                    updates_enabled: false,
+-                },
+-                json,
+-            )
+-        }
++        } => run_egress_command(
++            &EgressEvalOptions {
++                component: EgressComponent::Server,
++                network_mode,
++                network_mode_source: None,
++                state_dir: None,
++                allow_patterns: allow,
++                mirrors,
++                update_sources: Vec::new(),
++                endpoints: grdr_wire::install_settings::InstallEndpoints::default(),
++                server_origin: None,
++                export_sinks: sinks,
++                updates_enabled: false,
++            },
++            json,
++        ),
+         ServerCommand::Preflight(args) => run_preflight_command(&args),
+         ServerCommand::Migrate(args) => {
+             let MigrateFlags {
+diff --git a/programs/grdr/src/status/report.rs b/programs/grdr/src/status/report.rs
+index af867dd798a4bc71fcc526e410f408bf069da18e..07208ea79c5fe0f2c73f11f6d1f9959af4270a1d 100644
+--- a/programs/grdr/src/status/report.rs
++++ b/programs/grdr/src/status/report.rs
+@@ -6,6 +6,7 @@
+ use std::process::ExitCode;
+ 
+ use grdr_wire::messages::{DaemonHealthSummary, WireEnforcementMode};
++use grdr_wire::network_setting::NetworkSetting;
+ use grdr_wire::peer_auth::Profile;
+ use serde::Serialize;
+ 
+@@ -62,6 +63,10 @@ fn enforcement_mode_label(health: &DaemonHealthSummary) -> Option<&'static str>
+         .map(grdr_model::Mode::label)
+ }
+ 
++fn network_setting(details: &serde_json::Value) -> Option<NetworkSetting> {
++    serde_json::from_value(details.get("network")?.clone()).ok()
++}
++
+ fn bundle_label(stale_bundle: Option<bool>) -> &'static str {
+     match stale_bundle {
+         Some(true) => "stale",
+@@ -185,6 +190,9 @@ pub(super) fn print_status_success(
+         active_packs,
+         health.receipts_total,
+     );
++    if let Some(network) = network_setting(&details) {
++        println!("Network mode: {network}");
++    }
+     for line in crate::status_inventory::lines(&details) {
+         println!("{line}");
+     }
+@@ -224,6 +232,22 @@ mod tests {
+         assert_eq!(enforcement_mode_label(&health), None);
+     }
+ 
++    #[test]
++    fn the_network_mode_comes_from_the_daemon_details() {
++        let details = serde_json::json!({
++            "network": {
++                "mode": "isolated",
++                "source": { "kind": "defaults", "layer": "organisation" }
++            }
++        });
++        let setting = network_setting(&details).expect("setting");
++        assert_eq!(
++            setting.to_string(),
++            "isolated (set by organisation default)"
++        );
++        assert!(network_setting(&serde_json::json!({})).is_none());
++    }
++
+     #[test]
+     fn an_unknown_bundle_is_not_called_current() {
+         assert_eq!(bundle_label(Some(true)), "stale");
+diff --git a/programs/grdr/src/version.rs b/programs/grdr/src/version.rs
+index 5ac8f5d448cc7e53b7dc59e4fc7f381cfa3a88d7..a0224a142e95b8442d812844ea0afa001afd706a 100644
+--- a/programs/grdr/src/version.rs
++++ b/programs/grdr/src/version.rs
+@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
+ use crate::brand::brand_paths;
+ use crate::cli_contract::emit_json_success;
+ use crate::cli_term::{ExitStatusCode, TermKit, detect_install_profile};
+-use crate::egress::NetworkMode;
+ pub use crate::version_install::load_local_install_config;
+ use crate::version_install::{load_release_manifest_summary, load_slot_journal_summary};
+ 
+@@ -195,7 +194,6 @@ pub struct VersionReport {
+ pub struct LocalInstallConfig {
+     pub profile: Option<InstallProfile>,
+     pub update_authority: Option<UpdateAuthorityKind>,
+-    pub network_mode: Option<NetworkMode>,
+     pub network_allow: Vec<String>,
+     pub updates_enabled: Option<bool>,
+     pub config_path: Option<String>,
+@@ -583,7 +581,6 @@ mod tests {
+         );
+         assert_eq!(cfg.profile, Some(InstallProfile::Protected));
+         assert_eq!(cfg.update_authority, Some(UpdateAuthorityKind::Managed));
+-        assert_eq!(cfg.network_mode, Some(NetworkMode::Isolated));
+         assert_eq!(cfg.network_allow, vec![".airgap.test", "10.77.0.0/16"]);
+         assert_eq!(cfg.updates_enabled, Some(false));
+ 
+diff --git a/programs/grdr/src/version_install.rs b/programs/grdr/src/version_install.rs
+index dc0bd6294af936640d3df73dfe2549a6aeec425c..dda0892bfb227648ecb017ef5c14d618bbacf35c 100644
+--- a/programs/grdr/src/version_install.rs
++++ b/programs/grdr/src/version_install.rs
+@@ -12,7 +12,6 @@ use grdr_model::InstallProfile;
+ use serde::Deserialize;
+ 
+ use crate::brand::brand_paths;
+-use crate::egress::NetworkMode;
+ use crate::fs_safe::read_bounded_utf8;
+ use crate::version::{
+     LocalInstallConfig, PackDigestSummary, ReleaseManifestSummary, SlotJournalSummary,
+@@ -203,15 +202,6 @@ fn apply_install_kv(cfg: &mut LocalInstallConfig, section: &str, key: &str, val:
+                 };
+             }
+         }
+-        ("network", "mode") | ("" | "install", "network.mode") => {
+-            if let Some(s) = unquote_toml(val) {
+-                cfg.network_mode = match s.to_ascii_lowercase().as_str() {
+-                    "isolated" => Some(NetworkMode::Isolated),
+-                    "standard" => Some(NetworkMode::Standard),
+-                    _ => cfg.network_mode,
+-                };
+-            }
+-        }
+         ("network", "allow") | ("" | "install", "network.allow") => {
+             let items = parse_toml_string_array(val);
+             if !items.is_empty() {
+diff --git a/programs/grdr/tests/cli_ops.rs b/programs/grdr/tests/cli_ops.rs
+index 52c7d4330db4d4c2091d58b037ce08f77979c8be..79929e654133a96522933d00abc6f4818d7b413b 100644
+--- a/programs/grdr/tests/cli_ops.rs
++++ b/programs/grdr/tests/cli_ops.rs
+@@ -65,7 +65,11 @@ fn verify_egress_cli_flow() -> Result<(), Box<dyn Error>> {
+         std::env::temp_dir().join(format!("grdr-cli-egress-{}", uuid::Uuid::now_v7().simple()));
+     fs::create_dir_all(&dir)?;
+ 
+-    let out = run_cli(&["egress", "--isolated", "--json"], &dir)?;
++    fs::write(
++        dir.join("install.toml"),
++        "schema = \"grdr.install.v1alpha1\"\n[network]\nmode = \"isolated\"\n",
++    )?;
++    let out = run_cli(&["egress", "--state-dir", p_str(&dir)?, "--json"], &dir)?;
+     check(out.status.success(), &String::from_utf8_lossy(&out.stderr))?;
+     let doc: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+     check(
+@@ -91,7 +95,8 @@ fn verify_egress_cli_flow() -> Result<(), Box<dyn Error>> {
+             &[
+                 "server",
+                 "egress",
+-                "--isolated",
++                "--network-mode",
++                "isolated",
+                 "--allow",
+                 ".airgap.test",
+                 "--sink",
+@@ -110,7 +115,8 @@ fn verify_egress_cli_flow() -> Result<(), Box<dyn Error>> {
+         &[
+             "server",
+             "egress",
+-            "--isolated",
++            "--network-mode",
++            "isolated",
+             "--allow",
+             ".airgap.test",
+             "--mirror",
+@@ -125,7 +131,8 @@ fn verify_egress_cli_flow() -> Result<(), Box<dyn Error>> {
+         &[
+             "server",
+             "egress",
+-            "--isolated",
++            "--network-mode",
++            "isolated",
+             "--allow",
+             "10.77.0.0/16",
+             "--sink",

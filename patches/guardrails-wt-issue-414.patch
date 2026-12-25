@@ -1,0 +1,508 @@
+# worktree: E:/guardrails-wt/issue-414
+# branch: fix/414-retry-alert-rate-limits
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-414.patch
+diff --git a/Cargo.lock b/Cargo.lock
+index c2805605ea29c7a2d66a8692b45b69f7ec4f42dd..df727c5f00e5a51be5dc46b65567ffebd8346caa 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2738,6 +2738,7 @@ dependencies = [
+  "grdr-wire",
+  "idna",
+  "ipnet",
++ "jiff 1.1.0",
+  "rcgen",
+  "reqwest",
+  "rustls",
+diff --git a/crates/grdr-egress/Cargo.toml b/crates/grdr-egress/Cargo.toml
+index af72e71cc7053f9f49e5b541ca117d416095d687..b5890d751c3dd5beaa3e3c5fa1200bfc231044b0 100644
+--- a/crates/grdr-egress/Cargo.toml
++++ b/crates/grdr-egress/Cargo.toml
+@@ -16,6 +16,7 @@ grdr-schema = { workspace = true }
+ grdr-wire = { workspace = true }
+ idna = { workspace = true }
+ ipnet = { workspace = true }
++jiff = { workspace = true }
+ reqwest = { workspace = true }
+ rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
+ rustls-pki-types = { version = "1.16", default-features = false, features = ["std"] }
+diff --git a/crates/grdr-egress/README.md b/crates/grdr-egress/README.md
+index a56096ea923c11ae7ba58ba954d7da009eda4953..5adc738a3af5ba453796b31e3d6ab14d84b0b1dd 100644
+--- a/crates/grdr-egress/README.md
++++ b/crates/grdr-egress/README.md
+@@ -14,7 +14,7 @@ The one way Guardrails sends data out to other systems: SIEM exports, chat and p
+ - **Timeouts and caps** from `[egress.delivery]` in `contracts/limits.toml`, with organisation overrides inside its bounds (`EgressPolicy`).
+ - **TLS** with the operating system's roots (`default_tls_client_config`, `connect_tls`), or explicit PEM CA roots attached via `EgressPolicy::with_custom_ca_pem` for private on-site endpoints.
+ - **Enrolment checks** for `grdr join`: the server's TLS is checked against the root an enrolment file handed over, the public roots, or a pinned certificate key fingerprint (`EnrolmentTlsTrust`), and the server's signed enrolment offer is returned for the caller to verify. Enrolment requests use the machine's configured proxy when there is one; the proxy then resolves the server name, so the caller's check of resolved addresses (no loopback, link-local or cloud metadata addresses) covers only names and literal addresses, and TLS alone decides which server receives the key.
+-- **One delivery outcome** for every destination (`DeliveryOutcome`).
++- **One delivery outcome** for every destination (`DeliveryOutcome`). An HTTP answer of 2xx is delivered; 408, 425, 429 and 5xx are retried; any other answer is final. A `Retry-After` header, in seconds or as an HTTP date, tells the outbox how long to wait before the next try.
+ 
+ ## Use it
+ 
+diff --git a/crates/grdr-egress/src/http.rs b/crates/grdr-egress/src/http.rs
+index cafdb3d4b10e623fb9991a73506037815eda5011..50a4c9f5c44d7a15be2109136090325fe21270fc 100644
+--- a/crates/grdr-egress/src/http.rs
++++ b/crates/grdr-egress/src/http.rs
+@@ -6,6 +6,7 @@ use std::net::IpAddr;
+ use std::time::Duration;
+ 
+ use ipnet::IpNet;
++use jiff::Timestamp;
+ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
+ use reqwest::{Client, ClientBuilder, Method, Proxy, Response};
+ use serde::{Deserialize, Serialize};
+@@ -13,6 +14,7 @@ use url::Url;
+ 
+ use crate::EgressError;
+ use crate::policy::EgressPolicy;
++use crate::retry_after::parse_retry_after;
+ use crate::target::{PinnedTarget, pin_url};
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+@@ -83,7 +85,7 @@ pub async fn send_pinned(
+         .headers()
+         .get(RETRY_AFTER)
+         .and_then(|v| v.to_str().ok())
+-        .and_then(|s| s.trim().parse::<u64>().ok());
++        .and_then(|value| parse_retry_after(value, Timestamp::now()));
+     let headers = resp
+         .headers()
+         .iter()
+diff --git a/crates/grdr-egress/src/lib.rs b/crates/grdr-egress/src/lib.rs
+index 95804c45da26dfb6a161e1d038edb06a6c4d4417..ef73eb6056b63a3843f70d4cad42e3929905cc0d 100644
+--- a/crates/grdr-egress/src/lib.rs
++++ b/crates/grdr-egress/src/lib.rs
+@@ -12,6 +12,7 @@ mod error;
+ mod http;
+ mod outcome;
+ mod policy;
++mod retry_after;
+ mod target;
+ mod tls;
+ 
+diff --git a/crates/grdr-egress/src/outcome.rs b/crates/grdr-egress/src/outcome.rs
+index acb1cb062ddba5afe50225d2463106fa04991e0d..7e38a16ef59cbd4c76351bbe9833f0ebef57a724 100644
+--- a/crates/grdr-egress/src/outcome.rs
++++ b/crates/grdr-egress/src/outcome.rs
+@@ -7,6 +7,7 @@ use crate::http::HttpResponse;
+ 
+ const REASON_SNIPPET_CHARS: usize = 240;
+ const HTTP_REQUEST_TIMEOUT: u16 = 408;
++const HTTP_TOO_EARLY: u16 = 425;
+ const HTTP_TOO_MANY_REQUESTS: u16 = 429;
+ const HTTP_SERVER_ERROR_FLOOR: u16 = 500;
+ 
+@@ -38,7 +39,7 @@ pub enum DeliveryOutcome {
+ }
+ 
+ impl DeliveryOutcome {
+-    /// Classifies an HTTP answer: 2xx delivered, 408, 429 and 5xx retryable, the rest final.
++    /// Classifies an HTTP answer: 2xx delivered, 408, 425, 429 and 5xx retryable, the rest final.
+     #[must_use]
+     pub fn from_http(resp: &HttpResponse, bytes_sent: usize) -> Self {
+         let status = resp.http_status;
+@@ -54,6 +55,7 @@ impl DeliveryOutcome {
+             .collect();
+         let reason = format!("HTTP {status}: {snippet}");
+         if status == HTTP_REQUEST_TIMEOUT
++            || status == HTTP_TOO_EARLY
+             || status == HTTP_TOO_MANY_REQUESTS
+             || status >= HTTP_SERVER_ERROR_FLOOR
+         {
+diff --git a/crates/grdr-egress/src/retry_after.rs b/crates/grdr-egress/src/retry_after.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c436c61c7f346d3830ba4a7c0e6bd12cd197f4f
+--- /dev/null
++++ b/crates/grdr-egress/src/retry_after.rs
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use jiff::Timestamp;
++use jiff::fmt::rfc2822;
++
++/// Reads a `Retry-After` value, which is either whole seconds or an HTTP date, as seconds from
++/// `now`. A date already past reads as zero; anything else unreadable is `None`.
++pub(crate) fn parse_retry_after(value: &str, now: Timestamp) -> Option<u64> {
++    let value = value.trim();
++    if let Ok(secs) = value.parse::<u64>() {
++        return Some(secs);
++    }
++    let at = rfc2822::parse(value).ok()?.timestamp();
++    Some(u64::try_from(at.as_second().saturating_sub(now.as_second())).unwrap_or(0))
++}
+diff --git a/crates/grdr-egress/src/tests.rs b/crates/grdr-egress/src/tests.rs
+index 8d243cd9d4ba8c0315010569005d652de342a3f7..5e2d6c20cf31e690add84483beec0c905ae21b9c 100644
+--- a/crates/grdr-egress/src/tests.rs
++++ b/crates/grdr-egress/src/tests.rs
+@@ -11,6 +11,7 @@ use axum::routing::{get, post};
+ use grdr_schema::limits::load_embedded_limits;
+ 
+ use super::*;
++use crate::retry_after::parse_retry_after;
+ 
+ fn allowing(ranges: &[&str]) -> EgressPolicy {
+     EgressPolicy::for_org(&OrgEgressSettings {
+@@ -199,7 +200,7 @@ fn http_answers_map_to_one_delivery_outcome() {
+         DeliveryOutcome::from_http(&resp(204), 3),
+         DeliveryOutcome::Delivered { bytes_sent: 3, .. }
+     ));
+-    for status in [408, 429, 503] {
++    for status in [408, 425, 429, 503] {
+         assert!(matches!(
+             DeliveryOutcome::from_http(&resp(status), 3),
+             DeliveryOutcome::RetryableFailure {
+@@ -665,3 +666,47 @@ fn pem_cert(der: &[u8]) -> String {
+     }
+     format!("-----BEGIN CERTIFICATE-----\n{out}\n-----END CERTIFICATE-----\n")
+ }
++
++#[test]
++fn retry_after_accepts_seconds_and_http_dates() {
++    use jiff::Timestamp;
++
++    let now: Timestamp = "1994-11-06T08:49:07Z".parse().expect("timestamp");
++    assert_eq!(parse_retry_after("2", now), Some(2));
++    assert_eq!(parse_retry_after(" 120 ", now), Some(120));
++    assert_eq!(
++        parse_retry_after("Sun, 06 Nov 1994 08:49:37 GMT", now),
++        Some(30)
++    );
++    assert_eq!(
++        parse_retry_after("Sun, 06 Nov 1994 08:00:00 GMT", now),
++        Some(0),
++        "a date in the past means retry now"
++    );
++    assert_eq!(parse_retry_after("soon", now), None);
++    assert_eq!(parse_retry_after("-5", now), None);
++    assert_eq!(parse_retry_after("", now), None);
++}
++
++#[tokio::test]
++async fn send_reads_retry_after_from_a_date_header() {
++    let at = jiff::Timestamp::now()
++        .checked_add(jiff::SignedDuration::from_secs(90))
++        .expect("later")
++        .strftime("%a, %d %b %Y %H:%M:%S GMT")
++        .to_string();
++    let app = Router::new().route(
++        "/busy",
++        post(move || {
++            let at = at.clone();
++            async move { (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, at)]) }
++        }),
++    );
++    let addr = serve(app).await;
++    let policy = allowing(&["127.0.0.0/8"]);
++    let resp = send(&request(format!("http://{addr}/busy")), &policy)
++        .await
++        .expect("sent");
++    let wait = resp.retry_after_secs.expect("a wait");
++    assert!((60..=90).contains(&wait), "waited {wait}");
++}
+diff --git a/programs/grdr-server/src/outbox.rs b/programs/grdr-server/src/outbox.rs
+index 2d9c841325f332c5c706ee96ff30c70b263eaa3a..fe7de089c8f9a81c3b335768275c843a676a05f2 100644
+--- a/programs/grdr-server/src/outbox.rs
++++ b/programs/grdr-server/src/outbox.rs
+@@ -27,6 +27,9 @@ mod ha_tests;
+ #[path = "outbox_ops.rs"]
+ mod ops;
+ #[cfg(test)]
++#[path = "outbox_alert_retry_tests.rs"]
++mod outbox_alert_retry_tests;
++#[cfg(test)]
+ #[path = "outbox_capacity_tests.rs"]
+ mod outbox_capacity_tests;
+ #[cfg(test)]
+diff --git a/programs/grdr-server/src/outbox_alert_retry_tests.rs b/programs/grdr-server/src/outbox_alert_retry_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..98c49cb93d0a6ebf99cad5f2b14e7fa39d946144
+--- /dev/null
++++ b/programs/grdr-server/src/outbox_alert_retry_tests.rs
+@@ -0,0 +1,218 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use std::collections::BTreeMap;
++use std::net::SocketAddr;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
++use std::time::Duration;
++
++use axum::Router;
++use axum::http::{HeaderMap, HeaderValue, StatusCode};
++use axum::routing::post;
++use grdr_integrations::manifest::SecretRef;
++use grdr_integrations::notifications::{
++    ChatButtonPolicy, NotificationAlert, NotificationChannelKind, QuietHoursPolicy,
++};
++use grdr_model::{ApprovalGrade, FindingClass};
++use grdr_ports::OrgId;
++use jiff::Timestamp;
++use tokio::net::TcpListener;
++
++use super::OutboxWorker;
++use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
++use crate::store::{AppState, StorageBackend};
++
++const CHANNELS: [(&str, NotificationChannelKind); 4] = [
++    ("slack", NotificationChannelKind::Slack),
++    ("teams", NotificationChannelKind::Teams),
++    ("pagerduty", NotificationChannelKind::PagerDuty),
++    ("alertmanager", NotificationChannelKind::Alertmanager),
++];
++const ROUTING_KEY_SECRET: &str = "pagerduty_routing_key";
++const BACKOFF_SETTLE: Duration = Duration::from_millis(1_300);
++
++struct Stub {
++    addr: SocketAddr,
++    hits: Arc<BTreeMap<&'static str, AtomicU32>>,
++}
++
++impl Stub {
++    fn hits(&self, name: &str) -> u32 {
++        self.hits.get(name).map_or(0, |n| n.load(Ordering::SeqCst))
++    }
++}
++
++/// One route per channel. Each answers `first` on its first call, then 202.
++async fn serve_stub(first: StatusCode, retry_after: Option<&'static str>) -> Stub {
++    let hits: Arc<BTreeMap<&'static str, AtomicU32>> = Arc::new(
++        CHANNELS
++            .iter()
++            .map(|(name, _)| (*name, AtomicU32::new(0)))
++            .collect(),
++    );
++    let mut app = Router::new();
++    for (name, _) in CHANNELS {
++        let hits = Arc::clone(&hits);
++        app = app.route(
++            &format!("/{name}"),
++            post(move || {
++                let hits = Arc::clone(&hits);
++                async move {
++                    let seen = hits
++                        .get(name)
++                        .map_or(0, |n| n.fetch_add(1, Ordering::SeqCst));
++                    let mut headers = HeaderMap::new();
++                    if seen > 0 {
++                        return (StatusCode::ACCEPTED, headers, "ok");
++                    }
++                    if let Some(wait) = retry_after {
++                        headers.insert("retry-after", HeaderValue::from_static(wait));
++                    }
++                    (first, headers, "answer")
++                }
++            }),
++        );
++    }
++    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
++    let addr = listener.local_addr().expect("addr");
++    tokio::spawn(async move {
++        let _ = axum::serve(listener, app).await;
++    });
++    Stub { addr, hits }
++}
++
++fn alert(alert_id: &str) -> NotificationAlert {
++    NotificationAlert {
++        alert_id: alert_id.to_owned(),
++        finding_class: FindingClass::Threat,
++        severity_label: "high".to_owned(),
++        title: "Threat".to_owned(),
++        untrusted_summary: "details".to_owned(),
++        console_url: "https://console.invalid/f/1".to_owned(),
++        rule_id: "r1".to_owned(),
++        rule_min_grade: ApprovalGrade::G1,
++        author_principal_id: "u1".to_owned(),
++        created_at: Timestamp::UNIX_EPOCH,
++    }
++}
++
++fn register_alert_destinations(worker: &OutboxWorker, org: &OrgId, stub: &Stub) {
++    worker
++        .set_org_secret(org, ROUTING_KEY_SECRET, "routing-key".to_owned())
++        .expect("secret");
++    for (name, channel) in CHANNELS {
++        let routing_key_secret =
++            (channel == NotificationChannelKind::PagerDuty).then(|| SecretRef {
++                key: ROUTING_KEY_SECRET.to_owned(),
++                store: "env".to_owned(),
++            });
++        worker
++            .register_local_destination(
++                org,
++                OutboxDestinationSpec {
++                    destination_id: name.to_owned(),
++                    endpoint_url: format!("http://{}/{name}", stub.addr),
++                    host_constraints: Vec::new(),
++                    sink_kind: OutboxSinkKind::Notification {
++                        channel,
++                        routing_key_secret,
++                        signing: None,
++                    },
++                    paused: false,
++                    feed: Default::default(),
++                },
++            )
++            .expect("register");
++        worker
++            .enqueue_dispatch(
++                name,
++                &format!("alert-{name}"),
++                org.as_str(),
++                OutboxDispatchPayload::Notification {
++                    alert: alert(&format!("alert-{name}")),
++                    buttons: ChatButtonPolicy {
++                        buttons_enabled: false,
++                    },
++                    quiet: QuietHoursPolicy {
++                        enabled: false,
++                        start_hour_utc: 0,
++                        end_hour_utc: 0,
++                        bypass_for_tamper: false,
++                    },
++                    brand_name: "Guardrails".to_owned(),
++                },
++            )
++            .expect("enqueue");
++    }
++}
++
++fn worker_for(org_name: &str) -> (Arc<OutboxWorker>, OrgId) {
++    let state = AppState::init(StorageBackend::Memory, true).expect("state");
++    let worker = OutboxWorker::for_app_state(&state).expect("worker");
++    (worker, OrgId::new(org_name).expect("org"))
++}
++
++#[tokio::test]
++async fn chat_and_paging_alerts_are_retried_after_a_rate_limit() {
++    let stub = serve_stub(StatusCode::TOO_MANY_REQUESTS, Some("1")).await;
++    let (worker, org) = worker_for("org_alert_429");
++    register_alert_destinations(&worker, &org, &stub);
++
++    let first = worker.drain_once().await.expect("drain 1");
++    assert_eq!((first.retried, first.dead_lettered), (4, 0), "{first:?}");
++    tokio::time::sleep(BACKOFF_SETTLE).await;
++    let second = worker.drain_once().await.expect("drain 2");
++    assert_eq!(
++        (second.delivered, second.dead_lettered),
++        (4, 0),
++        "{second:?}"
++    );
++    for (name, _) in CHANNELS {
++        assert_eq!(stub.hits(name), 2, "{name}");
++    }
++}
++
++#[tokio::test]
++async fn chat_and_paging_alerts_are_retried_after_an_outage() {
++    let stub = serve_stub(StatusCode::SERVICE_UNAVAILABLE, None).await;
++    let (worker, org) = worker_for("org_alert_503");
++    register_alert_destinations(&worker, &org, &stub);
++
++    let first = worker.drain_once().await.expect("drain 1");
++    assert_eq!((first.retried, first.dead_lettered), (4, 0), "{first:?}");
++    tokio::time::sleep(BACKOFF_SETTLE).await;
++    let second = worker.drain_once().await.expect("drain 2");
++    assert_eq!(second.delivered, 4, "{second:?}");
++}
++
++#[tokio::test]
++async fn a_bad_alert_request_goes_to_dead_letter_on_the_first_attempt() {
++    let stub = serve_stub(StatusCode::BAD_REQUEST, None).await;
++    let (worker, org) = worker_for("org_alert_400");
++    register_alert_destinations(&worker, &org, &stub);
++
++    let first = worker.drain_once().await.expect("drain");
++    assert_eq!((first.retried, first.dead_lettered), (0, 4), "{first:?}");
++    for (name, _) in CHANNELS {
++        assert_eq!(stub.hits(name), 1, "{name}");
++        assert_eq!(worker.snapshot_destination(&org, name).dead_letter_count, 1);
++    }
++}
++
++#[tokio::test]
++async fn retry_after_holds_the_alert_back_for_the_time_asked() {
++    let stub = serve_stub(StatusCode::TOO_MANY_REQUESTS, Some("2")).await;
++    let (worker, org) = worker_for("org_alert_retry_after");
++    register_alert_destinations(&worker, &org, &stub);
++
++    let first = worker.drain_once().await.expect("drain 1");
++    assert_eq!(first.retried, 4, "{first:?}");
++    tokio::time::sleep(BACKOFF_SETTLE).await;
++    let early = worker.drain_once().await.expect("drain early");
++    assert_eq!(early.processed, 0, "retried before Retry-After: {early:?}");
++    assert_eq!(stub.hits("slack"), 1);
++    tokio::time::sleep(Duration::from_millis(1_000)).await;
++    let late = worker.drain_once().await.expect("drain late");
++    assert_eq!(late.delivered, 4, "{late:?}");
++}
+diff --git a/programs/grdr-server/src/outbox_settlement.rs b/programs/grdr-server/src/outbox_settlement.rs
+index 245e6c874b3da62f87c29995b10a8e128571c666..edc29c1b3905041b0d990985f3624885f5a4e3ad 100644
+--- a/programs/grdr-server/src/outbox_settlement.rs
++++ b/programs/grdr-server/src/outbox_settlement.rs
+@@ -120,10 +120,7 @@ impl OutboxWorker {
+                 summary,
+             );
+         }
+-        let hinted_ms = retry_after_secs.unwrap_or(0).saturating_mul(1_000);
+-        let policy = tuning()?;
+-        let delay_ms =
+-            policy.clamp_delay_ms(hinted_ms.max(policy.backoff_ms(job.attempts, jitter_unit())));
++        let delay_ms = tuning()?.retry_delay_ms(job.attempts, retry_after_secs, jitter_unit());
+         let next_ms = now.as_millisecond().saturating_add(delay_ms);
+         let mut retry = env.clone();
+         retry.ack = None;
+diff --git a/programs/grdr-server/src/outbox_tuning.rs b/programs/grdr-server/src/outbox_tuning.rs
+index 8342b55751ae398261964a9452292c8f51c86370..22afdc22158a153a3e2378c1b1abb5dc1ac08650 100644
+--- a/programs/grdr-server/src/outbox_tuning.rs
++++ b/programs/grdr-server/src/outbox_tuning.rs
+@@ -97,7 +97,21 @@ impl OutboxTuning {
+         seconds_to_ms(self.outbox.breaker_open_cooldown_secs)
+     }
+ 
+-    pub(crate) fn clamp_delay_ms(&self, delay_ms: u64) -> i64 {
++    /// Delay before the next try: the longer of the backoff and the destination's `Retry-After`
++    /// hint, held between the policy's `initial_backoff_ms` and `max_backoff_ms`.
++    pub(crate) fn retry_delay_ms(
++        &self,
++        attempts: u32,
++        retry_after_secs: Option<u64>,
++        jitter_unit: f64,
++    ) -> i64 {
++        let hinted_ms = retry_after_secs
++            .unwrap_or(0)
++            .saturating_mul(MS_PER_SECOND_INT);
++        self.clamp_delay_ms(hinted_ms.max(self.backoff_ms(attempts, jitter_unit)))
++    }
++
++    fn clamp_delay_ms(&self, delay_ms: u64) -> i64 {
+         let bounded = delay_ms.clamp(self.retry.initial_backoff_ms, self.retry.max_backoff_ms);
+         i64::try_from(bounded).unwrap_or(i64::MAX)
+     }
+@@ -135,6 +149,24 @@ mod tests {
+         assert!(t.clamp_delay_ms(0) >= i64::try_from(t.retry.initial_backoff_ms).expect("fits"));
+     }
+ 
++    #[test]
++    fn retry_after_sets_the_delay_inside_the_policy_bounds() {
++        let t = tuning().expect("tuning");
++        let max = i64::try_from(t.retry.max_backoff_ms).expect("fits");
++        let hinted = t.retry_delay_ms(1, Some(2), 0.0);
++        assert!(hinted >= 2_000, "waited {hinted} ms");
++        assert!(hinted <= max);
++        assert_eq!(t.retry_delay_ms(1, Some(u64::MAX), 0.5), max);
++        assert_eq!(
++            t.retry_delay_ms(2, None, 0.5),
++            i64::try_from(t.backoff_ms(2, 0.5)).expect("fits")
++        );
++        assert!(
++            t.retry_delay_ms(1, Some(0), 0.5)
++                >= i64::try_from(t.retry.initial_backoff_ms).expect("fits")
++        );
++    }
++
+     #[test]
+     fn breaker_and_rechecks_come_from_limits() {
+         let t = tuning().expect("tuning");

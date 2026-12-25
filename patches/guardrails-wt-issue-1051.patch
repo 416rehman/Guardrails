@@ -1,0 +1,984 @@
+# worktree: E:/guardrails-wt/issue-1051
+# branch: feat/1051-win-protected-scm-workers
+# base: 4b49edc05d4caab5fb4f4fc1289d8ebdff65830f
+# apply: git checkout 4b49edc05d4caab5fb4f4fc1289d8ebdff65830f && git apply --index guardrails-wt-issue-1051.patch
+diff --git a/programs/grdr-daemon/src/child_loop.rs b/programs/grdr-daemon/src/child_loop.rs
+index de84eb5b4e9ff00e58f25ab19ce5cce953d36a2a..b3ddc4cd3cb20fd19f4153cd03a908faa5306955 100644
+--- a/programs/grdr-daemon/src/child_loop.rs
++++ b/programs/grdr-daemon/src/child_loop.rs
+@@ -7,11 +7,9 @@
+ use std::path::{Path, PathBuf};
+ use std::process::Command;
+ use std::sync::{Arc, Mutex};
+-use std::time::Instant;
+ 
+ use grdr_model::InstallProfile;
+ use grdr_os_clock::{Clock, SystemClock};
+-use grdr_os_service::ladder::{LadderAction, LadderRung};
+ use grdr_peer_os::fs_open::create_private_dir_all;
+ use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
+ use grdr_sandbox_engine::worker::engine_worker_spec;
+@@ -20,21 +18,18 @@ use grdr_wire::install_layout::UpdateAuthorityKind;
+ use jiff::Timestamp;
+ 
+ use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
+-use self::slot_restart::{
+-    RestartPoll, begin_restart, finish_and_stop, poll_restart, restarts_off_loop,
+-    stop_in_background,
+-};
++use self::slot_restart::finish_and_stop;
++use self::slot_supervision::{supervise_auxiliary_slot, supervise_engine_slot};
+ use crate::DaemonError;
+ use crate::state::{ChildSlot, DaemonState, now_wall};
+-use crate::supervisor::bundle_delivery::ResendAction;
+ use crate::supervisor::child_link::ChildLink;
+-use crate::supervisor::link_fault::LinkFault;
+ use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild, SupervisorError};
+ 
+ #[cfg(test)]
+ mod containment_tests;
+ pub(crate) mod pinned_binary;
+ pub(crate) mod slot_restart;
++mod slot_supervision;
+ 
+ const SAFE_ENV_ALLOWLIST: &[&str] = &[
+     "PATH",
+@@ -163,256 +158,6 @@ pub(crate) fn supervise_children(state: &DaemonState, clock: &SystemClock, hb_se
+     supervise_auxiliary_slot(&state.updater_child, hb_seq, mono, epoch_opt, now, now_s);
+ }
+ 
+-fn read_active_digests(state: &DaemonState) -> Vec<String> {
+-    state.inner.lock().map_or_else(
+-        |_| Vec::new(),
+-        |g| {
+-            g.packs
+-                .iter()
+-                .map(|p| format!("{}:{}", p.id, p.version))
+-                .collect()
+-        },
+-    )
+-}
+-
+-fn spawn_engine_child(
+-    state: &DaemonState,
+-    spec: &RestartSpec,
+-    now: Timestamp,
+-) -> Result<SupervisedChild, SupervisorError> {
+-    let _in_order = state
+-        .bundle_push
+-        .lock()
+-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+-    SupervisedChild::spawn(spec, now).and_then(|child| {
+-        crate::engine_snapshot::initialize_engine_child(child.link(), state)
+-            .map_err(SupervisorError::ChildError)?;
+-        Ok(child)
+-    })
+-}
+-
+-fn apply_engine_respawn(
+-    state: &DaemonState,
+-    slot: &mut ChildSlot,
+-    spawn_res: Result<SupervisedChild, SupervisorError>,
+-    now_s: i64,
+-) {
+-    match spawn_res {
+-        Ok(child) => {
+-            let partial = child.sandbox_partial_reason.clone();
+-            slot.child = Some(child);
+-            slot.retry_not_before_s = 0;
+-            if let Ok(mut data) = state.inner.lock() {
+-                data.sandbox_partial_reason = partial;
+-            }
+-        }
+-        Err(err) => {
+-            tracing::warn!(error = %err, "engine respawn attempt failed; retaining spec for backoff");
+-            if let Ok(mut data) = state.inner.lock()
+-                && !data.lifecycle.is_recovery()
+-            {
+-                data.degraded_reason = format!(
+-                    "engine-respawn-failed:{}",
+-                    crate::p8_scrub::scrub_p8_text(&err.to_string())
+-                );
+-            }
+-            slot.retry_not_before_s = now_s.saturating_add(2);
+-        }
+-    }
+-}
+-
+-fn supervise_engine_slot(
+-    state: &DaemonState,
+-    hb_seq: u64,
+-    mono: u64,
+-    epoch_opt: Option<u64>,
+-    now: Timestamp,
+-    now_s: i64,
+-) {
+-    let Ok(mut slot) = state.engine.lock() else {
+-        return;
+-    };
+-    match poll_restart(&mut slot) {
+-        RestartPoll::Running => return,
+-        RestartPoll::Done(done) => {
+-            if let Some(spawn_res) = *done {
+-                apply_engine_respawn(state, &mut slot, spawn_res, now_s);
+-            }
+-            return;
+-        }
+-        RestartPoll::Idle => {}
+-    }
+-    let mut respawn_needed = false;
+-    let mut resend_action = ResendAction::None;
+-    let mut owed_engine_epoch = None;
+-    let mut failed_child = None;
+-    if let Some(child) = slot.child.as_mut() {
+-        let hb_epoch = epoch_opt.unwrap_or_else(|| child.acked_epoch().unwrap_or(1));
+-        if !child.heartbeat_tick(hb_seq, mono, hb_epoch, now) {
+-            let reason = child
+-                .unhealthy_reason
+-                .clone()
+-                .unwrap_or_else(|| "child-unresponsive".to_string());
+-            failed_child = slot.child.take().map(|c| (reason, c));
+-        } else if let Some(epoch) = epoch_opt {
+-            resend_action = child.resend_action(epoch, Instant::now());
+-            owed_engine_epoch = child.acked_epoch();
+-            if resend_action == ResendAction::Escalate {
+-                let fault = LinkFault::BundleSyncFailed;
+-                let reason = fault.reason(child.role);
+-                child.unhealthy_reason = Some(reason.clone());
+-                child.link().close(fault);
+-                failed_child = slot.child.take().map(|c| (reason, c));
+-            }
+-        }
+-    } else if slot.spec.is_some() && now_s >= slot.retry_not_before_s {
+-        respawn_needed = true;
+-    }
+-
+-    let mut teardown = None;
+-    if let Some((reason, mut child)) = failed_child {
+-        let active_digests = read_active_digests(state);
+-        let transition = child.record_crash_event(now, &active_digests);
+-        let fail_closed_ids = child.ladder.effective_floor().fail_closed_rule_ids.clone();
+-        slot.last_ladder_rung = transition.to;
+-        if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
+-            slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
+-        }
+-        if let Ok(mut data) = state.inner.lock() {
+-            if !data.lifecycle.is_recovery() {
+-                data.degraded_reason = reason;
+-            }
+-            for rule_id in fail_closed_ids {
+-                data.forced_deny_rule_ids.insert(rule_id);
+-            }
+-        }
+-        respawn_needed = !matches!(
+-            transition.action,
+-            LadderAction::StopServiceSuppressed { .. }
+-        );
+-        teardown = Some(child);
+-    }
+-    let off_loop = restarts_off_loop(slot.spec.as_ref());
+-    if !off_loop {
+-        drop(teardown.take());
+-    }
+-
+-    if resend_action == ResendAction::SendNow {
+-        drop(slot);
+-        if state.resend_bundle_in_background() {
+-            tracing::warn!(
+-                engine_epoch = ?owed_engine_epoch,
+-                daemon_epoch = ?epoch_opt,
+-                "engine missed a policy change; sending the bundle again"
+-            );
+-        }
+-        return;
+-    }
+-    if !respawn_needed || matches!(slot.last_ladder_rung, LadderRung::Stopped) {
+-        if let Some(old) = teardown {
+-            stop_in_background(&mut slot, old);
+-        }
+-        return;
+-    }
+-    let Some(spec) = slot.spec.clone() else {
+-        return;
+-    };
+-    if off_loop {
+-        let state = state.clone();
+-        begin_restart(&mut slot, teardown, move || {
+-            spawn_engine_child(&state, &spec, now)
+-        });
+-        return;
+-    }
+-    drop(slot);
+-
+-    let spawn_res = spawn_engine_child(state, &spec, now);
+-    if let Ok(mut slot) = state.engine.lock() {
+-        apply_engine_respawn(state, &mut slot, spawn_res, now_s);
+-    }
+-}
+-
+-fn apply_auxiliary_respawn(
+-    slot: &mut ChildSlot,
+-    spawn_res: Result<SupervisedChild, SupervisorError>,
+-    now_s: i64,
+-) {
+-    match spawn_res {
+-        Ok(child) => {
+-            slot.child = Some(child);
+-            slot.retry_not_before_s = 0;
+-        }
+-        Err(_) => slot.retry_not_before_s = now_s.saturating_add(2),
+-    }
+-}
+-
+-fn supervise_auxiliary_slot(
+-    slot_mutex: &Arc<Mutex<ChildSlot>>,
+-    hb_seq: u64,
+-    mono: u64,
+-    epoch_opt: Option<u64>,
+-    now: Timestamp,
+-    now_s: i64,
+-) {
+-    let Ok(mut slot) = slot_mutex.lock() else {
+-        return;
+-    };
+-    match poll_restart(&mut slot) {
+-        RestartPoll::Running => return,
+-        RestartPoll::Done(done) => {
+-            if let Some(spawn_res) = *done {
+-                apply_auxiliary_respawn(&mut slot, spawn_res, now_s);
+-            }
+-            return;
+-        }
+-        RestartPoll::Idle => {}
+-    }
+-    let mut respawn_needed = false;
+-    let mut teardown = None;
+-    if let Some(child) = slot.child.as_mut() {
+-        let hb_epoch = epoch_opt.unwrap_or_else(|| child.acked_epoch().unwrap_or(1));
+-        if !child.heartbeat_tick(hb_seq, mono, hb_epoch, now) {
+-            let transition = child.record_crash_event(now, &[]);
+-            slot.last_ladder_rung = transition.to;
+-            if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
+-                slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
+-            }
+-            teardown = slot.child.take();
+-            respawn_needed = !matches!(
+-                transition.action,
+-                LadderAction::StopServiceSuppressed { .. }
+-            );
+-        }
+-    } else if slot.spec.is_some() && now_s >= slot.retry_not_before_s {
+-        respawn_needed = true;
+-    }
+-    let off_loop = restarts_off_loop(slot.spec.as_ref());
+-    if !off_loop {
+-        drop(teardown.take());
+-    }
+-
+-    if !respawn_needed || matches!(slot.last_ladder_rung, LadderRung::Stopped) {
+-        if let Some(old) = teardown {
+-            stop_in_background(&mut slot, old);
+-        }
+-        return;
+-    }
+-    let Some(spec) = slot.spec.clone() else {
+-        return;
+-    };
+-    if off_loop {
+-        begin_restart(&mut slot, teardown, move || {
+-            SupervisedChild::spawn(&spec, now)
+-        });
+-        return;
+-    }
+-    drop(slot);
+-    let spawn_res = SupervisedChild::spawn(&spec, now);
+-    if let Ok(mut slot) = slot_mutex.lock() {
+-        apply_auxiliary_respawn(&mut slot, spawn_res, now_s);
+-    }
+-}
+-
+ fn kill_slot_inner(slot_mutex: &Arc<Mutex<ChildSlot>>, clear_spec: bool) {
+     if let Ok(mut guard) = slot_mutex.lock() {
+         if clear_spec {
+diff --git a/programs/grdr-daemon/src/child_loop/slot_restart.rs b/programs/grdr-daemon/src/child_loop/slot_restart.rs
+index 0f9c8307b8881a4ca60d0db7114b3fb033d3f57c..c8fa3176d0ec32f2cbb59ea1eb6f28aba9c698bd 100644
+--- a/programs/grdr-daemon/src/child_loop/slot_restart.rs
++++ b/programs/grdr-daemon/src/child_loop/slot_restart.rs
+@@ -9,6 +9,7 @@
+ //! A slot whose worker is SCM-managed hands the stop and the respawn to one background thread
+ //! and the loop only polls it.
+ 
++use std::sync::Mutex;
+ use std::thread::JoinHandle;
+ 
+ use crate::state::ChildSlot;
+@@ -66,9 +67,43 @@ impl PendingRestart {
+ /// Whether stopping or starting this slot's worker can wait on the OS, so it runs off the loop.
+ #[must_use]
+ pub(crate) fn restarts_off_loop(spec: Option<&RestartSpec>) -> bool {
++    #[cfg(test)]
++    if spec.is_some() && forced_off_loop::is_set() {
++        return true;
++    }
+     spec.is_some_and(|spec| use_windows_protected_scm(spec.role, spec.protected_profile))
+ }
+ 
++/// Lets a test on any platform run a slot as if its worker were an SCM service.
++#[cfg(test)]
++pub(crate) mod forced_off_loop {
++    use std::cell::Cell;
++
++    thread_local! {
++        static FORCED: Cell<bool> = const { Cell::new(false) };
++    }
++
++    /// Keeps the forcing on for the current thread until dropped.
++    pub(crate) struct Forced;
++
++    impl Forced {
++        pub(crate) fn on() -> Self {
++            FORCED.set(true);
++            Self
++        }
++    }
++
++    impl Drop for Forced {
++        fn drop(&mut self) {
++            FORCED.set(false);
++        }
++    }
++
++    pub(super) fn is_set() -> bool {
++        FORCED.get()
++    }
++}
++
+ /// Returns the slot's background restart: still running, or finished with its result.
+ pub(crate) fn poll_restart(slot: &mut ChildSlot) -> RestartPoll {
+     match slot.pending_restart.take() {
+@@ -81,12 +116,26 @@ pub(crate) fn poll_restart(slot: &mut ChildSlot) -> RestartPoll {
+     }
+ }
+ 
++/// Runs `job` on a new thread after the slot's earlier restart has finished and its worker, if
++/// it produced one, is stopped. One thread at a time works on a slot, so two never stop or start
++/// the same service name together.
++fn chain_restart<F>(slot: &mut ChildSlot, job: F)
++where
++    F: FnOnce() -> Respawned + Send + 'static,
++{
++    let earlier = slot.pending_restart.take();
++    slot.pending_restart = PendingRestart::start(move || {
++        drop(earlier.map(PendingRestart::join));
++        job()
++    });
++}
++
+ /// Stops `old` (if any) on a background thread, then runs `respawn` there.
+ pub(crate) fn begin_restart<F>(slot: &mut ChildSlot, old: Option<SupervisedChild>, respawn: F)
+ where
+     F: FnOnce() -> Result<SupervisedChild, SupervisorError> + Send + 'static,
+ {
+-    slot.pending_restart = PendingRestart::start(move || {
++    chain_restart(slot, move || {
+         drop(old);
+         Some(respawn())
+     });
+@@ -94,28 +143,60 @@ where
+ 
+ /// Stops `old` on a background thread and respawns nothing.
+ pub(crate) fn stop_in_background(slot: &mut ChildSlot, old: SupervisedChild) {
+-    slot.pending_restart = PendingRestart::start(move || {
++    chain_restart(slot, move || {
+         drop(old);
+         None
+     });
+ }
+ 
+-/// Stops the slot's worker without making the caller wait when the slot restarts off the loop.
++/// Stops the slot's worker, and cancels a start in flight, without making the caller wait when
++/// the slot restarts off the loop. The stop joins the slot's restart chain, so a later start
++/// waits for it.
+ pub(crate) fn stop_worker(slot: &mut ChildSlot) {
+-    if !restarts_off_loop(slot.spec.as_ref()) {
++    let off_loop = restarts_off_loop(slot.spec.as_ref()) || slot.pending_restart.is_some();
++    if !off_loop {
+         finish_and_stop(slot);
++    } else if let Some(old) = slot.child.take() {
++        stop_in_background(slot, old);
++    } else if slot.pending_restart.is_some() {
++        chain_restart(slot, || None);
++    }
++}
++
++/// Stops the slot's worker and clears everything about it except the restart chain, which a
++/// later start must still wait for.
++pub(crate) fn retire_worker(slot: &mut ChildSlot) {
++    stop_worker(slot);
++    let chain = slot.pending_restart.take();
++    *slot = ChildSlot::empty();
++    slot.pending_restart = chain;
++}
++
++/// Makes `spec` the slot's worker. Where the slot restarts off the loop, the start runs after any
++/// stop in flight and the loop only polls it; elsewhere `spawn` runs here.
++pub(crate) fn start_worker<F>(slot_mutex: &Mutex<ChildSlot>, spec: RestartSpec, spawn: F)
++where
++    F: FnOnce(&RestartSpec) -> Result<SupervisedChild, SupervisorError> + Send + 'static,
++{
++    let off_loop = restarts_off_loop(Some(&spec));
++    let Ok(mut slot) = slot_mutex.lock() else {
++        return;
++    };
++    slot.spec = Some(spec.clone());
++    slot.retry_not_before_s = 0;
++    if off_loop {
++        begin_restart(&mut slot, None, move || spawn(&spec));
+         return;
+     }
+-    let pending = slot.pending_restart.take();
+-    let old = slot.child.take();
+-    if pending.is_none() && old.is_none() {
++    drop(slot);
++    let spawned = spawn(&spec);
++    let Ok(mut slot) = slot_mutex.lock() else {
+         return;
++    };
++    if let Ok(child) = spawned {
++        slot.last_ladder_rung = child.ladder.rung();
++        slot.child = Some(child);
+     }
+-    let _ = PendingRestart::start(move || {
+-        drop(pending.map(PendingRestart::join));
+-        drop(old);
+-        None
+-    });
+ }
+ 
+ /// Stops the slot's worker and waits for any restart in flight, for shutdown.
+diff --git a/programs/grdr-daemon/src/child_loop/slot_supervision.rs b/programs/grdr-daemon/src/child_loop/slot_supervision.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c549820821442335d6e6a690e24c08cf8c9c5bf7
+--- /dev/null
++++ b/programs/grdr-daemon/src/child_loop/slot_supervision.rs
+@@ -0,0 +1,270 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! One supervision tick for the engine slot and for the uplink and updater slots.
++
++use std::sync::{Arc, Mutex};
++use std::time::Instant;
++
++use grdr_os_service::ladder::{LadderAction, LadderRung};
++use jiff::Timestamp;
++
++use super::slot_restart::{
++    RestartPoll, begin_restart, poll_restart, restarts_off_loop, stop_in_background,
++};
++use crate::state::{ChildSlot, DaemonState};
++use crate::supervisor::bundle_delivery::ResendAction;
++use crate::supervisor::link_fault::LinkFault;
++use crate::supervisor::{RestartSpec, SupervisedChild, SupervisorError};
++
++fn read_active_digests(state: &DaemonState) -> Vec<String> {
++    state.inner.lock().map_or_else(
++        |_| Vec::new(),
++        |g| {
++            g.packs
++                .iter()
++                .map(|p| format!("{}:{}", p.id, p.version))
++                .collect()
++        },
++    )
++}
++
++fn spawn_engine_child(
++    state: &DaemonState,
++    spec: &RestartSpec,
++    now: Timestamp,
++) -> Result<SupervisedChild, SupervisorError> {
++    let _in_order = state
++        .bundle_push
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
++    SupervisedChild::spawn(spec, now).and_then(|child| {
++        crate::engine_snapshot::initialize_engine_child(child.link(), state)
++            .map_err(SupervisorError::ChildError)?;
++        Ok(child)
++    })
++}
++
++fn apply_engine_respawn(
++    state: &DaemonState,
++    slot: &mut ChildSlot,
++    spawn_res: Result<SupervisedChild, SupervisorError>,
++    now_s: i64,
++) {
++    match spawn_res {
++        Ok(child) => {
++            let partial = child.sandbox_partial_reason.clone();
++            slot.child = Some(child);
++            slot.retry_not_before_s = 0;
++            if let Ok(mut data) = state.inner.lock() {
++                data.sandbox_partial_reason = partial;
++            }
++        }
++        Err(err) => {
++            tracing::warn!(error = %err, "engine respawn attempt failed; retaining spec for backoff");
++            if let Ok(mut data) = state.inner.lock()
++                && !data.lifecycle.is_recovery()
++            {
++                data.degraded_reason = format!(
++                    "engine-respawn-failed:{}",
++                    crate::p8_scrub::scrub_p8_text(&err.to_string())
++                );
++            }
++            slot.retry_not_before_s = now_s.saturating_add(2);
++        }
++    }
++}
++
++pub(super) fn supervise_engine_slot(
++    state: &DaemonState,
++    hb_seq: u64,
++    mono: u64,
++    epoch_opt: Option<u64>,
++    now: Timestamp,
++    now_s: i64,
++) {
++    let Ok(mut slot) = state.engine.lock() else {
++        return;
++    };
++    match poll_restart(&mut slot) {
++        RestartPoll::Running => return,
++        RestartPoll::Done(done) => {
++            if let Some(spawn_res) = *done {
++                apply_engine_respawn(state, &mut slot, spawn_res, now_s);
++            }
++            return;
++        }
++        RestartPoll::Idle => {}
++    }
++    let mut respawn_needed = false;
++    let mut resend_action = ResendAction::None;
++    let mut owed_engine_epoch = None;
++    let mut failed_child = None;
++    if let Some(child) = slot.child.as_mut() {
++        let hb_epoch = epoch_opt.unwrap_or_else(|| child.acked_epoch().unwrap_or(1));
++        if !child.heartbeat_tick(hb_seq, mono, hb_epoch, now) {
++            let reason = child
++                .unhealthy_reason
++                .clone()
++                .unwrap_or_else(|| "child-unresponsive".to_string());
++            failed_child = slot.child.take().map(|c| (reason, c));
++        } else if let Some(epoch) = epoch_opt {
++            resend_action = child.resend_action(epoch, Instant::now());
++            owed_engine_epoch = child.acked_epoch();
++            if resend_action == ResendAction::Escalate {
++                let fault = LinkFault::BundleSyncFailed;
++                let reason = fault.reason(child.role);
++                child.unhealthy_reason = Some(reason.clone());
++                child.link().close(fault);
++                failed_child = slot.child.take().map(|c| (reason, c));
++            }
++        }
++    } else if slot.spec.is_some() && now_s >= slot.retry_not_before_s {
++        respawn_needed = true;
++    }
++
++    let mut teardown = None;
++    if let Some((reason, mut child)) = failed_child {
++        let active_digests = read_active_digests(state);
++        let transition = child.record_crash_event(now, &active_digests);
++        let fail_closed_ids = child.ladder.effective_floor().fail_closed_rule_ids.clone();
++        slot.last_ladder_rung = transition.to;
++        if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
++            slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
++        }
++        if let Ok(mut data) = state.inner.lock() {
++            if !data.lifecycle.is_recovery() {
++                data.degraded_reason = reason;
++            }
++            for rule_id in fail_closed_ids {
++                data.forced_deny_rule_ids.insert(rule_id);
++            }
++        }
++        respawn_needed = !matches!(
++            transition.action,
++            LadderAction::StopServiceSuppressed { .. }
++        );
++        teardown = Some(child);
++    }
++    let off_loop = restarts_off_loop(slot.spec.as_ref());
++    if !off_loop {
++        drop(teardown.take());
++    }
++
++    if resend_action == ResendAction::SendNow {
++        drop(slot);
++        if state.resend_bundle_in_background() {
++            tracing::warn!(
++                engine_epoch = ?owed_engine_epoch,
++                daemon_epoch = ?epoch_opt,
++                "engine missed a policy change; sending the bundle again"
++            );
++        }
++        return;
++    }
++    if !respawn_needed || matches!(slot.last_ladder_rung, LadderRung::Stopped) {
++        if let Some(old) = teardown {
++            stop_in_background(&mut slot, old);
++        }
++        return;
++    }
++    let Some(spec) = slot.spec.clone() else {
++        return;
++    };
++    if off_loop {
++        let state = state.clone();
++        begin_restart(&mut slot, teardown, move || {
++            spawn_engine_child(&state, &spec, now)
++        });
++        return;
++    }
++    drop(slot);
++
++    let spawn_res = spawn_engine_child(state, &spec, now);
++    if let Ok(mut slot) = state.engine.lock() {
++        apply_engine_respawn(state, &mut slot, spawn_res, now_s);
++    }
++}
++
++fn apply_auxiliary_respawn(
++    slot: &mut ChildSlot,
++    spawn_res: Result<SupervisedChild, SupervisorError>,
++    now_s: i64,
++) {
++    match spawn_res {
++        Ok(child) => {
++            slot.last_ladder_rung = child.ladder.rung();
++            slot.child = Some(child);
++            slot.retry_not_before_s = 0;
++        }
++        Err(_) => slot.retry_not_before_s = now_s.saturating_add(2),
++    }
++}
++
++pub(super) fn supervise_auxiliary_slot(
++    slot_mutex: &Arc<Mutex<ChildSlot>>,
++    hb_seq: u64,
++    mono: u64,
++    epoch_opt: Option<u64>,
++    now: Timestamp,
++    now_s: i64,
++) {
++    let Ok(mut slot) = slot_mutex.lock() else {
++        return;
++    };
++    match poll_restart(&mut slot) {
++        RestartPoll::Running => return,
++        RestartPoll::Done(done) => {
++            if let Some(spawn_res) = *done {
++                apply_auxiliary_respawn(&mut slot, spawn_res, now_s);
++            }
++            return;
++        }
++        RestartPoll::Idle => {}
++    }
++    let mut respawn_needed = false;
++    let mut teardown = None;
++    if let Some(child) = slot.child.as_mut() {
++        let hb_epoch = epoch_opt.unwrap_or_else(|| child.acked_epoch().unwrap_or(1));
++        if !child.heartbeat_tick(hb_seq, mono, hb_epoch, now) {
++            let transition = child.record_crash_event(now, &[]);
++            slot.last_ladder_rung = transition.to;
++            if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
++                slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
++            }
++            teardown = slot.child.take();
++            respawn_needed = !matches!(
++                transition.action,
++                LadderAction::StopServiceSuppressed { .. }
++            );
++        }
++    } else if slot.spec.is_some() && now_s >= slot.retry_not_before_s {
++        respawn_needed = true;
++    }
++    let off_loop = restarts_off_loop(slot.spec.as_ref());
++    if !off_loop {
++        drop(teardown.take());
++    }
++
++    if !respawn_needed || matches!(slot.last_ladder_rung, LadderRung::Stopped) {
++        if let Some(old) = teardown {
++            stop_in_background(&mut slot, old);
++        }
++        return;
++    }
++    let Some(spec) = slot.spec.clone() else {
++        return;
++    };
++    if off_loop {
++        begin_restart(&mut slot, teardown, move || {
++            SupervisedChild::spawn(&spec, now)
++        });
++        return;
++    }
++    drop(slot);
++    let spawn_res = SupervisedChild::spawn(&spec, now);
++    if let Ok(mut slot) = slot_mutex.lock() {
++        apply_auxiliary_respawn(&mut slot, spawn_res, now_s);
++    }
++}
+diff --git a/programs/grdr-daemon/src/supervisor/child_link_tests.rs b/programs/grdr-daemon/src/supervisor/child_link_tests.rs
+index f0ad019e71f6b4ba19abc7af1c56de632f367fc2..c7bb1fbc50d6afdc3b4b47ce9bda434d82eeaeec 100644
+--- a/programs/grdr-daemon/src/supervisor/child_link_tests.rs
++++ b/programs/grdr-daemon/src/supervisor/child_link_tests.rs
+@@ -3646,3 +3646,180 @@ fn a_failed_worker_is_stopped_by_the_caller_not_by_the_heartbeat_tick() {
+     drop(state);
+     let _ = std::fs::remove_dir_all(&base);
+ }
++
++/// A worker whose heartbeat has already failed, with the fake that stands in for its process.
++fn failed_worker(
++    role: ChildRole,
++    base: &std::path::Path,
++) -> (RestartSpec, SupervisedChild, FakeEngine) {
++    let (channel, engine) = connect_fake(role, EngineBehaviour::Frozen, Duration::from_secs(5));
++    let spec = child_spec(role, base);
++    let child = SupervisedChild::from_channel(
++        &spec,
++        idle_child_process(),
++        channel,
++        budget(Duration::from_secs(5)),
++        jiff::Timestamp::now(),
++    )
++    .expect("supervised child");
++    child
++        .link()
++        .close(crate::supervisor::link_fault::LinkFault::Unresponsive);
++    (spec, child, engine)
++}
++
++#[test]
++fn a_failed_off_loop_worker_is_torn_down_and_restarted_by_a_background_thread() {
++    use crate::child_loop::slot_restart::forced_off_loop::Forced;
++    use crate::child_loop::slot_restart::{RestartPoll, poll_restart};
++
++    let _forced = Forced::on();
++    let (base, state) = test_state("off-loop-failed");
++    let clock = SystemClock::new();
++    for (role, slot_mutex) in [
++        (ChildRole::Engine, &state.engine),
++        (ChildRole::Uplink, &state.uplink_child),
++    ] {
++        let (spec, child, engine) = failed_worker(role, &base);
++        {
++            let mut slot = slot_mutex.lock().expect("slot");
++            slot.spec = Some(spec);
++            slot.child = Some(child);
++        }
++
++        let tick = Instant::now();
++        supervise_children(&state, &clock, 1);
++        assert!(
++            tick.elapsed() < SUPERVISION_PERIOD,
++            "the failed {} must not hold the tick",
++            role.name()
++        );
++        {
++            let slot = slot_mutex.lock().expect("slot");
++            assert!(slot.child.is_none());
++            assert!(
++                slot.pending_restart.is_some(),
++                "the {} stop and respawn must run on the restart thread",
++                role.name()
++            );
++        }
++
++        let deadline = Instant::now() + Duration::from_secs(10);
++        loop {
++            supervise_children(&state, &clock, 2);
++            let mut slot = slot_mutex.lock().expect("slot");
++            if slot.pending_restart.is_none() {
++                assert!(slot.spec.is_some(), "the restart spec must be kept");
++                assert!(
++                    slot.retry_not_before_s > 0,
++                    "a failed respawn must back off"
++                );
++                assert!(matches!(poll_restart(&mut slot), RestartPoll::Idle));
++                break;
++            }
++            drop(slot);
++            assert!(Instant::now() < deadline, "the restart never finished");
++            std::thread::sleep(Duration::from_millis(20));
++        }
++        let _ = engine.release.try_send(());
++        engine.thread.join().expect("engine thread");
++    }
++    let _ = std::fs::remove_dir_all(&base);
++}
++
++#[test]
++fn a_relaunch_waits_for_the_stop_in_flight_and_never_blocks_the_caller() {
++    use crate::child_loop::slot_restart::forced_off_loop::Forced;
++    use crate::child_loop::slot_restart::{retire_worker, start_worker};
++
++    let _forced = Forced::on();
++    let (base, _state) = test_state("off-loop-relaunch");
++    let slot_mutex = Mutex::new(crate::state::ChildSlot::empty());
++    let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
++    let record = |name: &'static str, pause: Duration| {
++        let events = Arc::clone(&events);
++        move |_: &RestartSpec| {
++            std::thread::sleep(pause);
++            events.lock().expect("events").push(name);
++            Err(SupervisorError::ChildError(name.to_owned()))
++        }
++    };
++
++    let called = Instant::now();
++    start_worker(
++        &slot_mutex,
++        child_spec(ChildRole::Uplink, &base),
++        record("start-1", Duration::from_millis(300)),
++    );
++    retire_worker(&mut slot_mutex.lock().expect("slot"));
++    let mut second = child_spec(ChildRole::Uplink, &base);
++    second.extra_args = vec!["--relaunched".to_owned()];
++    start_worker(&slot_mutex, second, record("start-2", Duration::ZERO));
++    assert!(
++        called.elapsed() < Duration::from_millis(200),
++        "retiring and relaunching waited {:?} on the first start",
++        called.elapsed()
++    );
++
++    let deadline = Instant::now() + Duration::from_secs(10);
++    while events.lock().expect("events").len() < 2 {
++        assert!(Instant::now() < deadline, "the relaunch never ran");
++        std::thread::sleep(Duration::from_millis(10));
++    }
++    assert_eq!(*events.lock().expect("events"), ["start-1", "start-2"]);
++    let slot = slot_mutex.lock().expect("slot");
++    assert_eq!(
++        slot.spec.as_ref().map(|spec| spec.extra_args.clone()),
++        Some(vec!["--relaunched".to_owned()]),
++        "the slot supervises the relaunched spec"
++    );
++    drop(slot);
++    let _ = std::fs::remove_dir_all(&base);
++}
++
++#[test]
++fn retiring_a_slot_stops_the_worker_its_start_in_flight_produces() {
++    use crate::child_loop::slot_restart::forced_off_loop::Forced;
++    use crate::child_loop::slot_restart::{RestartPoll, poll_restart, retire_worker, start_worker};
++
++    let _forced = Forced::on();
++    let (base, _state) = test_state("off-loop-retire");
++    let (spec, child, engine) = failed_worker(ChildRole::Uplink, &base);
++    let slot_mutex = Mutex::new(crate::state::ChildSlot::empty());
++    let started = Arc::new(AtomicBool::new(false));
++    let seen = Arc::clone(&started);
++    start_worker(&slot_mutex, spec, move |_| {
++        std::thread::sleep(Duration::from_millis(200));
++        seen.store(true, Ordering::SeqCst);
++        Ok(child)
++    });
++
++    let called = Instant::now();
++    retire_worker(&mut slot_mutex.lock().expect("slot"));
++    assert!(called.elapsed() < Duration::from_millis(100));
++    assert!(slot_mutex.lock().expect("slot").spec.is_none());
++
++    let deadline = Instant::now() + Duration::from_secs(10);
++    loop {
++        let mut slot = slot_mutex.lock().expect("slot");
++        match poll_restart(&mut slot) {
++            RestartPoll::Done(done) => {
++                assert!(started.load(Ordering::SeqCst));
++                assert!(done.is_none(), "the retired worker must not be handed back");
++                assert!(slot.child.is_none());
++                break;
++            }
++            RestartPoll::Running => {}
++            RestartPoll::Idle => panic!("the restart chain was lost"),
++        }
++        drop(slot);
++        assert!(Instant::now() < deadline, "the restart never finished");
++        std::thread::sleep(Duration::from_millis(10));
++    }
++    let _ = engine.release.try_send(());
++    engine
++        .thread
++        .join()
++        .expect("the stopped worker closes its link");
++    let _ = std::fs::remove_dir_all(&base);
++}
+diff --git a/programs/grdr-daemon/src/uplink_launch.rs b/programs/grdr-daemon/src/uplink_launch.rs
+index c653fa17c9a897da15d4f2aa1382ddcbc9b708eb..a5ce7968b8374d258dcbee6f395c8ae7be00b528 100644
+--- a/programs/grdr-daemon/src/uplink_launch.rs
++++ b/programs/grdr-daemon/src/uplink_launch.rs
+@@ -8,6 +8,7 @@ use grdr_model::{KeyPurpose, TrustedKeyInfo};
+ use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label, reject_traversal};
+ use grdr_wire::peer_auth::Profile;
+ 
++use crate::child_loop::slot_restart::{retire_worker, start_worker};
+ use crate::child_loop::{UplinkArgSpec, build_uplink_args};
+ use crate::dir_guard::{DirTrust, ensure_existing_dir_trusted_or_private};
+ use crate::engine_bundle::ENGINE_UPDATE_PENDING;
+@@ -320,29 +321,19 @@ impl UplinkLauncher {
+             link.trust.deployment_id.clone(),
+             link.server_org_id.clone(),
+         );
+-        let spawned = SupervisedChild::spawn(&spec, now_wall());
+-        let start_failure = {
+-            let Ok(mut slot) = state.uplink_child.lock() else {
+-                return;
+-            };
+-            slot.spec = Some(spec);
+-            match spawned {
+-                Ok(child) => {
+-                    slot.last_ladder_rung = child.ladder.rung();
+-                    slot.child = Some(child);
+-                    None
+-                }
+-                Err(err) => Some(err),
+-            }
+-        };
+-        if let Some(err) = start_failure {
+-            publish_degraded(
+-                state,
+-                format!("{CODE_ENROLMENT}: uplink start failed, the supervisor retries: {err}"),
+-                link.trust.deployment_id.clone(),
+-                link.server_org_id.clone(),
+-            );
+-        }
++        let failed_state = state.clone();
++        let deployment_id = link.trust.deployment_id.clone();
++        let org_id = link.server_org_id.clone();
++        start_worker(&state.uplink_child, spec, move |spec| {
++            SupervisedChild::spawn(spec, now_wall()).inspect_err(|err| {
++                publish_degraded(
++                    &failed_state,
++                    format!("{CODE_ENROLMENT}: uplink start failed, the supervisor retries: {err}"),
++                    deployment_id,
++                    org_id,
++                );
++            })
++        });
+     }
+ }
+ 
+@@ -488,8 +479,7 @@ fn retire_if_leaving_or_settled(state: &DaemonState, prev: Option<&FleetLink>, n
+ 
+ fn retire_uplink(state: &DaemonState) {
+     if let Ok(mut slot) = state.uplink_child.lock() {
+-        crate::child_loop::slot_restart::stop_worker(&mut slot);
+-        *slot = crate::types::ChildSlot::empty();
++        retire_worker(&mut slot);
+     }
+ }
+ 

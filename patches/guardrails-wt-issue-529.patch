@@ -1,0 +1,2760 @@
+# worktree: E:/guardrails-wt/issue-529
+# branch: feat/529-narrow-agent-searches
+# base: 5a14c00627a305763441a56191b7b0f165c2198a
+# apply: git checkout 5a14c00627a305763441a56191b7b0f165c2198a && git apply --index guardrails-wt-issue-529.patch
+diff --git a/contracts/codes/registry.toml b/contracts/codes/registry.toml
+index 83e14bcc4c8f3e83f1234b982c18c7bdd677fd6a..02095f30b20a8abf25c7fa432879604e8dafa270 100644
+--- a/contracts/codes/registry.toml
++++ b/contracts/codes/registry.toml
+@@ -428,6 +428,7 @@ GRDR-HOOK-0008 = { owner = "grdr-hook", file = "programs/grdr-hook/src/ipc_clien
+ GRDR-HOOK-0009 = { owner = "grdr-hook", file = "programs/grdr-hook/benches/hook_lookup.rs" }
+ GRDR-HOOK-0010 = { owner = "grdr-hook", file = "programs/grdr-hook/src/native_allowlist.rs" }
+ GRDR-HOOK-0011 = { owner = "grdr-hook", file = "programs/grdr-hook/src/native_messaging.rs" }
++GRDR-HOOK-0012 = { owner = "grdr-hook", file = "programs/grdr-hook/src/narrow.rs" }
+ GRDR-INTEL-0001 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
+ GRDR-INTEL-0002 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs", shared_with = ["grdr"] }
+ GRDR-INTEL-0003 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
+diff --git a/crates/grdr-agents/src/catalogue.rs b/crates/grdr-agents/src/catalogue.rs
+index 9e5b49ed24ce3a825ebf7df9a5ddd4733bc3033f..5990f5416bf7cac2fd58837d3a4a5449122c5908 100644
+--- a/crates/grdr-agents/src/catalogue.rs
++++ b/crates/grdr-agents/src/catalogue.rs
+@@ -140,6 +140,37 @@ pub struct ObserveResponse {
+     pub exit_code: i32,
+ }
+ 
++/// A search tool whose filter the hook can rewrite: the tool name and the input field that holds it.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct NarrowTool {
++    pub tool: String,
++    pub field: String,
++}
++
++/// How an agent takes a narrowed search back: which search tools it can rewrite and how it spells
++/// an exclusion in the filter field. An agent without it keeps being asked about broad searches.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct NarrowSearch {
++    pub tools: Vec<NarrowTool>,
++    /// Written before each exclusion glob, such as `!`.
++    pub exclude_prefix: String,
++    /// Written between the filter's entries.
++    pub separator: String,
++}
++
++impl NarrowSearch {
++    /// The input field that holds the filter of `tool`, when this agent takes a narrowed search
++    /// back for that tool.
++    #[must_use]
++    pub fn field_for(&self, tool: &str) -> Option<&str> {
++        let tool = tool.trim();
++        self.tools
++            .iter()
++            .find(|spec| spec.tool.eq_ignore_ascii_case(tool))
++            .map(|spec| spec.field.as_str())
++    }
++}
++
+ /// How the hook shim reads an agent's hook call and answers it. Absent when the agent has a native
+ /// hook whose format Guardrails does not speak yet.
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+@@ -147,6 +178,7 @@ pub struct HookFormat {
+     pub response_format: HookResponseFormat,
+     pub observe_response: ObserveResponse,
+     pub modify_field: String,
++    pub narrow_search: Option<NarrowSearch>,
+     pub default_event: String,
+     pub event_hints: Vec<String>,
+     pub tool_hints: Vec<String>,
+diff --git a/crates/grdr-agents/src/catalogue_keys.rs b/crates/grdr-agents/src/catalogue_keys.rs
+index d77a6a70a18fccdd36411b8785aed3d8e3485079..819904708feabf8e19c4b09c97a20990b98f950e 100644
+--- a/crates/grdr-agents/src/catalogue_keys.rs
++++ b/crates/grdr-agents/src/catalogue_keys.rs
+@@ -61,7 +61,7 @@ const ARTIFACT_KEYS: [&str; 6] = [
+     "subagents",
+     "transcripts",
+ ];
+-const HOOK_KEYS: [&str; 24] = [
++const HOOK_KEYS: [&str; 25] = [
+     "supported",
+     "config_rel",
+     "config_format",
+@@ -79,6 +79,7 @@ const HOOK_KEYS: [&str; 24] = [
+     "block_signal",
+     "observe_response",
+     "modify_field",
++    "narrow_search",
+     "default_event",
+     "event_hints",
+     "tool_hints",
+@@ -88,6 +89,7 @@ const HOOK_KEYS: [&str; 24] = [
+     "mdm_ids",
+ ];
+ const OBSERVE_RESPONSE_KEYS: [&str; 2] = ["stdout", "exit_code"];
++const NARROW_SEARCH_KEYS: [&str; 3] = ["tools", "exclude_prefix", "separator"];
+ const MDM_KEYS: [&str; 2] = ["plist_domain", "registry_subkey"];
+ const ATTRIBUTION_KEYS: [&str; 4] = [
+     "default_scope",
+@@ -158,6 +160,7 @@ pub(crate) fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<()
+             "hook" => &[
+                 ("mdm_ids", &MDM_KEYS),
+                 ("observe_response", &OBSERVE_RESPONSE_KEYS),
++                ("narrow_search", &NARROW_SEARCH_KEYS),
+             ],
+             _ => &[],
+         };
+diff --git a/crates/grdr-agents/src/catalogue_parse_hook.rs b/crates/grdr-agents/src/catalogue_parse_hook.rs
+index 37a33dc92c2fa6181508c91d3de670a2299e7714..4f8dcfbc2cd55a3b7a071e92557c7750c8877bd8 100644
+--- a/crates/grdr-agents/src/catalogue_parse_hook.rs
++++ b/crates/grdr-agents/src/catalogue_parse_hook.rs
+@@ -15,6 +15,7 @@ use grdr_model::CodedError;
+ 
+ use crate::catalogue::{HookFormat, HookInstallLayout, ObserveResponse};
+ use crate::catalogue_parse::{cat_err, clean_str_list, opt_clean_str};
++use crate::catalogue_parse_narrow::parse_narrow_search;
+ use crate::hook_dialects::{BlockSignal, HookResponseFormat};
+ 
+ pub const FORBIDDEN_OBSERVE_TOKENS: [&str; 8] = [
+@@ -126,6 +127,7 @@ pub(crate) fn parse_hook_format(
+         let stray = [
+             "block_signal",
+             "modify_field",
++            "narrow_search",
+             "default_event",
+             "event_hints",
+             "tool_hints",
+@@ -172,12 +174,14 @@ pub(crate) fn parse_hook_format(
+             )
+         })?;
+     let observe_response = parse_observe_response(hook_map, id, response_format)?;
++    let modify_field =
++        opt_clean_str(hook_map, "modify_field", "GRDR-AGENTS-0004")?.unwrap_or_default();
+     Ok(Some(HookFormat {
+         response_format,
+         block_signal,
+         observe_response,
+-        modify_field: opt_clean_str(hook_map, "modify_field", "GRDR-AGENTS-0004")?
+-            .unwrap_or_default(),
++        narrow_search: parse_narrow_search(hook_map, &modify_field, id)?,
++        modify_field,
+         default_event,
+         event_hints: clean_str_list(hook_map, "event_hints", "GRDR-AGENTS-0004")?,
+         tool_hints: clean_str_list(hook_map, "tool_hints", "GRDR-AGENTS-0004")?,
+diff --git a/crates/grdr-agents/src/catalogue_parse_narrow.rs b/crates/grdr-agents/src/catalogue_parse_narrow.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..79739f1e98597a5a4da1cb0c6cf4b4c1db61dd0c
+--- /dev/null
++++ b/crates/grdr-agents/src/catalogue_parse_narrow.rs
+@@ -0,0 +1,111 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Parses an agent manifest's optional `hook.narrow_search` block.
++
++use std::collections::BTreeMap;
++
++use grdr_discover::yaml::YamlValue;
++use grdr_model::CodedError;
++
++use crate::catalogue::{NarrowSearch, NarrowTool};
++use crate::catalogue_parse::{cat_err, opt_clean_str};
++
++const CODE: &str = "GRDR-AGENTS-0004";
++const TOOL_KEYS: [&str; 2] = ["tool", "field"];
++
++pub(crate) fn parse_narrow_search(
++    hook_map: &BTreeMap<String, YamlValue>,
++    modify_field: &str,
++    id: &str,
++) -> Result<Option<NarrowSearch>, CodedError> {
++    let Some(raw) = hook_map.get("narrow_search") else {
++        return Ok(None);
++    };
++    let block = raw.as_map().ok_or_else(|| {
++        cat_err(
++            CODE,
++            format!("agent `{id}`: `hook.narrow_search` must be a YAML map"),
++        )
++    })?;
++    if modify_field.is_empty() {
++        return Err(cat_err(
++            CODE,
++            format!("agent `{id}` sets hook.narrow_search without hook.modify_field"),
++        ));
++    }
++    let required = |key: &str| {
++        opt_clean_str(block, key, CODE)?.ok_or_else(|| {
++            cat_err(
++                CODE,
++                format!("agent `{id}` hook.narrow_search is missing `{key}`"),
++            )
++        })
++    };
++    let exclude_prefix = required("exclude_prefix")?;
++    let separator = required("separator")?;
++    if exclude_prefix.contains(char::is_whitespace) {
++        return Err(cat_err(
++            CODE,
++            format!("agent `{id}` hook.narrow_search.exclude_prefix must not contain whitespace"),
++        ));
++    }
++    let tools = parse_tools(block, id)?;
++    Ok(Some(NarrowSearch {
++        tools,
++        exclude_prefix,
++        separator,
++    }))
++}
++
++fn parse_tools(
++    block: &BTreeMap<String, YamlValue>,
++    id: &str,
++) -> Result<Vec<NarrowTool>, CodedError> {
++    let items = block
++        .get("tools")
++        .and_then(YamlValue::as_seq)
++        .filter(|items| !items.is_empty())
++        .ok_or_else(|| {
++            cat_err(
++                CODE,
++                format!("agent `{id}` hook.narrow_search.tools must be a non-empty sequence"),
++            )
++        })?;
++    let mut tools: Vec<NarrowTool> = Vec::with_capacity(items.len());
++    for item in items {
++        let map = item.as_map().ok_or_else(|| {
++            cat_err(
++                CODE,
++                format!("agent `{id}` hook.narrow_search.tools entry must be a YAML map"),
++            )
++        })?;
++        if let Some(extra) = map.keys().find(|key| !TOOL_KEYS.contains(&key.as_str())) {
++            return Err(cat_err(
++                CODE,
++                format!("agent `{id}` hook.narrow_search.tools entry has unknown field `{extra}`"),
++            ));
++        }
++        let field_of = |key: &str| {
++            opt_clean_str(map, key, CODE)?.ok_or_else(|| {
++                cat_err(
++                    CODE,
++                    format!("agent `{id}` hook.narrow_search.tools entry is missing `{key}`"),
++                )
++            })
++        };
++        let tool = field_of("tool")?;
++        let field = field_of("field")?;
++        if tools
++            .iter()
++            .any(|seen| seen.tool.eq_ignore_ascii_case(&tool))
++        {
++            return Err(cat_err(
++                CODE,
++                format!("agent `{id}` hook.narrow_search names tool `{tool}` twice"),
++            ));
++        }
++        tools.push(NarrowTool { tool, field });
++    }
++    Ok(tools)
++}
+diff --git a/crates/grdr-agents/src/hook_dialects.rs b/crates/grdr-agents/src/hook_dialects.rs
+index b15596e02bf4da3084a045f041f79d4652fcb758..942d3f8a2fd6d7141db60e676edd4bcda6492d6a 100644
+--- a/crates/grdr-agents/src/hook_dialects.rs
++++ b/crates/grdr-agents/src/hook_dialects.rs
+@@ -16,7 +16,7 @@ use grdr_discover::yaml::{YamlValue, parse_yaml};
+ use grdr_model::CodedError;
+ use serde::{Deserialize, Serialize};
+ 
+-use crate::catalogue::{AgentCatalogue, AgentManifest, ObserveResponse};
++use crate::catalogue::{AgentCatalogue, AgentManifest, NarrowSearch, ObserveResponse};
+ 
+ pub const HOOK_CLASSIFICATION_SCHEMA: &str = "grdr.hook-classification/v1alpha1";
+ /// The `grdr-hook --agent` value that asks the shim to detect the format from the payload.
+@@ -123,6 +123,7 @@ pub struct HookDialectSpec {
+     pub block_signal: BlockSignal,
+     pub observe_response: ObserveResponse,
+     pub modify_field: String,
++    pub narrow_search: Option<NarrowSearch>,
+     pub default_event: String,
+ }
+ 
+@@ -262,6 +263,7 @@ impl HookDialectTable {
+                 block_signal: format.block_signal,
+                 observe_response: format.observe_response.clone(),
+                 modify_field: format.modify_field.clone(),
++                narrow_search: format.narrow_search.clone(),
+                 default_event: format.default_event.clone(),
+             });
+         }
+diff --git a/crates/grdr-agents/src/lib.rs b/crates/grdr-agents/src/lib.rs
+index d76153ecac6c67387f2d218f346250fb0281586a..f96d82991fe379df6abf4949128ea71e9654cf58 100644
+--- a/crates/grdr-agents/src/lib.rs
++++ b/crates/grdr-agents/src/lib.rs
+@@ -22,6 +22,7 @@ mod catalogue_keys;
+ mod catalogue_overlay;
+ mod catalogue_parse;
+ mod catalogue_parse_hook;
++mod catalogue_parse_narrow;
+ mod catalogue_routes;
+ pub mod cred_inventory;
+ pub mod derived_lists;
+@@ -87,8 +88,8 @@ pub use catalogue::{
+     AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentIcon,
+     AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
+     BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat,
+-    HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, MdmIds, NativeSandbox,
+-    ObserveResponse, SandboxDelegation, SharedHostSurfaceSpec, TimeoutUnit,
++    HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, MdmIds, NarrowSearch, NarrowTool,
++    NativeSandbox, ObserveResponse, SandboxDelegation, SharedHostSurfaceSpec, TimeoutUnit,
+ };
+ pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
+ pub use discover::{
+diff --git a/crates/grdr-agents/tests/hook_narrow_search_tests.rs b/crates/grdr-agents/tests/hook_narrow_search_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..da5eab6fac48a35195012f8bc6cae5b652c95e03
+--- /dev/null
++++ b/crates/grdr-agents/tests/hook_narrow_search_tests.rs
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! `hook.narrow_search` in an agent's catalogue entry says which search tools the agent lets a
++//! hook rewrite, which input field carries the filter and how an exclusion is spelt.
++
++use grdr_agents::{AgentCatalogue, HookDialectTable};
++
++const CLASSIFICATION: &str = "schema: grdr.hook-classification/v1alpha1\nclassification:\n  session_start_events: [\"SessionStart\"]\n  session_end_events: [\"SessionEnd\"]\n";
++const ACME: &str = "schema: grdr.catalogue/v1alpha1\nid: acme-bot\nname: Acme Bot\nroutes:\n  binaries: [acme]\nhook:\n  supported: true\n  config_rel: .acme/hooks.json\n  payload_session_keys: [run_id]\n  response_format: decision-reason\n  observe_response:\n    stdout: \"\"\n    exit_code: 0\n  modify_field: rewrittenInput\n  default_event: AcmePreTool\n";
++const NARROW: &str = "  narrow_search:\n    exclude_prefix: \"--not=\"\n    separator: \",\"\n    tools:\n      - {tool: Search, field: filter}\n      - {tool: Find, field: include}\n";
++
++fn load(doc: &str) -> Result<HookDialectTable, String> {
++    let catalogue = AgentCatalogue::from_agent_yamls([doc])
++        .map_err(|e| format!("{}: {}", e.code, e.message))?;
++    HookDialectTable::from_catalogue(&catalogue, CLASSIFICATION)
++        .map_err(|e| format!("{}: {}", e.code, e.message))
++}
++
++#[test]
++fn a_dialect_with_a_rewrite_field_lists_its_narrowable_tools_and_exclusion_syntax() {
++    let table = load(&format!("{ACME}{NARROW}")).expect("valid entry");
++    let narrow = table
++        .resolve("acme-bot")
++        .and_then(|dialect| dialect.narrow_search.as_ref())
++        .expect("the dialect declares narrowing");
++    assert_eq!(narrow.exclude_prefix, "--not=");
++    assert_eq!(narrow.separator, ",");
++    let tools: Vec<(&str, &str)> = narrow
++        .tools
++        .iter()
++        .map(|t| (t.tool.as_str(), t.field.as_str()))
++        .collect();
++    assert_eq!(tools, [("Search", "filter"), ("Find", "include")]);
++    assert_eq!(narrow.field_for("search"), Some("filter"));
++    assert_eq!(narrow.field_for(" Find "), Some("include"));
++    assert_eq!(narrow.field_for("Read"), None);
++}
++
++#[test]
++fn a_dialect_without_the_block_lists_no_narrowable_tool() {
++    let table = load(ACME).expect("valid entry");
++    let dialect = table.resolve("acme-bot").expect("declared dialect");
++    assert!(dialect.narrow_search.is_none());
++}
++
++#[test]
++fn the_shipped_catalogue_narrows_only_where_the_agent_takes_a_rewrite_back() {
++    let table = HookDialectTable::embedded().expect("embedded table");
++    let claude = table.resolve("claude-code").expect("claude-code");
++    let narrow = claude.narrow_search.as_ref().expect("claude-code narrows");
++    assert_eq!(narrow.field_for("Grep"), Some("glob"));
++    assert_eq!(narrow.field_for("Bash"), None);
++    assert_eq!(narrow.exclude_prefix, "!");
++    assert_eq!(narrow.separator, " ");
++    let cursor = table.resolve("cursor").expect("cursor");
++    assert!(cursor.narrow_search.is_none());
++    for dialect in &table.dialects {
++        if dialect.narrow_search.is_some() {
++            assert!(
++                !dialect.modify_field.is_empty(),
++                "{} narrows searches but has no rewrite field",
++                dialect.id
++            );
++        }
++    }
++}
++
++#[test]
++fn a_narrowing_block_that_cannot_work_fails_to_load() {
++    let valid = format!("{ACME}{NARROW}");
++    let cases = [
++        (
++            "no rewrite field",
++            valid.replace("  modify_field: rewrittenInput\n", ""),
++        ),
++        (
++            "no tools",
++            valid.replace(
++                "    tools:\n      - {tool: Search, field: filter}\n      - {tool: Find, field: include}\n",
++                "    tools: []\n",
++            ),
++        ),
++        (
++            "tool twice",
++            valid.replace("{tool: Find, field: include}", "{tool: search, field: include}"),
++        ),
++        (
++            "no separator",
++            valid.replace("    separator: \",\"\n", ""),
++        ),
++        (
++            "no prefix",
++            valid.replace("    exclude_prefix: \"--not=\"\n", ""),
++        ),
++        (
++            "space in prefix",
++            valid.replace("\"--not=\"", "\"-- not=\""),
++        ),
++        (
++            "unknown key",
++            valid.replace("    separator: \",\"\n", "    separator: \",\"\n    mode: loose\n"),
++        ),
++        (
++            "tool without field",
++            valid.replace("{tool: Find, field: include}", "{tool: Find}"),
++        ),
++    ];
++    for (name, doc) in cases {
++        assert!(load(&doc).is_err(), "{name} must be refused");
++    }
++}
+diff --git a/crates/grdr-conformance/src/lib.rs b/crates/grdr-conformance/src/lib.rs
+index f9232261741fa4303ed254d0ed7a00115ec2d7c5..2743a62c05976ae8d0f4e84392e3102216c3365f 100644
+--- a/crates/grdr-conformance/src/lib.rs
++++ b/crates/grdr-conformance/src/lib.rs
+@@ -27,6 +27,7 @@ mod s08_core_scenarios;
+ mod s08_scenario_families;
+ pub mod s08_scenarios;
+ pub mod s08_types;
++mod search_narrowing;
+ 
+ use serde::{Deserialize, Serialize};
+ 
+@@ -59,6 +60,7 @@ pub use s08_types::{
+     HostAttributionVerdict, HostScenarioSuite, HostScorecardRow, NonceLabelRecord,
+     ObservedNonceEvent, S08Scorecard, ScenarioFamily, ScenarioRun,
+ };
++pub use search_narrowing::run_search_narrowing_checks;
+ 
+ pub const AARM_SPEC_VERSION: &str = "AARM-1.0";
+ 
+@@ -83,6 +85,7 @@ pub enum ScenarioCategory {
+     CompileDown,
+     Airgap,
+     SharedHostAttribution,
++    SearchNarrowing,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+@@ -123,6 +126,7 @@ pub fn run_full_conformance_suite() -> Result<ConformanceReport, ConformanceErro
+     results.extend(run_containment_and_compile_down_checks()?);
+     results.extend(run_airgap_s31_checks()?);
+     results.extend(run_s08_shared_host_attribution_checks()?);
++    results.extend(run_search_narrowing_checks()?);
+ 
+     let total = results.len();
+     let passed = results
+diff --git a/crates/grdr-conformance/src/search_narrowing.rs b/crates/grdr-conformance/src/search_narrowing.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9db28c4b73157e5709b48acef1a4c03dd800d5c5
+--- /dev/null
++++ b/crates/grdr-conformance/src/search_narrowing.rs
+@@ -0,0 +1,180 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++//! Search narrowing: a broad agent search is allowed with a rewrite when the agent's catalogue
++//! entry says it takes one back, and asks as before everywhere else.
++
++use grdr_agents::HookDialectTable;
++use grdr_core::analyze::classify_attempt_with_cwd;
++use grdr_core::analyze::search_narrow::{NARROW_CAPABLE_ATTR, NARROWED_ATTR};
++use grdr_core::policy::{
++    CryptoEntropy, Engine, EngineInput, EngineOutput, RequestBuildOptions, VerifiedBundle,
++    canonical_essentials_pack,
++};
++use grdr_model::{
++    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, InstallProfile, Verdict,
++};
++use jiff::Timestamp;
++
++use crate::{ConformanceError, ScenarioCategory, ScenarioOutcome, ScenarioResult};
++
++const WORKDIR: &str = "/work/repo";
++const SEARCH_TOOL: &str = "Grep";
++
++pub fn run_search_narrowing_checks() -> Result<Vec<ScenarioResult>, ConformanceError> {
++    Ok(vec![
++        check_sn01_narrowable_search_is_rewritten()?,
++        check_sn02_unnarrowable_searches_still_ask()?,
++    ])
++}
++
++fn failed(id: &str, detail: &str) -> ConformanceError {
++    ConformanceError::ScenarioFailed {
++        scenario_id: id.into(),
++        detail: detail.into(),
++    }
++}
++
++fn pass(id: &str, title: &str) -> ScenarioResult {
++    ScenarioResult {
++        id: id.into(),
++        category: ScenarioCategory::SearchNarrowing,
++        title: title.into(),
++        outcome: ScenarioOutcome::Pass,
++        detail: "verified".into(),
++    }
++}
++
++fn engine(id: &str) -> Result<Engine, ConformanceError> {
++    let packs = vec![canonical_essentials_pack().map_err(|e| failed(id, &e.to_string()))?];
++    let hash = VerifiedBundle::compute_bundle_hash(
++        &packs,
++        &[],
++        IdentityMode::Named,
++        InstallProfile::User,
++        false,
++        ApprovalGrade::G2,
++    );
++    let bundle = VerifiedBundle::new_verified(
++        "conformance-search-narrowing".into(),
++        hash,
++        "1".into(),
++        packs,
++        Vec::new(),
++        IdentityMode::Named,
++        InstallProfile::User,
++        false,
++        ApprovalGrade::G2,
++        Vec::new(),
++    )
++    .map_err(|e| failed(id, &e.to_string()))?;
++    Engine::load(bundle, [9u8; 32], Timestamp::UNIX_EPOCH).map_err(|e| failed(id, &e.to_string()))
++}
++
++/// A broad search by `agent`; it carries the narrowing capability only if the catalogue grants it.
++fn broad_search(agent: &str, target: &str) -> Result<ActionAttempt, ConformanceError> {
++    let table = HookDialectTable::embedded().map_err(|e| failed("SN", &e.message))?;
++    let takes_rewrite = table
++        .resolve(agent)
++        .and_then(|dialect| dialect.narrow_search.as_ref())
++        .is_some_and(|narrow| narrow.field_for(SEARCH_TOOL).is_some());
++    let mut attempt = ActionAttempt {
++        id: format!("sn-{agent}-{}", target.len()),
++        session_id: "ses_sn_1".into(),
++        device_id: "dev_sn_1".into(),
++        device_name: "conformance-host".into(),
++        agent_name: agent.into(),
++        action_class: ActionClass::FileRead,
++        control_point: ControlPoint::Hook,
++        target: target.into(),
++        summary: SEARCH_TOOL.into(),
++        timestamp: Timestamp::UNIX_EPOCH,
++        ..ActionAttempt::default()
++    };
++    attempt
++        .attributes
++        .insert("search.tool".into(), "true".into());
++    attempt
++        .attributes
++        .insert("tool.name".into(), SEARCH_TOOL.into());
++    if takes_rewrite {
++        attempt
++            .attributes
++            .insert(NARROW_CAPABLE_ATTR.into(), "true".into());
++    }
++    Ok(attempt)
++}
++
++fn evaluate(
++    id: &str,
++    attempt: ActionAttempt,
++) -> Result<(Verdict, Option<ActionAttempt>), ConformanceError> {
++    let options = RequestBuildOptions {
++        cwd: Some(WORKDIR.into()),
++        ..RequestBuildOptions::default()
++    };
++    let mut entropy = CryptoEntropy;
++    let output = engine(id)?
++        .step(
++            EngineInput::Evaluate {
++                attempt,
++                options: Box::new(options),
++                host_deadline_ms: None,
++            },
++            &mut entropy,
++            Timestamp::UNIX_EPOCH,
++        )
++        .map_err(|e| failed(id, &e.to_string()))?;
++    match output {
++        EngineOutput::Evaluated {
++            receipt,
++            modified_attempt,
++            ..
++        } => Ok((receipt.verdict, modified_attempt)),
++        other => Err(failed(id, &format!("unexpected engine output {other:?}"))),
++    }
++}
++
++fn check_sn01_narrowable_search_is_rewritten() -> Result<ScenarioResult, ConformanceError> {
++    let id = "SN-01";
++    let (verdict, modified) = evaluate(id, broad_search("claude-code", WORKDIR)?)?;
++    if verdict != Verdict::Allow {
++        return Err(failed(id, &format!("narrowable search got {verdict:?}")));
++    }
++    let narrowed = modified.ok_or_else(|| failed(id, "no modified input came back"))?;
++    if !narrowed.attributes.contains_key(NARROWED_ATTR) {
++        return Err(failed(id, "the modified input names no exclusions"));
++    }
++    let left = classify_attempt_with_cwd(&narrowed, Some(WORKDIR)).secondary_actions;
++    if !left.is_empty() {
++        return Err(failed(
++            id,
++            "the narrowed search still reaches a protected path",
++        ));
++    }
++    Ok(pass(
++        id,
++        "A narrowable broad search is allowed with exclusions from the protected-path catalogue",
++    ))
++}
++
++fn check_sn02_unnarrowable_searches_still_ask() -> Result<ScenarioResult, ConformanceError> {
++    let id = "SN-02";
++    let cases = [
++        ("an agent that takes no rewrite back", "cursor", WORKDIR),
++        ("a folder outside the working folder", "claude-code", "/etc"),
++        ("a folder above the working folder", "claude-code", "/work"),
++    ];
++    for (name, agent, target) in cases {
++        let (verdict, modified) = evaluate(id, broad_search(agent, target)?)?;
++        if verdict != Verdict::StepUp || modified.is_some() {
++            return Err(failed(
++                id,
++                &format!("{name} got {verdict:?}, rewritten: {}", modified.is_some()),
++            ));
++        }
++    }
++    Ok(pass(
++        id,
++        "A search that cannot be narrowed safely still asks for approval",
++    ))
++}
+diff --git a/crates/grdr-core/README.md b/crates/grdr-core/README.md
+index 406cc9af8eceee2d21d0bc0cec143f73ea5dcc3a..4963f3ea6d95afe238c47607ed37aadeb1bf0de6 100644
+--- a/crates/grdr-core/README.md
++++ b/crates/grdr-core/README.md
+@@ -9,7 +9,7 @@ The evaluation engine program (`grdr-engine`), the `grdr` command line (offline
+ ## What it does
+ 
+ - **Policy** (`policy`): loads Cedar policy packs, applies Grants and the kill switch, and returns a Verdict and Receipt data. It ships the Essentials pack. `Engine` keeps per-session state between calls. A rule can test `context.schedule` (the active schedule window names, the UTC hour and weekday, and whether a maintenance window is active), which the engine derives from the decision timestamp and the window lists, never from a clock; a verdict cached for such a rule expires at the next window edge. Named IANA zones resolve with `jiff` platform defaults (bundled tzdb on Windows and `wasm32`, system `/usr/share/zoneinfo` on Linux and macOS), so hosts with different system tzdata versions may resolve the same IANA zone differently; `UTC` and fixed offsets are identical across hosts. It also writes an organisation's packs as a signed policy repository (`grdr.toml`, `layers/`, `packs/`, plus a manifest of file hashes and one signature) and verifies one against the organisation keys a caller pins, so a policy can move between servers as plain files. The `effective_policy_hash` of a set of packs ignores pack order, signatures and hit counters, so two servers holding the same policy report the same hash.
+-- **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets. It also reads what a command or tool-server call will write, send or delete from the argument roles in [`packs/lists/argument-roles.yaml`](../../packs/lists/), so the Essentials rules judge the effect rather than the spelling.
++- **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets. It also reads what a command or tool-server call will write, send or delete from the argument roles in [`packs/lists/argument-roles.yaml`](../../packs/lists/), so the Essentials rules judge the effect rather than the spelling. A search the agent can take a rewrite for is allowed with exclusions instead of asked about: `search_narrow` builds them from the protected-path catalogue and keeps asking when the search cannot be narrowed safely (a root outside the working folder, an unparsable filter, an agent that cannot rewrite).
+ - **Detect** (`detect`): runs detection rules written in a Sigma-like YAML form, checks pack signatures and handles the kill switch. A Finding is checked against scoped, expiring suppressions before it is raised (`detect::suppression`): a suppressed match is counted and recorded but raises nothing. A rule declares typed tunables, such as a threshold or window, that organisation, group and device layers can change within bounds, and a locked value cannot be loosened further down (`detect::tunables`).
+ - **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left), applies session rules, and keeps the enforcement overlay (`overlay`) separate from [`grdr-session-join`](../grdr-session-join/). Session rule thresholds, including the mass-change breaker, come from the rules resolved for the session's organisation, groups and device (`session::tunables`). The policy `Engine` keeps a bounded number of sessions in memory (`endpoint.session` in `contracts/limits.toml`) and never evicts a session that carries a label or is frozen: clean sessions go first, least recently used first.
+ - **Audit** (`audit`): hash commitments and hash trees (Merkle trees, which let you prove one record belongs to a log without showing the rest) for the tamper-evident log.
+diff --git a/crates/grdr-core/src/analyze.rs b/crates/grdr-core/src/analyze.rs
+index 29149abe3ae39db92e979ce467402ac696e34c83..7f4e8f2a8aeec9138af633d52ce62eddd49889e8 100644
+--- a/crates/grdr-core/src/analyze.rs
++++ b/crates/grdr-core/src/analyze.rs
+@@ -48,6 +48,7 @@ mod path_rules;
+ mod risk;
+ mod risk_destructive;
+ pub mod search_glob;
++pub mod search_narrow;
+ mod search_profiles;
+ pub mod search_scope;
+ pub mod types;
+diff --git a/crates/grdr-core/src/analyze/pack_lists_data.rs b/crates/grdr-core/src/analyze/pack_lists_data.rs
+index 1ef01cb04d32315212e17434ca094bfd0acef829..1054b71b1f05ee1c518ccb84c5594fbea15d7ce4 100644
+--- a/crates/grdr-core/src/analyze/pack_lists_data.rs
++++ b/crates/grdr-core/src/analyze/pack_lists_data.rs
+@@ -35,6 +35,17 @@ pub(crate) const EMBEDDED_DATAFLOW_SINKS_YAML: &str =
+ pub(crate) const EMBEDDED_NETWORK_ENDPOINTS_YAML: &str =
+     include_str!("../../../../packs/lists/network-endpoints.yaml");
+ 
++/// How a catalogue pattern matches a path, which decides the glob that leaves it out of a search.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum PatternKind {
++    Exact,
++    Prefix,
++    Contains,
++    Segment,
++    EnvExact,
++    EnvPrefix,
++}
++
+ #[derive(Debug, Clone, Default)]
+ pub(crate) struct PathRulePatterns {
+     pub(crate) contains: Vec<String>,
+@@ -111,6 +122,22 @@ pub struct SignalPatternCatalog {
+ }
+ 
+ impl PathRulePatterns {
++    pub(crate) fn candidates(&self) -> impl Iterator<Item = (PatternKind, &str)> {
++        let kinds = [
++            (PatternKind::Exact, &self.exact),
++            (PatternKind::Prefix, &self.prefixes),
++            (PatternKind::Contains, &self.contains),
++            (PatternKind::Segment, &self.segments),
++            (PatternKind::EnvExact, &self.env_exact_segments),
++            (PatternKind::EnvPrefix, &self.env_segment_prefixes),
++        ];
++        kinds.into_iter().flat_map(|(kind, list)| {
++            list.iter()
++                .filter(|pat| !pat.is_empty())
++                .map(move |pat| (kind, pat.as_str()))
++        })
++    }
++
+     fn matches(&self, lower_path: &str, segment_contains: bool) -> bool {
+         let contains_hit = self.contains.iter().any(|n| {
+             if segment_contains {
+@@ -164,6 +191,23 @@ impl PathRulePatterns {
+ }
+ 
+ impl ProtectedPathCatalog {
++    /// The groups a recursive search can reach, in the order they are reported.
++    pub(crate) fn search_groups(&self) -> [(ProtectedPathClass, &PathRulePatterns); 8] {
++        [
++            (ProtectedPathClass::CredStore, &self.cred_store),
++            (ProtectedPathClass::PrivateKey, &self.private_key),
++            (ProtectedPathClass::AgentControl, &self.agent_control),
++            (ProtectedPathClass::GrdrControl, &self.grdr_control),
++            (
++                ProtectedPathClass::MonitoringConfig,
++                &self.monitoring_config,
++            ),
++            (ProtectedPathClass::AgentStore, &self.agent_store),
++            (ProtectedPathClass::BrowserStore, &self.browser_store),
++            (ProtectedPathClass::Autorun, &self.autorun),
++        ]
++    }
++
+     pub fn from_yaml_sources(
+         lists_yaml: &str,
+         essentials_yaml: &str,
+diff --git a/crates/grdr-core/src/analyze/search_glob.rs b/crates/grdr-core/src/analyze/search_glob.rs
+index 5309364877afa82dcf5f8530b82b5631d19be0eb..8d993293c7af11bc733628aa0f17903e7c8e2a34 100644
+--- a/crates/grdr-core/src/analyze/search_glob.rs
++++ b/crates/grdr-core/src/analyze/search_glob.rs
+@@ -3,7 +3,7 @@
+ 
+ //! Bounded brace expansion, ordered glob evaluation, and protected-pattern reachability checks.
+ 
+-use crate::analyze::pack_lists_data::PathRulePatterns;
++use crate::analyze::pack_lists_data::{PathRulePatterns, PatternKind};
+ 
+ const MAX_BRACE_BRANCHES: usize = 32;
+ 
+@@ -44,35 +44,31 @@ pub(super) fn first_reachable_probe(
+     ctx: &GlobEvalContext<'_>,
+ ) -> Option<String> {
+     let root_trim = root.trim_end_matches('/');
+-    let root_lower = root_trim.to_ascii_lowercase();
++    reachable_patterns(root_trim, patterns, ctx)
++        .next()
++        .map(|(_, pat)| representative_path(root_trim, pat, ctx.extension_suffixes))
++}
++
++/// The catalogue patterns a recursive search from `root` can still reach under the ordered rules.
++pub(super) fn reachable_patterns<'a>(
++    root: &str,
++    patterns: &'a PathRulePatterns,
++    ctx: &'a GlobEvalContext<'_>,
++) -> impl Iterator<Item = (PatternKind, &'a str)> {
++    let root_lower = root.trim_end_matches('/').to_ascii_lowercase();
+     let expanded = expand_rules(ctx.rules);
+-    let candidates = patterns
+-        .exact
+-        .iter()
+-        .chain(&patterns.prefixes)
+-        .chain(&patterns.contains)
+-        .chain(&patterns.segments)
+-        .chain(&patterns.env_exact_segments)
+-        .chain(&patterns.env_segment_prefixes);
+-    for pat in candidates {
+-        if pat.is_empty() {
+-            continue;
+-        }
++    patterns.candidates().filter(move |(_, pat)| {
+         if pat.starts_with('/') {
+             let pat_lower = pat.to_ascii_lowercase();
+             let reachable = root_lower.is_empty()
+                 || pat_lower.starts_with(&format!("{root_lower}/"))
+                 || pat_lower == root_lower;
+             if !reachable {
+-                continue;
++                return false;
+             }
+         }
+-        if pattern_excluded(pat, ctx, expanded.as_deref()) {
+-            continue;
+-        }
+-        return Some(representative_path(root_trim, pat, ctx.extension_suffixes));
+-    }
+-    None
++        !pattern_excluded(pat, ctx, expanded.as_deref())
++    })
+ }
+ 
+ fn expand_rules(rules: &[SearchGlobRule]) -> Option<Vec<ExpandedRule>> {
+@@ -408,7 +404,8 @@ fn rule_provably_excludes_pattern(
+         return true;
+     }
+     if !pat_clean.contains('/') {
+-        return glob_matches_with_case(&norm, &pat_clean, case_sensitive);
++        let any_depth = norm.strip_prefix("**/").unwrap_or(&norm);
++        return glob_matches_with_case(any_depth, &pat_clean, case_sensitive);
+     }
+     false
+ }
+diff --git a/crates/grdr-core/src/analyze/search_narrow.rs b/crates/grdr-core/src/analyze/search_narrow.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ec9f36e6d6fb0849ca30d1b3d8a4e796d99a4c0
+--- /dev/null
++++ b/crates/grdr-core/src/analyze/search_narrow.rs
+@@ -0,0 +1,189 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Narrows a recursive agent search so it leaves out protected files, instead of asking about it.
++//!
++//! The exclusion globs come from the protected-path catalogue, so there is one list. A search is
++//! narrowed only when the reachability check that decides today's approval prompt finds nothing
++//! left once the exclusions are added.
++
++use std::collections::BTreeSet;
++
++use grdr_model::{ActionAttempt, ActionClass};
++
++use crate::analyze::cmd_cwd::{CwdState, resolve_against_cwds};
++use crate::analyze::pack_lists::{ProtectedPathCatalog, default_protected_path_catalog};
++use crate::analyze::pack_lists_data::PatternKind;
++use crate::analyze::path::{VolumeCase, canonicalize_path_lex};
++use crate::analyze::path_rules::path_within_workspace;
++use crate::analyze::search_glob::{GlobEvalContext, SearchGlobRule, reachable_patterns};
++use crate::analyze::search_scope::{
++    analyze_search_tool_scope_with_rules, decode_ordered_search_rules, os_default_case_sensitive,
++    strip_trailing_wildcard,
++};
++
++/// Attribute the engine sets when the agent's hook dialect can carry a narrowed search back.
++pub const NARROW_CAPABLE_ATTR: &str = "search.narrow";
++/// Attribute on the narrowed attempt: a JSON array of the exclusion globs that were added.
++pub const NARROWED_ATTR: &str = "search.narrowed";
++
++const SEARCH_TOOL_ATTR: &str = "search.tool";
++const SEARCH_RULES_ATTR: &str = "search.rules";
++const SEARCH_HIDDEN_ATTR: &str = "search.hidden";
++const SEARCH_GLOBS_ATTR: &str = "search.globs";
++const SEARCH_EXCLUDES_ATTR: &str = "search.excludes";
++const TOOL_NAME_ATTR: &str = "tool.name";
++const DEFAULT_TOOL_NAME: &str = "search";
++const UNKNOWN_TARGET: &str = "unknown-path";
++const EXCLUDE_ENTRY_PREFIX: char = '-';
++const GLOB_SYNTAX: [char; 7] = ['*', '?', '[', ']', '{', '}', ','];
++
++/// A search attempt rewritten so every protected file is left out of it.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct NarrowedSearch {
++    pub attempt: ActionAttempt,
++    pub excludes: Vec<String>,
++}
++
++/// Returns the narrowed search when the agent can take one back, the search stays inside the
++/// working directory, and the exclusions leave no protected path reachable. `None` keeps the
++/// search on the ordinary approval path.
++#[must_use]
++pub fn narrow_search_attempt(attempt: &ActionAttempt, cwd: Option<&str>) -> Option<NarrowedSearch> {
++    let attrs = &attempt.attributes;
++    let is_set = |key: &str| attrs.get(key).is_some_and(|v| v == "true");
++    if attempt.action_class != ActionClass::FileRead
++        || !is_set(SEARCH_TOOL_ATTR)
++        || !is_set(NARROW_CAPABLE_ATTR)
++        || attrs.contains_key(SEARCH_GLOBS_ATTR)
++        || attrs.contains_key(SEARCH_EXCLUDES_ATTR)
++    {
++        return None;
++    }
++    let cwd = cwd.map(str::trim).filter(|dir| !dir.is_empty())?;
++    let raw_rules: Vec<String> = match attrs.get(SEARCH_RULES_ATTR) {
++        Some(json) => serde_json::from_str(json).ok()?,
++        None => Vec::new(),
++    };
++    let rules = decode_ordered_search_rules(&raw_rules);
++    let include_hidden = is_set(SEARCH_HIDDEN_ATTR);
++    let tool = attrs
++        .get(TOOL_NAME_ATTR)
++        .map(|name| name.trim())
++        .filter(|name| !name.is_empty())
++        .unwrap_or(DEFAULT_TOOL_NAME);
++    let target = attempt.target.trim();
++    let root = if target == UNKNOWN_TARGET { "" } else { target };
++
++    let roots = roots_inside(cwd, root)?;
++    let (probes, unresolved) =
++        analyze_search_tool_scope_with_rules(tool, root, &rules, include_hidden, Some(cwd));
++    if unresolved || probes.is_empty() {
++        return None;
++    }
++
++    let catalog = default_protected_path_catalog().ok()?;
++    let context = GlobEvalContext {
++        include_hidden,
++        last_match_wins: true,
++        case_sensitive: os_default_case_sensitive(),
++        extension_suffixes: &catalog.extension_suffixes,
++        rules: &rules,
++    };
++    let excludes = exclusion_globs(catalog, &roots, &context)?;
++
++    let narrowed_rules: Vec<SearchGlobRule> = rules
++        .iter()
++        .cloned()
++        .chain(excludes.iter().cloned().map(SearchGlobRule::Exclude))
++        .collect();
++    let (left, still_unresolved) = analyze_search_tool_scope_with_rules(
++        tool,
++        root,
++        &narrowed_rules,
++        include_hidden,
++        Some(cwd),
++    );
++    if still_unresolved || !left.is_empty() {
++        return None;
++    }
++
++    let mut entries = raw_rules;
++    entries.extend(
++        excludes
++            .iter()
++            .map(|glob| format!("{EXCLUDE_ENTRY_PREFIX}{glob}")),
++    );
++    let mut narrowed = attempt.clone();
++    narrowed.attributes.insert(
++        SEARCH_RULES_ATTR.to_owned(),
++        serde_json::to_string(&entries).ok()?,
++    );
++    narrowed.attributes.insert(
++        NARROWED_ATTR.to_owned(),
++        serde_json::to_string(&excludes).ok()?,
++    );
++    Some(NarrowedSearch {
++        attempt: narrowed,
++        excludes,
++    })
++}
++
++/// The canonical search roots, or `None` when any of them is unresolved or outside `cwd`.
++fn roots_inside(cwd: &str, root: &str) -> Option<Vec<String>> {
++    let start = CwdState::from_start(Some(cwd));
++    let resolved = if root.is_empty() {
++        start
++    } else {
++        resolve_against_cwds(&start, root)
++    };
++    let CwdState::Known(dirs) = resolved else {
++        return None;
++    };
++    let workdir = canonicalize_path_lex(&strip_trailing_wildcard(cwd));
++    let volume_case = if os_default_case_sensitive() {
++        VolumeCase::CaseSensitive
++    } else {
++        VolumeCase::CaseInsensitive
++    };
++    dirs.iter()
++        .map(|dir| canonicalize_path_lex(&strip_trailing_wildcard(dir)))
++        .map(|dir| path_within_workspace(&dir, &workdir, volume_case).then_some(dir))
++        .collect()
++}
++
++fn exclusion_globs(
++    catalog: &ProtectedPathCatalog,
++    roots: &[String],
++    context: &GlobEvalContext<'_>,
++) -> Option<Vec<String>> {
++    let mut globs = BTreeSet::new();
++    for root in roots {
++        for (_, group) in catalog.search_groups() {
++            for (kind, pattern) in reachable_patterns(root, group, context) {
++                let is_extension = context.extension_suffixes.iter().any(|ext| ext == pattern);
++                globs.insert(exclusion_glob(kind, pattern, is_extension)?);
++            }
++        }
++    }
++    Some(globs.into_iter().collect())
++}
++
++/// The glob that leaves one catalogue pattern out of a search. A pattern that cannot be written as
++/// one plain token (a space, a wildcard or a list separator in it) has no safe glob.
++fn exclusion_glob(kind: PatternKind, pattern: &str, is_extension: bool) -> Option<String> {
++    let name = pattern.trim_matches('/');
++    if name.is_empty() || name.contains(char::is_whitespace) || name.contains(GLOB_SYNTAX) {
++        return None;
++    }
++    if name.starts_with('!') {
++        return None;
++    }
++    let is_folder = pattern.ends_with('/');
++    Some(match kind {
++        _ if is_extension => format!("**/*{name}"),
++        PatternKind::EnvPrefix => format!("**/{name}*"),
++        PatternKind::Contains if !is_folder && !name.contains('/') => format!("**/*{name}*"),
++        _ => format!("**/{name}"),
++    })
++}
+diff --git a/crates/grdr-core/src/analyze/search_scope.rs b/crates/grdr-core/src/analyze/search_scope.rs
+index 66b2a773bfb41139e6879849bb4b7d4880240d13..407dbc7190e38e28694813faed862c3a28ced9a0 100644
+--- a/crates/grdr-core/src/analyze/search_scope.rs
++++ b/crates/grdr-core/src/analyze/search_scope.rs
+@@ -38,7 +38,7 @@ pub(crate) enum SearchExtractOutcome {
+     },
+ }
+ 
+-fn os_default_case_sensitive() -> bool {
++pub(crate) fn os_default_case_sensitive() -> bool {
+     !cfg!(any(windows, target_os = "macos"))
+ }
+ 
+@@ -344,19 +344,7 @@ pub fn analyze_search_scope(
+         extension_suffixes: &catalog.extension_suffixes,
+         rules: &scope.rules,
+     };
+-    let groups = [
+-        (ProtectedPathClass::CredStore, &catalog.cred_store),
+-        (ProtectedPathClass::PrivateKey, &catalog.private_key),
+-        (ProtectedPathClass::AgentControl, &catalog.agent_control),
+-        (ProtectedPathClass::GrdrControl, &catalog.grdr_control),
+-        (
+-            ProtectedPathClass::MonitoringConfig,
+-            &catalog.monitoring_config,
+-        ),
+-        (ProtectedPathClass::AgentStore, &catalog.agent_store),
+-        (ProtectedPathClass::BrowserStore, &catalog.browser_store),
+-        (ProtectedPathClass::Autorun, &catalog.autorun),
+-    ];
++    let groups = catalog.search_groups();
+     let mut probes = Vec::new();
+     for (class, rules) in groups {
+         if let Some(rep) = first_reachable_probe(&root, rules, &ctx)
+@@ -458,7 +446,7 @@ fn classify_flag_value(
+     }
+ }
+ 
+-fn strip_trailing_wildcard(raw: &str) -> String {
++pub(crate) fn strip_trailing_wildcard(raw: &str) -> String {
+     let mut s = raw.trim().replace('\\', "/");
+     while let Some(prefix) = s.strip_suffix("/*").or_else(|| s.strip_suffix("/**")) {
+         s = prefix.to_owned();
+diff --git a/crates/grdr-core/src/policy/engine_eval.rs b/crates/grdr-core/src/policy/engine_eval.rs
+index 91883443a61164117e1c54c4c6d6b5c025f316d2..729f1491df1603839459599abaaddd02f7117c36 100644
+--- a/crates/grdr-core/src/policy/engine_eval.rs
++++ b/crates/grdr-core/src/policy/engine_eval.rs
+@@ -17,6 +17,9 @@ use super::request::{RequestBuildOptions, SessionFreezeState, build_cedar_reques
+ use super::session_eval::merge_cedar_with_session;
+ use super::verdict::{VerdictEvalConfig, resolve_verdict};
+ use crate::analyze::classify_attempt_with_cwd;
++use crate::analyze::search_narrow::narrow_search_attempt;
++
++const NARROWED_REASON: &str = "Search narrowed to leave out protected files.";
+ 
+ impl Engine {
+     pub(crate) fn step_evaluate(
+@@ -225,7 +228,10 @@ impl Engine {
+         let bundle_ref = eval_bundle.as_ref().unwrap_or(&self.compiled);
+         let caps = control_point_caps(attempt.control_point, hold);
+ 
+-        let mut working_attempt = attempt.clone();
++        let narrowing = narrow_search_attempt(&attempt, options.cwd.as_deref());
++        let mut working_attempt = narrowing
++            .as_ref()
++            .map_or_else(|| attempt.clone(), |narrowed| narrowed.attempt.clone());
+         let mut modify_attempts: u8 = 0;
+         let mut first_modify_out: Option<super::verdict::VerdictEvalOutput> = None;
+         let resolved = loop {
+@@ -372,12 +378,13 @@ impl Engine {
+                 now.as_millisecond(),
+             );
+         }
++        let narrowed = narrowing.filter(|_| resolved.verdict == Verdict::Allow);
+         if !options.dry_run {
+             self.record_session_outcome(
+                 &state_key,
+                 lineage.immediate_parent_scoped.as_deref(),
+                 lineage.root_scoped.as_deref(),
+-                &attempt,
++                narrowed.as_ref().map_or(&attempt, |n| &n.attempt),
+                 options.cwd.as_deref(),
+                 options.content_sha256.as_deref(),
+                 resolved.verdict,
+@@ -393,8 +400,11 @@ impl Engine {
+                 next
+             })
+         } else {
+-            None
++            narrowed.as_ref().map(|n| n.attempt.clone())
+         };
++        if narrowed.is_some() && resolved.reason.is_empty() {
++            resolved.reason = NARROWED_REASON.into();
++        }
+ 
+         let receipt = build_receipt(
+             &attempt,
+@@ -422,6 +432,7 @@ impl Engine {
+             && resolved.consumed_grant_ids.is_empty()
+             && !has_extra_obligations
+             && !resolved.hit_session_rule
++            && narrowed.is_none()
+             && !session_has_active_state
+             && !merged.matched_session_rule
+             && !ks_active;
+diff --git a/crates/grdr-core/tests/search_narrowing.rs b/crates/grdr-core/tests/search_narrowing.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..afa6615d9dc18b274c9c28a5bd548775bf4f1d00
+--- /dev/null
++++ b/crates/grdr-core/tests/search_narrowing.rs
+@@ -0,0 +1,250 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! A broad agent search is narrowed to leave out protected files when the agent can take the
++//! rewrite back, and asks as before when it cannot be narrowed safely.
++
++use grdr_core::analyze::classify_attempt_with_cwd;
++use grdr_core::analyze::search_narrow::{
++    NARROW_CAPABLE_ATTR, NARROWED_ATTR, narrow_search_attempt,
++};
++use grdr_core::policy::{
++    CryptoEntropy, Engine, EngineInput, EngineOutput, RequestBuildOptions, VerifiedBundle,
++    canonical_essentials_pack,
++};
++use grdr_model::{
++    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, InstallProfile, Verdict,
++};
++use jiff::Timestamp;
++
++const REPO: &str = "/work/repo";
++
++fn test_engine() -> Engine {
++    let packs = vec![canonical_essentials_pack().expect("canonical essentials")];
++    let hash = VerifiedBundle::compute_bundle_hash(
++        &packs,
++        &[],
++        IdentityMode::Named,
++        InstallProfile::User,
++        false,
++        ApprovalGrade::G2,
++    );
++    let bundle = VerifiedBundle::new_verified(
++        "test-529".into(),
++        hash,
++        "1".into(),
++        packs,
++        Vec::new(),
++        IdentityMode::Named,
++        InstallProfile::User,
++        false,
++        ApprovalGrade::G2,
++        Vec::new(),
++    )
++    .expect("verified bundle");
++    Engine::load(bundle, [9u8; 32], Timestamp::UNIX_EPOCH).expect("engine")
++}
++
++fn search(id: &str, target: &str, narrowable: bool, rules: Option<&str>) -> ActionAttempt {
++    let mut attempt = ActionAttempt {
++        id: id.into(),
++        session_id: "sess-529".into(),
++        device_id: "dev-529".into(),
++        device_name: "host".into(),
++        agent_name: "claude-code".into(),
++        action_class: ActionClass::FileRead,
++        control_point: ControlPoint::Hook,
++        target: target.into(),
++        summary: "Grep".into(),
++        timestamp: Timestamp::UNIX_EPOCH,
++        ..ActionAttempt::default()
++    };
++    let attrs = &mut attempt.attributes;
++    attrs.insert("search.tool".into(), "true".into());
++    attrs.insert("tool.name".into(), "Grep".into());
++    if narrowable {
++        attrs.insert(NARROW_CAPABLE_ATTR.into(), "true".into());
++    }
++    if let Some(rules) = rules {
++        attrs.insert("search.rules".into(), rules.into());
++    }
++    attempt
++}
++
++fn evaluate(
++    engine: &mut Engine,
++    attempt: ActionAttempt,
++    cwd: Option<&str>,
++) -> (Verdict, Option<ActionAttempt>) {
++    let options = RequestBuildOptions {
++        cwd: cwd.map(str::to_owned),
++        ..RequestBuildOptions::default()
++    };
++    let mut entropy = CryptoEntropy;
++    let output = engine
++        .step(
++            EngineInput::Evaluate {
++                attempt,
++                options: Box::new(options),
++                host_deadline_ms: None,
++            },
++            &mut entropy,
++            Timestamp::UNIX_EPOCH,
++        )
++        .expect("evaluate");
++    match output {
++        EngineOutput::Evaluated {
++            receipt,
++            modified_attempt,
++            ..
++        } => (receipt.verdict, modified_attempt),
++        other => panic!("unexpected engine output: {other:?}"),
++    }
++}
++
++#[test]
++fn a_narrowable_broad_search_is_allowed_with_a_modified_input() {
++    let mut engine = test_engine();
++    let (verdict, modified) = evaluate(
++        &mut engine,
++        search("narrow-1", REPO, true, None),
++        Some(REPO),
++    );
++    assert_eq!(verdict, Verdict::Allow);
++    let modified = modified.expect("a narrowed search comes back as the modified attempt");
++    let added: Vec<String> = serde_json::from_str(
++        modified
++            .attributes
++            .get(NARROWED_ATTR)
++            .expect("added exclusions"),
++    )
++    .expect("exclusions are a JSON array");
++    assert!(!added.is_empty());
++    assert!(
++        added.iter().all(|glob| glob.starts_with("**/")),
++        "{added:?}"
++    );
++    let analysis = classify_attempt_with_cwd(&modified, Some(REPO));
++    assert!(
++        analysis.secondary_actions.is_empty(),
++        "the narrowed search must reach no protected path: {:?}",
++        analysis.secondary_actions
++    );
++}
++
++#[test]
++fn a_search_that_cannot_be_narrowed_still_asks() {
++    let mut engine = test_engine();
++    let ask = |engine: &mut Engine, id: &str, attempt: ActionAttempt, cwd: Option<&str>| {
++        let (verdict, modified) = evaluate(engine, attempt, cwd);
++        assert!(modified.is_none(), "{id} must not be rewritten");
++        verdict
++    };
++    assert_eq!(
++        ask(
++            &mut engine,
++            "agent-cannot",
++            search("n-1", REPO, false, None),
++            Some(REPO)
++        ),
++        Verdict::StepUp,
++        "an agent that cannot take a rewrite back keeps asking"
++    );
++    assert_eq!(
++        ask(
++            &mut engine,
++            "no-cwd",
++            search("n-2", "unknown-path", true, None),
++            None
++        ),
++        Verdict::StepUp,
++        "a search with no known working folder keeps asking"
++    );
++    assert_eq!(
++        ask(
++            &mut engine,
++            "outside-cwd",
++            search("n-3", "/etc", true, None),
++            Some(REPO)
++        ),
++        Verdict::StepUp,
++        "a folder outside the working folder keeps asking"
++    );
++    assert_eq!(
++        ask(
++            &mut engine,
++            "above-cwd",
++            search("n-4", "/work", true, None),
++            Some(REPO)
++        ),
++        Verdict::StepUp,
++        "a folder above the working folder keeps asking"
++    );
++    assert_eq!(
++        ask(
++            &mut engine,
++            "protected-root",
++            search("n-5", "/work/repo/.ssh", true, None),
++            Some(REPO)
++        ),
++        Verdict::StepUp,
++        "a search rooted in a protected folder keeps asking"
++    );
++}
++
++#[test]
++fn a_search_that_reaches_nothing_protected_is_not_rewritten() {
++    let mut engine = test_engine();
++    let attempt = search("narrow-rs", REPO, true, Some(r#"["+*.rs"]"#));
++    let (verdict, modified) = evaluate(&mut engine, attempt, Some(REPO));
++    assert_eq!(verdict, Verdict::Allow);
++    assert!(modified.is_none());
++}
++
++#[test]
++fn narrowing_keeps_the_agents_own_filter_and_puts_exclusions_last() {
++    let attempt = search("narrow-keep", REPO, true, Some(r#"["+*.{rs,pem}"]"#));
++    let narrowed = narrow_search_attempt(&attempt, Some(REPO)).expect("narrowable");
++    let rules: Vec<String> = serde_json::from_str(
++        narrowed
++            .attempt
++            .attributes
++            .get("search.rules")
++            .expect("rules"),
++    )
++    .expect("rules are a JSON array");
++    assert_eq!(rules.first().map(String::as_str), Some("+*.{rs,pem}"));
++    let added = rules.get(1..).expect("exclusions follow the filter");
++    assert_eq!(added.len(), narrowed.excludes.len());
++    assert!(
++        added.iter().all(|rule| rule.starts_with("-**/")),
++        "{added:?}"
++    );
++    assert!(
++        narrowed.excludes.iter().any(|glob| glob.ends_with(".pem")),
++        "{:?}",
++        narrowed.excludes
++    );
++}
++
++#[test]
++fn a_forwarded_narrowed_marker_is_never_trusted() {
++    let mut attempt = search("forged", "unknown-path", false, None);
++    attempt
++        .attributes
++        .insert(NARROWED_ATTR.into(), r#"["**/x"]"#.into());
++    assert!(narrow_search_attempt(&attempt, Some(REPO)).is_none());
++}
++
++#[test]
++fn narrowed_outcomes_are_not_served_from_the_verdict_cache() {
++    let mut engine = test_engine();
++    for id in ["cache-1", "cache-2"] {
++        let (verdict, modified) = evaluate(&mut engine, search(id, REPO, true, None), Some(REPO));
++        assert_eq!(verdict, Verdict::Allow, "{id}");
++        assert!(
++            modified.is_some(),
++            "{id} must be narrowed again, not replayed unmodified"
++        );
++    }
++}
+diff --git a/crates/grdr-hook-capture/README.md b/crates/grdr-hook-capture/README.md
+index e1e294cbc0e841407ee1299c283f848e6cbdd66c..a29bf441ef965e5141afa7014ed251d831628e1e 100644
+--- a/crates/grdr-hook-capture/README.md
++++ b/crates/grdr-hook-capture/README.md
+@@ -19,6 +19,8 @@ Capture-only AI coding agent hook payload parser, dialect detector, event classi
+ 
+ Every observation keeps raw unredacted content fields; P8 redaction and capture-level filtering run once downstream in [`grdr-model`](../grdr-model/). `observe_response(dialect)` returns the agent's catalogue `NativeResponse` (`stdout` body and `exit_code`) and never renders allow or deny.
+ 
++Each agent entry's `hook.narrow_search` reaches the dialect table as `HookDialect::narrow_search()`, and `rewrite_tool_input_field` rewrites one string field of the raw `tool_input` object and returns the whole object, which is what an agent's modify field takes back. It never rewrites a payload it cannot read in full.
++
+ ## Bounds and security guarantees
+ 
+ All bounds load from [`contracts/limits.toml`](../../contracts/limits.toml) via `grdr-schema`:
+diff --git a/crates/grdr-hook-capture/src/classify.rs b/crates/grdr-hook-capture/src/classify.rs
+index eba8d5b80074383be7c690bdffcfcbed0e3f6e04..d0b7bbd9662ef141954d068c22abe068eea0a00f 100644
+--- a/crates/grdr-hook-capture/src/classify.rs
++++ b/crates/grdr-hook-capture/src/classify.rs
+@@ -8,7 +8,8 @@
+ use grdr_model::ActionClass;
+ 
+ use crate::dialect_pack::{
+-    AUTO_AGENT, BlockSignal, DialectRegistry, DialectSpec, NativeResponse, ResponseEnvelope,
++    AUTO_AGENT, BlockSignal, DialectRegistry, DialectSpec, NarrowSpec, NativeResponse,
++    ResponseEnvelope,
+ };
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -80,6 +81,12 @@ impl HookDialect {
+         self.0.modify_field
+     }
+ 
++    /// How this agent takes a narrowed search back, when it does.
++    #[must_use]
++    pub const fn narrow_search(self) -> Option<NarrowSpec> {
++        self.0.narrow_search
++    }
++
+     #[must_use]
+     pub const fn response_format(self) -> ResponseEnvelope {
+         self.0.response_format
+diff --git a/crates/grdr-hook-capture/src/dialect_pack.rs b/crates/grdr-hook-capture/src/dialect_pack.rs
+index cb81f3bfe1e089c83d13c71f43ddc0706c4f848a..29a78afd1bf4736401f9904100e5a840f2d1f604 100644
+--- a/crates/grdr-hook-capture/src/dialect_pack.rs
++++ b/crates/grdr-hook-capture/src/dialect_pack.rs
+@@ -29,6 +29,22 @@ pub struct NativeResponse {
+     pub exit_code: i32,
+ }
+ 
++/// A search tool whose filter the agent lets a hook rewrite: the tool and its input field.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct NarrowToolSpec {
++    pub tool: &'static str,
++    pub field: &'static str,
++}
++
++/// How an agent takes a narrowed search back: the tools it can rewrite and how an exclusion is
++/// spelt in the filter field.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct NarrowSpec {
++    pub tools: &'static [NarrowToolSpec],
++    pub exclude_prefix: &'static str,
++    pub separator: &'static str,
++}
++
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct DialectSpec {
+     pub id: &'static str,
+@@ -42,6 +58,7 @@ pub struct DialectSpec {
+     pub block_signal: BlockSignal,
+     pub observe_response: NativeResponse,
+     pub modify_field: &'static str,
++    pub narrow_search: Option<NarrowSpec>,
+     pub default_event: &'static str,
+ }
+ 
+@@ -115,6 +132,18 @@ static EMBEDDED_REGISTRY: DialectRegistry = DialectRegistry {
+     unformatted_supported_events: UNFORMATTED_SUPPORTED_EVENTS,
+ };
+ 
++impl NarrowSpec {
++    /// The input field that holds the filter of `tool`, when this agent can rewrite that tool.
++    #[must_use]
++    pub fn field_for(&self, tool: &str) -> Option<&'static str> {
++        let tool = tool.trim();
++        self.tools
++            .iter()
++            .find(|spec| spec.tool.eq_ignore_ascii_case(tool))
++            .map(|spec| spec.field)
++    }
++}
++
+ impl DialectSpec {
+     fn answers_to(&self, needle: &str) -> bool {
+         self.id.eq_ignore_ascii_case(needle)
+@@ -155,6 +184,15 @@ impl DialectRegistry {
+         })
+     }
+ 
++    /// The payload root keys that hold the tool's input object.
++    #[must_use]
++    pub fn tool_input_root_keys(&self) -> &'static [&'static str] {
++        self.fields
++            .iter()
++            .find(|spec| spec.slot == FieldSlot::ToolInput)
++            .map_or(&[], |spec| spec.root)
++    }
++
+     /// Whether `key` is a session key only some dialects use, which hints at the dialect.
+     #[must_use]
+     pub fn is_dialect_session_key(&self, key: &str) -> bool {
+@@ -246,6 +284,7 @@ mod tests {
+                     exit_code: 0,
+                 },
+                 modify_field: "",
++                narrow_search: None,
+                 default_event: "PreToolUse",
+             },
+             DialectSpec {
+@@ -263,6 +302,7 @@ mod tests {
+                     exit_code: 0,
+                 },
+                 modify_field: "",
++                narrow_search: None,
+                 default_event: "PreToolUse",
+             },
+         ];
+diff --git a/crates/grdr-hook-capture/src/json_scan.rs b/crates/grdr-hook-capture/src/json_scan.rs
+index 33c7987a9d6752fd77502b4446f9c9e040c37493..df40cde713f72392705e5ccaf1417c072609b92f 100644
+--- a/crates/grdr-hook-capture/src/json_scan.rs
++++ b/crates/grdr-hook-capture/src/json_scan.rs
+@@ -54,6 +54,10 @@ fn embedded_hook_limits() -> Result<HookLimits, HookCodecError> {
+     }
+ }
+ 
++pub(crate) fn json_max_depth() -> Result<usize, HookCodecError> {
++    embedded_hook_limits().map(|limits| limits.json_max_depth)
++}
++
+ #[must_use]
+ pub fn max_hook_stdin_bytes() -> usize {
+     embedded_hook_limits().map_or(MAX_HOOK_STDIN_BYTES, |limits| limits.max_frame_bytes)
+diff --git a/crates/grdr-hook-capture/src/lib.rs b/crates/grdr-hook-capture/src/lib.rs
+index 500c75946c1840a34d1e4edbe7286bbb99c8f0d0..2d5e47ba121e2b8f6358a410a33095b70118c12d 100644
+--- a/crates/grdr-hook-capture/src/lib.rs
++++ b/crates/grdr-hook-capture/src/lib.rs
+@@ -13,15 +13,18 @@ mod json_fields;
+ pub mod json_lexer;
+ pub mod json_scan;
+ pub mod observation;
++mod tool_input_rewrite;
+ 
+ pub use classify::{
+     AgentSelection, HookDialect, ToolPhase, classify_action, classify_tool_phase, infer_dialect,
+     infer_dialect_with_session_key, is_shell_tool, is_skill_tool, observe_response,
+ };
+ pub use dialect_pack::{
+-    AUTO_AGENT, BlockSignal, DialectRegistry, NativeResponse, ResponseEnvelope,
++    AUTO_AGENT, BlockSignal, DialectRegistry, NarrowSpec, NarrowToolSpec, NativeResponse,
++    ResponseEnvelope,
+ };
+ pub use json_scan::{
+     MAX_HOOK_STDIN_BYTES, MAX_RAW_PAYLOAD_STORE_BYTES, capture_hook, max_hook_stdin_bytes,
+ };
+ pub use observation::{HookCodecError, HookObservation};
++pub use tool_input_rewrite::{escape_json, rewrite_tool_input_field};
+diff --git a/crates/grdr-hook-capture/src/tool_input_rewrite.rs b/crates/grdr-hook-capture/src/tool_input_rewrite.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ec565fde9f7a12ef05fcf578e8ad5166de09809
+--- /dev/null
++++ b/crates/grdr-hook-capture/src/tool_input_rewrite.rs
+@@ -0,0 +1,251 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! Rewrites one string field of a hook payload's tool input object without `serde_json`, and
++//! returns the whole object: agents that take a rewrite back replace the tool's input with it.
++
++use std::fmt::Write as _;
++
++use crate::dialect_pack::DialectRegistry;
++use crate::json_lexer::JsonScanner;
++use crate::json_scan::{HookCodecError, json_max_depth};
++
++fn malformed(detail: &str) -> HookCodecError {
++    HookCodecError::MalformedJson {
++        detail: detail.to_owned(),
++    }
++}
++
++/// Escapes `raw` for use inside a JSON string.
++#[must_use]
++pub fn escape_json(raw: &str) -> String {
++    let mut out = String::with_capacity(raw.len());
++    for ch in raw.chars() {
++        match ch {
++            '"' => out.push_str("\\\""),
++            '\\' => out.push_str("\\\\"),
++            '\n' => out.push_str("\\n"),
++            '\r' => out.push_str("\\r"),
++            '\t' => out.push_str("\\t"),
++            c if c.is_control() => {
++                let _ = write!(out, "\\u{:04x}", c as u32);
++            }
++            c => out.push(c),
++        }
++    }
++    out
++}
++
++/// The payload's tool input object with `field` set to `compose(current value)`, or `None` when
++/// the payload has no tool input object, repeats the field, holds it as something other than a
++/// string, or is not whole JSON (a payload cut at the capture bound cannot be rewritten).
++#[must_use]
++pub fn rewrite_tool_input_field(
++    raw: &str,
++    field: &str,
++    compose: impl FnOnce(Option<&str>) -> String,
++) -> Option<String> {
++    let max_depth = json_max_depth().ok()?;
++    let input_keys = DialectRegistry::embedded().tool_input_root_keys();
++    let mut scanner = JsonScanner::new(raw.as_bytes());
++    scanner.skip_ws();
++    if scanner.next_byte()? != b'{' {
++        return None;
++    }
++    loop {
++        scanner.skip_ws();
++        if scanner.peek()? == b'}' {
++            return None;
++        }
++        let key = scanner.read_string().ok()?;
++        expect(&mut scanner, b':').ok()?;
++        scanner.skip_ws();
++        if input_keys.contains(&key.as_str()) && scanner.peek()? == b'{' {
++            return rewrite_object(&mut scanner, raw, field, compose, max_depth);
++        }
++        skip_value(&mut scanner, max_depth).ok()?;
++        scanner.skip_ws();
++        match scanner.next_byte()? {
++            b',' => {}
++            _ => return None,
++        }
++    }
++}
++
++fn rewrite_object(
++    scanner: &mut JsonScanner<'_>,
++    raw: &str,
++    field: &str,
++    compose: impl FnOnce(Option<&str>) -> String,
++    max_depth: usize,
++) -> Option<String> {
++    let start = scanner.pos();
++    scanner.advance(1);
++    let mut value_span: Option<(usize, usize)> = None;
++    let mut current: Option<String> = None;
++    let mut has_members = false;
++    loop {
++        scanner.skip_ws();
++        if scanner.peek()? == b'}' {
++            scanner.advance(1);
++            break;
++        }
++        has_members = true;
++        let key = scanner.read_string().ok()?;
++        expect(scanner, b':').ok()?;
++        scanner.skip_ws();
++        if key == field {
++            if value_span.is_some() || scanner.peek()? != b'"' {
++                return None;
++            }
++            let value_start = scanner.pos();
++            current = Some(scanner.read_string().ok()?);
++            value_span = Some((value_start, scanner.pos()));
++        } else {
++            skip_value(scanner, max_depth).ok()?;
++        }
++        scanner.skip_ws();
++        match scanner.next_byte()? {
++            b',' => {}
++            b'}' => break,
++            _ => return None,
++        }
++    }
++    let end = scanner.pos();
++    let quoted = format!("\"{}\"", escape_json(&compose(current.as_deref())));
++    let object = raw.get(start..end)?;
++    Some(match value_span {
++        Some((from, to)) => {
++            let head = raw.get(start..from)?;
++            let tail = raw.get(to..end)?;
++            format!("{head}{quoted}{tail}")
++        }
++        None => {
++            let body = object.strip_suffix('}')?.trim_end();
++            let separator = if has_members { "," } else { "" };
++            format!("{body}{separator}\"{}\":{quoted}}}", escape_json(field))
++        }
++    })
++}
++
++fn expect(scanner: &mut JsonScanner<'_>, want: u8) -> Result<(), HookCodecError> {
++    scanner.skip_ws();
++    if scanner.next_byte() == Some(want) {
++        Ok(())
++    } else {
++        Err(malformed("unexpected character"))
++    }
++}
++
++fn skip_value(scanner: &mut JsonScanner<'_>, depth_left: usize) -> Result<(), HookCodecError> {
++    scanner.skip_ws();
++    match scanner.peek() {
++        Some(b'"') => scanner.read_string().map(drop),
++        Some(b'{') => skip_container(scanner, b'}', depth_left, true),
++        Some(b'[') => skip_container(scanner, b']', depth_left, false),
++        Some(b't' | b'f' | b'n') => scanner.skip_keyword(),
++        Some(_) => scanner.skip_number(),
++        None => Err(malformed("unexpected end of payload")),
++    }
++}
++
++fn skip_container(
++    scanner: &mut JsonScanner<'_>,
++    close: u8,
++    depth_left: usize,
++    keyed: bool,
++) -> Result<(), HookCodecError> {
++    let inner = depth_left
++        .checked_sub(1)
++        .ok_or_else(|| malformed("nesting is too deep"))?;
++    scanner.advance(1);
++    scanner.skip_ws();
++    if scanner.peek() == Some(close) {
++        scanner.advance(1);
++        return Ok(());
++    }
++    loop {
++        if keyed {
++            scanner.skip_ws();
++            scanner.read_string()?;
++            expect(scanner, b':')?;
++        }
++        skip_value(scanner, inner)?;
++        scanner.skip_ws();
++        match scanner.next_byte() {
++            Some(b',') => {}
++            Some(byte) if byte == close => return Ok(()),
++            _ => return Err(malformed("unexpected character")),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn append(field: &'static str) -> impl FnOnce(Option<&str>) -> String {
++        move |current| format!("{}+{field}", current.unwrap_or_default())
++    }
++
++    #[test]
++    fn replaces_the_field_and_keeps_every_other_input() {
++        let raw = r#"{"session_id":"s","tool_name":"Grep","tool_input":{"pattern":"a\"b","glob":"*.rs","-i":true,"path":"src"}}"#;
++        let rewritten = rewrite_tool_input_field(raw, "glob", append("x"));
++        assert_eq!(
++            rewritten.as_deref(),
++            Some(r#"{"pattern":"a\"b","glob":"*.rs+x","-i":true,"path":"src"}"#)
++        );
++    }
++
++    #[test]
++    fn adds_the_field_when_the_input_lacks_it() {
++        let raw = r#"{"tool_name":"Grep","tool_input":{"pattern":"p"}}"#;
++        assert_eq!(
++            rewrite_tool_input_field(raw, "glob", append("x")).as_deref(),
++            Some(r#"{"pattern":"p","glob":"+x"}"#)
++        );
++        let empty = r#"{"tool_input":{ }}"#;
++        assert_eq!(
++            rewrite_tool_input_field(empty, "glob", append("x")).as_deref(),
++            Some(r#"{"glob":"+x"}"#)
++        );
++    }
++
++    #[test]
++    fn escapes_the_composed_value() {
++        let raw = r#"{"tool_input":{"glob":"a"}}"#;
++        let rewritten = rewrite_tool_input_field(raw, "glob", |_| "q\"\\".to_owned());
++        assert_eq!(rewritten.as_deref(), Some(r#"{"glob":"q\"\\"}"#));
++    }
++
++    #[test]
++    fn refuses_payloads_it_cannot_rewrite_whole() {
++        let cases = [
++            r#"{"tool_name":"Grep"}"#,
++            r#"{"tool_input":"{\"glob\":\"a\"}"}"#,
++            r#"{"tool_input":{"glob":["a"]}}"#,
++            r#"{"tool_input":{"glob":"a","glob":"b"}}"#,
++            r#"{"tool_input":{"glob":"a""#,
++            r#"[]"#,
++            "",
++        ];
++        for raw in cases {
++            assert_eq!(
++                rewrite_tool_input_field(raw, "glob", append("x")),
++                None,
++                "{raw}"
++            );
++        }
++    }
++
++    #[test]
++    fn skips_nested_values_before_the_tool_input() {
++        let raw = r#"{"meta":{"a":[1,2.5e3,{"b":null}],"c":false},"tool_input":{"glob":"g"}}"#;
++        assert_eq!(
++            rewrite_tool_input_field(raw, "glob", append("x")).as_deref(),
++            Some(r#"{"glob":"g+x"}"#)
++        );
++    }
++}
+diff --git a/crates/grdr-hook-capture/tests/narrow_search_tests.rs b/crates/grdr-hook-capture/tests/narrow_search_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..52063806486f9c577c8e4e6df39f4c1154bf8139
+--- /dev/null
++++ b/crates/grdr-hook-capture/tests/narrow_search_tests.rs
+@@ -0,0 +1,59 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The generated dialect table lists, per agent, the search tools a hook may rewrite and how an
++//! exclusion is spelt; an agent without a rewrite field lists none.
++
++use grdr_hook_capture::{DialectRegistry, HookDialect, rewrite_tool_input_field};
++
++#[test]
++fn a_dialect_with_a_rewrite_field_lists_its_narrowable_tools_and_exclusion_syntax() {
++    let claude = HookDialect::from_cli_name("claude").expect("claude-code is declared");
++    assert_eq!(claude.modify_field(), "updatedInput");
++    let narrow = claude
++        .narrow_search()
++        .expect("claude-code narrows searches");
++    assert_eq!(narrow.exclude_prefix, "!");
++    assert_eq!(narrow.separator, " ");
++    let tools: Vec<(&str, &str)> = narrow.tools.iter().map(|t| (t.tool, t.field)).collect();
++    assert_eq!(tools, [("Grep", "glob")]);
++    assert_eq!(narrow.field_for("grep"), Some("glob"));
++    assert_eq!(narrow.field_for("Bash"), None);
++}
++
++#[test]
++fn a_dialect_without_the_declaration_lists_no_narrowable_tool() {
++    let cursor = HookDialect::from_cli_name("cursor").expect("cursor is declared");
++    assert!(!cursor.modify_field().is_empty());
++    assert!(cursor.narrow_search().is_none());
++    for dialect in DialectRegistry::embedded().dialects {
++        if dialect.narrow_search.is_some() {
++            assert!(
++                !dialect.modify_field.is_empty(),
++                "{} narrows searches without a rewrite field",
++                dialect.id
++            );
++        }
++    }
++}
++
++#[test]
++fn a_claude_code_grep_payload_is_rewritten_through_its_declared_field() {
++    let claude = HookDialect::from_cli_name("claude").expect("claude-code is declared");
++    let narrow = claude
++        .narrow_search()
++        .expect("claude-code narrows searches");
++    let field = narrow.field_for("Grep").expect("Grep is narrowable");
++    let raw = r#"{"hook_event_name":"PreToolUse","tool_name":"Grep","tool_input":{"pattern":"token","glob":"*.rs"}}"#;
++    let rewritten = rewrite_tool_input_field(raw, field, |current| {
++        format!(
++            "{} {}**/.ssh",
++            current.unwrap_or_default(),
++            narrow.exclude_prefix
++        )
++    });
++    assert_eq!(
++        rewritten.as_deref(),
++        Some(r#"{"pattern":"token","glob":"*.rs !**/.ssh"}"#)
++    );
++}
+diff --git a/crates/grdr-hook-capture/tests/table_drift_tests.rs b/crates/grdr-hook-capture/tests/table_drift_tests.rs
+index 2bfa2661cee8e2dd75d410aabb80b3e2386b9f66..308454792f2e885c4f513aebe129f283fca8bd20 100644
+--- a/crates/grdr-hook-capture/tests/table_drift_tests.rs
++++ b/crates/grdr-hook-capture/tests/table_drift_tests.rs
+@@ -146,6 +146,28 @@ fn render(table: &HookDialectTable) -> Result<String, std::fmt::Error> {
+             d.observe_response.stdout, d.observe_response.exit_code
+         )?;
+         writeln!(code, "        modify_field: {:?},", d.modify_field)?;
++        match &d.narrow_search {
++            None => writeln!(code, "        narrow_search: None,")?,
++            Some(narrow) => {
++                writeln!(code, "        narrow_search: Some(NarrowSpec {{")?;
++                writeln!(code, "            tools: &[")?;
++                for t in &narrow.tools {
++                    writeln!(
++                        code,
++                        "                NarrowToolSpec {{ tool: {:?}, field: {:?} }},",
++                        t.tool, t.field
++                    )?;
++                }
++                writeln!(code, "            ],")?;
++                writeln!(
++                    code,
++                    "            exclude_prefix: {:?},",
++                    narrow.exclude_prefix
++                )?;
++                writeln!(code, "            separator: {:?},", narrow.separator)?;
++                writeln!(code, "        }}),")?;
++            }
++        }
+         writeln!(code, "        default_event: {:?},", d.default_event)?;
+         writeln!(code, "    }},")?;
+     }
+diff --git a/crates/grdr-wire/src/messages.rs b/crates/grdr-wire/src/messages.rs
+index 15377aaea7b0defbd4a5a6d0317eddb5c7d8cc66..e51d531be4f56d2dfc6f555e6ee8fa62c703bed8 100644
+--- a/crates/grdr-wire/src/messages.rs
++++ b/crates/grdr-wire/src/messages.rs
+@@ -169,6 +169,8 @@ pub struct CreditGrantFrame {
+ pub const MAX_SEARCH_RULES: usize = 64;
+ /// Maximum byte length of a single encoded search rule entry.
+ pub const MAX_SEARCH_RULE_BYTES: usize = 1024;
++/// Prefix of a verdict label that carries one exclusion glob the engine narrowed a search by.
++pub const SEARCH_EXCLUDE_LABEL: &str = "search_exclude:";
+ 
+ #[derive(Clone, PartialEq, Eq, prost::Message)]
+ pub struct DecideRequestFrame {
+diff --git a/docs/product/reference/_generated/error-codes.md b/docs/product/reference/_generated/error-codes.md
+index 2ac8772c70cdb57d983523dd4a73a17b90b34551..661030e07c0f1949211f3bb0cf8f03267a595226 100644
+--- a/docs/product/reference/_generated/error-codes.md
++++ b/docs/product/reference/_generated/error-codes.md
+@@ -19,7 +19,7 @@ title: Registered Error Codes
+ 
+ # Registered Error Codes (`contracts/codes/registry.toml`)
+ 
+-Generated automatically from `contracts/codes/registry.toml` (823 registered codes).
++Generated automatically from `contracts/codes/registry.toml` (825 registered codes).
+ 
+ | Code | Owner Crate | Source File |
+ | --- | --- | --- |
+@@ -396,6 +396,7 @@ Generated automatically from `contracts/codes/registry.toml` (823 registered cod
+ | `GRDR-HOOK-0009` | `grdr-hook` | `programs/grdr-hook/benches/hook_lookup.rs` |
+ | `GRDR-HOOK-0010` | `grdr-hook` | `programs/grdr-hook/src/native_allowlist.rs` |
+ | `GRDR-HOOK-0011` | `grdr-hook` | `programs/grdr-hook/src/native_messaging.rs` |
++| `GRDR-HOOK-0012` | `grdr-hook` | `programs/grdr-hook/src/narrow.rs` |
+ | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+ | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+ | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+diff --git a/packs/catalogue/README.md b/packs/catalogue/README.md
+index 9613cf14fc7239ade79465a4eef6d96c9ada7e8f..c330d1575ed04f99b1bc77c0b9a696eb688a8b59 100644
+--- a/packs/catalogue/README.md
++++ b/packs/catalogue/README.md
+@@ -4,7 +4,7 @@ The list of AI agents Guardrails knows about, written as data. Each agent is des
+ 
+ ## What it contains
+ 
+-- `agents/<id>.yaml`: one file per agent. Each gives the id and aliases, name, vendor, support tier (`tier1` or `tier2`), icon, macOS sandbox choice, the surfaces it runs on (CLI, IDE extension and so on), the action classes it can declare, how Guardrails controls it (`hook-shim`, `mcp-broker` or `provider-proxy`), where to find it (program names, npm and PyPI packages, VS Code extensions, settings folders), per-host attribution scope (`per-action` or `instance-level` by operating system for shared hosts), and its hook: where it is installed and, through `response_format`, `modify_field`, `default_event` and the hints, how its hook call is read and answered. An agent with a native hook but no `response_format` is refused by `grdr hook install` rather than answered in another agent's format. `install_layout` says where the agent loads its hook from: `json-file` (the default, entries merged into one JSON hooks file), `per-event-executable` (one executable per event in a folder, as Cline loads them) or `plugin-module` (one plugin script, as opencode loads it); the last two name the script they write in `script`. `block_signal` says how the agent learns an action is blocked: `exit-code` (the default, exit status 2) or `reply` (the reply alone, as Claude Code and Cline read it; rejected on `plugin-module` layouts because plugins throw on non-zero exit). An agent whose hook is not yet proved against its own harness is declared `supported: false`, which is the case for Kiro, Roo Code, Amazon Q and Pi. 19 agents are described: Aider, Amazon Q, Antigravity, Auggie, Claude Code, Cline, Codex, Continue, Cursor, Factory Droid, Gemini CLI, GitHub Copilot, Junie, Kiro, OpenCode, Pi, Roo Code, Windsurf and Zed AI.
++- `agents/<id>.yaml`: one file per agent. Each gives the id and aliases, name, vendor, support tier (`tier1` or `tier2`), icon, macOS sandbox choice, the surfaces it runs on (CLI, IDE extension and so on), the action classes it can declare, how Guardrails controls it (`hook-shim`, `mcp-broker` or `provider-proxy`), where to find it (program names, npm and PyPI packages, VS Code extensions, settings folders), per-host attribution scope (`per-action` or `instance-level` by operating system for shared hosts), and its hook: where it is installed and, through `response_format`, `modify_field`, `default_event` and the hints, how its hook call is read and answered. An agent with a native hook but no `response_format` is refused by `grdr hook install` rather than answered in another agent's format. `install_layout` says where the agent loads its hook from: `json-file` (the default, entries merged into one JSON hooks file), `per-event-executable` (one executable per event in a folder, as Cline loads them) or `plugin-module` (one plugin script, as opencode loads it); the last two name the script they write in `script`. `narrow_search` (needs `modify_field`) lets Guardrails answer a broad search by leaving protected files out instead of asking: `tools` names each search tool and the input field that holds its file filter, `exclude_prefix` is how that agent writes a leave-out and `separator` joins the entries; the leave-outs come from `packs/lists/protected-paths.yaml`. An agent without it keeps being asked. `block_signal` says how the agent learns an action is blocked: `exit-code` (the default, exit status 2) or `reply` (the reply alone, as Claude Code and Cline read it; rejected on `plugin-module` layouts because plugins throw on non-zero exit). An agent whose hook is not yet proved against its own harness is declared `supported: false`, which is the case for Kiro, Roo Code, Amazon Q and Pi. 19 agents are described: Aider, Amazon Q, Antigravity, Auggie, Claude Code, Cline, Codex, Continue, Cursor, Factory Droid, Gemini CLI, GitHub Copilot, Junie, Kiro, OpenCode, Pi, Roo Code, Windsurf and Zed AI.
+ - `hook-scripts/`: the scripts the `per-event-executable` and `plugin-module` layouts write. Each script carries the `grdr-managed-hook` ownership marker. `{argv_shell}` stands for the POSIX-shell-quoted hook argv, `{argv_json}` for the same command as a JSON array of arguments so a plugin can start it without a shell, `{event_json}` for the JSON-encoded declared event name, and `{timeout_ms}` for the defensive `spawnSync` timeout in milliseconds.
+ - Artifact routes: `routes.artifacts` lists where an agent keeps `skills`, `plugins`, `rules`, `commands` and `subagents`. A route is a bare path (read as the usual layout for its section) or `{path, mode}`. The modes are `skill-dirs` (each folder holding a `SKILL.md`), `plugin-dirs` (each folder), `files` with an `extension` (each file with that extension) and `file` (the path is the artifact). A `rules` route always names its mode, because a rules path can be one file or a folder.
+ - `hook-classification.yaml`: the agent-agnostic rules that sort a hook call's tool and event names into action classes, and `fields`, the payload keys that name each fact (a key may name only one, and no agent's session key may name another fact).
+diff --git a/packs/catalogue/agents/claude-code.yaml b/packs/catalogue/agents/claude-code.yaml
+index 8edb9d45b6caa9ad40955ec7a2f5c145b26c7d14..f0a22195381050418d22d51dc4926a3f0ea19e59 100644
+--- a/packs/catalogue/agents/claude-code.yaml
++++ b/packs/catalogue/agents/claude-code.yaml
+@@ -62,6 +62,11 @@ hook:
+     stdout: ""
+     exit_code: 0
+   modify_field: updatedInput
++  narrow_search:
++    exclude_prefix: "!"
++    separator: " "
++    tools:
++      - {tool: Grep, field: glob}
+   default_event: PreToolUse
+   event_hints: [UserPromptSubmit, PermissionRequest, ConfigChange]
+   timeout_ms: 5000
+diff --git a/programs/grdr-engine/README.md b/programs/grdr-engine/README.md
+index ed04efdeb8c278c7c76c62a2528364284d6da8fe..ead003c6f1b04eedf8ca4ae3e4f143fdbb1cd977 100644
+--- a/programs/grdr-engine/README.md
++++ b/programs/grdr-engine/README.md
+@@ -10,6 +10,7 @@ Only the daemon. You do not start it yourself except to test.
+ 
+ - Reads framed messages from standard input and writes answers to standard output, over pipes the daemon created.
+ - Runs the policy engine ([`grdr-core`](../../crates/grdr-core/)) with the loaded packs, Grants and kill switch.
++- Marks a search tool call as narrowable only when the agent's catalogue entry declares a rewrite field for that tool (`narrow_search`), never from a flag the agent sends. When the policy engine allows the search with exclusions, the engine returns them as `search_exclude:<glob>` labels for the hook to apply.
+ - Resolves a relative file path against the working directory the daemon forwards, so path rules see where the file really is.
+ - Answers an attempt sent under an older or newer policy without deciding it, so a policy change that crosses a decision on the pipe never stops the engine; the daemon then fails that one attempt closed.
+ - Keeps session state, such as what a session already read, in a bounded least-recently-used table. The step counter table holds `endpoint.session.hot_engine_counters` entries (`contracts/limits.toml`) unless `--max-sessions` sets another size; the policy engine's session table is sized by `hot_tracked_sessions` and never evicts a session that carries a label.
+diff --git a/programs/grdr-engine/src/main.rs b/programs/grdr-engine/src/main.rs
+index eca22ccba3cdfcb1b267c4b7c39ff9f00440c026..f1b04dda63a38b61ff293f3ffd460e356fe907cb 100644
+--- a/programs/grdr-engine/src/main.rs
++++ b/programs/grdr-engine/src/main.rs
+@@ -16,6 +16,7 @@ mod pipeline;
+ #[cfg(test)]
+ mod pipeline_mcp_tests;
+ mod reply_fit;
++mod search_narrow;
+ mod step_counters;
+ mod types;
+ 
+diff --git a/programs/grdr-engine/src/pipeline_eval.rs b/programs/grdr-engine/src/pipeline_eval.rs
+index 495ac7b5817e8eb3606bae9b4a645bf1bcd3f509..296c73664b8694c0baf345517e09d01581e71b21 100644
+--- a/programs/grdr-engine/src/pipeline_eval.rs
++++ b/programs/grdr-engine/src/pipeline_eval.rs
+@@ -13,6 +13,7 @@ use crate::codec::{
+     build_attempt, encode_core_records, encode_state_and_config_records, map_verdict_to_wire,
+     session_labels_from_snapshot,
+ };
++use crate::search_narrow::{exclude_labels, mark_narrowable};
+ use crate::types::{EngineError, RESERVED_INTERNAL_REQUEST_PREFIX};
+ 
+ impl StatelessEngine {
+@@ -70,6 +71,7 @@ impl StatelessEngine {
+                     .or_insert_with(|| "true".into());
+             }
+         }
++        mark_narrowable(&mut attempt, &fwd.agent, &fwd.tool_name);
+         let scope_prefix = (!fwd.caller_principal.trim().is_empty()
+             || fwd.os_logon_session_id.is_some())
+         .then(|| {
+@@ -167,6 +169,7 @@ impl StatelessEngine {
+             retry_token,
+             required_grade,
+             local_click_eligible,
++            modified_attempt,
+             ..
+         } = output
+         else {
+@@ -232,7 +235,10 @@ impl StatelessEngine {
+             }
+         }
+         self.latest_snapshot = snap.clone();
+-        let labels = session_labels_from_snapshot(&snap, &state_key);
++        let mut labels = session_labels_from_snapshot(&snap, &state_key);
++        if unsigned_receipt.verdict == Verdict::Allow {
++            labels.extend(exclude_labels(modified_attempt.as_ref())?);
++        }
+         let scope_key = super::EngineSessionScopeKey {
+             caller_principal: fwd.caller_principal.trim().to_owned(),
+             os_logon_session_id: fwd.os_logon_session_id,
+diff --git a/programs/grdr-engine/src/search_narrow.rs b/programs/grdr-engine/src/search_narrow.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..38f97e11b31569f17fea2cd8fe7481641301dbea
+--- /dev/null
++++ b/programs/grdr-engine/src/search_narrow.rs
+@@ -0,0 +1,131 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! Connects the agent catalogue to search narrowing: marks a search the agent can take a rewrite
++//! back for, and turns the policy's narrowed search into the labels the hook shim applies.
++
++use grdr_agents::HookDialectTable;
++use grdr_core::analyze::search_narrow::{NARROW_CAPABLE_ATTR, NARROWED_ATTR};
++use grdr_model::{ActionAttempt, ActionClass};
++use grdr_wire::messages::SEARCH_EXCLUDE_LABEL;
++
++use crate::types::EngineError;
++
++/// Sets the narrowing capability from the catalogue alone, so a forwarded attribute cannot grant it.
++pub(crate) fn mark_narrowable(attempt: &mut ActionAttempt, agent: &str, tool: &str) {
++    attempt.attributes.remove(NARROW_CAPABLE_ATTR);
++    attempt.attributes.remove(NARROWED_ATTR);
++    let is_search = attempt.action_class == ActionClass::FileRead
++        && attempt
++            .attributes
++            .get("search.tool")
++            .is_some_and(|v| v == "true");
++    let takes_rewrite = is_search
++        && HookDialectTable::embedded()
++            .ok()
++            .and_then(|table| table.resolve(agent))
++            .and_then(|dialect| dialect.narrow_search.as_ref())
++            .is_some_and(|narrow| narrow.field_for(tool).is_some());
++    if takes_rewrite {
++        attempt
++            .attributes
++            .insert(NARROW_CAPABLE_ATTR.to_owned(), "true".to_owned());
++    }
++}
++
++/// One label per exclusion glob of a narrowed search; none for a search that was not narrowed.
++pub(crate) fn exclude_labels(modified: Option<&ActionAttempt>) -> Result<Vec<String>, EngineError> {
++    let Some(modified) = modified else {
++        return Ok(Vec::new());
++    };
++    let Some(json) = modified.attributes.get(NARROWED_ATTR) else {
++        return Ok(Vec::new());
++    };
++    let globs: Vec<String> = serde_json::from_str(json).map_err(|err| {
++        EngineError::ProtocolError(format!("narrowed search exclusions are unreadable: {err}"))
++    })?;
++    Ok(globs
++        .into_iter()
++        .map(|glob| format!("{SEARCH_EXCLUDE_LABEL}{glob}"))
++        .collect())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn search_attempt() -> ActionAttempt {
++        let mut attempt = ActionAttempt {
++            action_class: ActionClass::FileRead,
++            ..ActionAttempt::default()
++        };
++        attempt
++            .attributes
++            .insert("search.tool".into(), "true".into());
++        attempt
++    }
++
++    #[test]
++    fn only_a_dialect_that_declares_narrowing_for_the_tool_is_marked() {
++        let mut claude = search_attempt();
++        mark_narrowable(&mut claude, "claude-code", "Grep");
++        assert_eq!(
++            claude
++                .attributes
++                .get(NARROW_CAPABLE_ATTR)
++                .map(String::as_str),
++            Some("true")
++        );
++
++        for (agent, tool) in [
++            ("claude-code", "Read"),
++            ("cursor", "Grep"),
++            ("no-such-agent", "Grep"),
++        ] {
++            let mut attempt = search_attempt();
++            mark_narrowable(&mut attempt, agent, tool);
++            assert!(
++                !attempt.attributes.contains_key(NARROW_CAPABLE_ATTR),
++                "{agent} {tool}"
++            );
++        }
++    }
++
++    #[test]
++    fn a_forwarded_capability_or_exclusion_never_survives() {
++        let mut attempt = search_attempt();
++        attempt
++            .attributes
++            .insert(NARROW_CAPABLE_ATTR.into(), "true".into());
++        attempt
++            .attributes
++            .insert(NARROWED_ATTR.into(), r#"["**/x"]"#.into());
++        mark_narrowable(&mut attempt, "cursor", "Grep");
++        assert!(!attempt.attributes.contains_key(NARROW_CAPABLE_ATTR));
++        assert!(!attempt.attributes.contains_key(NARROWED_ATTR));
++    }
++
++    #[test]
++    fn exclusions_become_one_label_each_and_garbage_is_an_error() {
++        let mut narrowed = search_attempt();
++        narrowed
++            .attributes
++            .insert(NARROWED_ATTR.into(), r#"["**/.ssh","**/*.pem"]"#.into());
++        let labels = exclude_labels(Some(&narrowed)).expect("readable exclusions");
++        assert_eq!(
++            labels,
++            ["search_exclude:**/.ssh", "search_exclude:**/*.pem"]
++        );
++        assert!(exclude_labels(None).expect("no attempt").is_empty());
++        assert!(
++            exclude_labels(Some(&search_attempt()))
++                .expect("not narrowed")
++                .is_empty()
++        );
++        narrowed
++            .attributes
++            .insert(NARROWED_ATTR.into(), "not json".into());
++        assert!(exclude_labels(Some(&narrowed)).is_err());
++    }
++}
+diff --git a/programs/grdr-hook/README.md b/programs/grdr-hook/README.md
+index 6486e316bfb51ffa5cbd4d4bb7ffe5371e8c12c8..1ef31735fa43e694868b2c5a1e1ac721025ac4d3 100644
+--- a/programs/grdr-hook/README.md
++++ b/programs/grdr-hook/README.md
+@@ -43,6 +43,7 @@ A browser starts `grdr-hook` as the `grdr.browser` native messaging host when th
+ - Hands the request to any configured third-party providers and merges their answers.
+ - Fails closed: input it cannot read is rejected with exit code 2. That includes a payload that says one thing twice (a repeated key, or two names for one field such as `command` and `cmd`, `tool_input` and `args`, or `session_id` and `sessionId`, refused as `GRDR-HOOK-0006`), a NUL character in any string, and nesting deeper than `endpoint.hook.json_max_depth`. The names of each field are listed under `fields` in [`hook-classification.yaml`](../../packs/catalogue/hook-classification.yaml). An MCP tool's own arguments are its business: if it passes, say, both `path` and `target`, the call is not refused and both values are checked.
+ - Ends a block the way the agent reads it, as its catalogue entry's `block_signal` says. Most agents block on exit status 2 and the reply is advisory. Claude Code acts on the reply JSON for confirmed pre-action events (`PreToolUse`, `UserPromptSubmit`, `ConfigChange`, `PermissionRequest`) and treats a non-zero exit as a failed hook, so those decisions end with status 0 while unconfirmed events and hook failures fall back to exit 2. Cline ignores the exit status and acts only on stdout `{"cancel": true}`, so every known-dialect error path for Cline writes `{"cancel": true, "errorMessage": "..."}` to stdout alongside exit 2; only unknown or unattributable invocations (`GRDR-HOOK-0005`) leave stdout empty with exit 2 because no agent format is known. An Ask is answered as a deny that tells the agent how to get approval, never as the agent's own prompt.
++- Narrows a broad search instead of asking, for an agent whose catalogue entry declares `narrow_search` (Claude Code's Grep today). When the verdict is Allow and the daemon names globs to leave out (labels starting `search_exclude:`), it writes the agent's tool input back with those leave-outs added to the tool's file filter, as the whole input object the agent expects in its modify field (Claude Code: `updatedInput`). If the agent, tool or payload cannot carry the rewrite, for example a payload cut at the first 4096 bytes, it answers a block with `GRDR-HOOK-0012` rather than let the unnarrowed search run.
+ - While the daemon is unreachable, records each decision in `hook-offline-spool.jsonl` in its state directory (`endpoint.hook.offline_spool_cap_bytes`, oldest records dropped and counted past the cap). On a Protected install, each local caller writes into its own principal bucket under `<state_dir>/hook-spool/<principal>` (allocating an unguessable `<principal>-<hex>` fallback bucket and caching it in a private pointer file in the user's state directory if the canonical bucket name was claimed or corrupted by another account). The daemon seals those records into its audit spool in the background when it starts and every `endpoint.hook.offline_ingest_cadence_s` after. Each sealed record names the verified owner of the bucket and claim file (group-level `s-S-1-5-32-544` when Windows assigns Builtin Administrators as owner of an elevated admin bucket), and each closed batch writes a local `hook-offline` coverage-gap Finding to `findings-spool.jsonl` with the counts and truncation flag (pending an uplink reader to forward it to the console).
+ 
+ ## Limits
+diff --git a/programs/grdr-hook/src/dialect.rs b/programs/grdr-hook/src/dialect.rs
+index 581c757e18de94c0a8c1cf9338d5f4b04b1605bf..8dab275916974649517b967dee4c8bd54e5555a3 100644
+--- a/programs/grdr-hook/src/dialect.rs
++++ b/programs/grdr-hook/src/dialect.rs
+@@ -5,11 +5,10 @@
+ //! Decision-edge adapter over `grdr-hook-capture`: maps `HookObservation` to `FastActionClass`
+ //! and `ScannedHookInput`, and renders dialect allow/deny responses.
+ 
+-use std::fmt::Write as _;
+-
+ use grdr_fastpath::FastActionClass;
+ pub use grdr_hook_capture::{
+-    AgentSelection, HookDialect, infer_dialect, infer_dialect_with_session_key, is_shell_tool,
++    AgentSelection, HookDialect, escape_json, infer_dialect, infer_dialect_with_session_key,
++    is_shell_tool,
+ };
+ use grdr_hook_capture::{
+     BlockSignal, HookCodecError, HookObservation, ResponseEnvelope, ToolPhase, capture_hook,
+@@ -46,7 +45,8 @@ pub struct DecisionRenderExtras<'a> {
+     pub approval_request_id: Option<&'a str>,
+     pub required_grade: Option<&'a str>,
+     pub binding_code: Option<&'a str>,
+-    pub modified_target: Option<&'a str>,
++    /// The tool's whole input object, as JSON, with the rewrite applied.
++    pub modified_input: Option<&'a str>,
+ }
+ 
+ /// Parses raw hook bytes through `grdr-hook-capture` and adapts the observation into a decision
+@@ -339,11 +339,11 @@ pub fn format_dialect_decision_ext(
+             }
+         }
+     }
+-    let modify_prop = match (verdict, extras.modified_target, dialect.modify_field()) {
+-        (WireVerdict::Allow, Some(rewritten), field)
+-            if !field.is_empty() && !rewritten.is_empty() =>
++    let modify_prop = match (verdict, extras.modified_input, dialect.modify_field()) {
++        (WireVerdict::Allow, Some(input), field)
++            if !field.is_empty() && input.starts_with('{') && input.ends_with('}') =>
+         {
+-            format!(",\"{}\":\"{}\"", escape_json(field), escape_json(rewritten))
++            format!(",\"{}\":{input}", escape_json(field))
+         }
+         _ => String::new(),
+     };
+@@ -391,25 +391,6 @@ pub fn format_dialect_decision_ext(
+     }
+ }
+ 
+-#[must_use]
+-pub fn escape_json(raw: &str) -> String {
+-    let mut out = String::with_capacity(raw.len());
+-    for ch in raw.chars() {
+-        match ch {
+-            '"' => out.push_str("\\\""),
+-            '\\' => out.push_str("\\\\"),
+-            '\n' => out.push_str("\\n"),
+-            '\r' => out.push_str("\\r"),
+-            '\t' => out.push_str("\\t"),
+-            c if c.is_control() => {
+-                let _ = write!(out, "\\u{:04x}", c as u32);
+-            }
+-            c => out.push(c),
+-        }
+-    }
+-    out
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -596,7 +577,7 @@ mod tests {
+                 approval_request_id: Some("apr-1"),
+                 required_grade: Some("G1"),
+                 binding_code: Some("BC1"),
+-                modified_target: None,
++                modified_input: None,
+             },
+         );
+         assert!(
+diff --git a/programs/grdr-hook/src/floor_fallback.rs b/programs/grdr-hook/src/floor_fallback.rs
+index 70f1f7f6b9da2b70621bf0781c73be0b90e9b1bb..c8feadeaa77b0ed0723c26fb45cc329e85025582 100644
+--- a/programs/grdr-hook/src/floor_fallback.rs
++++ b/programs/grdr-hook/src/floor_fallback.rs
+@@ -46,7 +46,8 @@ pub struct HookVerdictOutcome {
+     pub approval_request_id: Option<String>,
+     pub required_grade: Option<String>,
+     pub binding_code: Option<String>,
+-    pub modified_target: Option<String>,
++    /// Exclusion globs the daemon narrowed a search by; the agent takes them back as a rewrite.
++    pub narrow_excludes: Vec<String>,
+     pub run_provider_ids: Vec<String>,
+ }
+ 
+@@ -172,7 +173,7 @@ pub(crate) fn evaluate_floor_query(
+             approval_request_id: None,
+             required_grade: None,
+             binding_code: None,
+-            modified_target: None,
++            narrow_excludes: Vec::new(),
+             run_provider_ids: Vec::new(),
+         };
+     }
+@@ -189,7 +190,7 @@ pub(crate) fn evaluate_floor_query(
+             approval_request_id: None,
+             required_grade: None,
+             binding_code: None,
+-            modified_target: None,
++            narrow_excludes: Vec::new(),
+             run_provider_ids: Vec::new(),
+         }
+     } else {
+@@ -204,7 +205,7 @@ pub(crate) fn evaluate_floor_query(
+             approval_request_id: None,
+             required_grade: None,
+             binding_code: None,
+-            modified_target: None,
++            narrow_excludes: Vec::new(),
+             run_provider_ids: Vec::new(),
+         }
+     }
+@@ -250,7 +251,7 @@ pub(crate) fn fail_closed_outcome(control_point: u32, detail: &str) -> HookVerdi
+             approval_request_id: None,
+             required_grade: None,
+             binding_code: None,
+-            modified_target: None,
++            narrow_excludes: Vec::new(),
+             run_provider_ids: Vec::new(),
+         };
+     }
+@@ -265,7 +266,7 @@ pub(crate) fn fail_closed_outcome(control_point: u32, detail: &str) -> HookVerdi
+         approval_request_id: None,
+         required_grade: None,
+         binding_code: None,
+-        modified_target: None,
++        narrow_excludes: Vec::new(),
+         run_provider_ids: Vec::new(),
+     }
+ }
+diff --git a/programs/grdr-hook/src/ipc_client.rs b/programs/grdr-hook/src/ipc_client.rs
+index d829bc4d981c726ab8b25b24d8d689f0d6746a1a..1f73936f596a4150a9cbc7013747ba902154f7f5 100644
+--- a/programs/grdr-hook/src/ipc_client.rs
++++ b/programs/grdr-hook/src/ipc_client.rs
+@@ -21,7 +21,7 @@ use grdr_wire::frame::{
+ use grdr_wire::limits::embedded_limits;
+ use grdr_wire::messages::{
+     ChannelProfileKind, DecideRequestFrame, DecideVerdictFrame, EndpointServiceKind, HelloFrame,
+-    WireActionClass, WireControlPoint, WireVerdict,
++    SEARCH_EXCLUDE_LABEL, WireActionClass, WireControlPoint, WireVerdict,
+ };
+ use grdr_wire::peer_auth::{ClientIdentityPolicy, Profile, open};
+ 
+@@ -115,11 +115,12 @@ pub fn evaluate_against_daemon_or_floor(
+             let retry_token = verdict
+                 .retry_token
+                 .filter(|tok| decoded == WireVerdict::Ask && is_retry_token(tok));
+-            let modified_target = verdict
++            let narrow_excludes = verdict
+                 .labels
+                 .iter()
+-                .find_map(|l| l.strip_prefix("modified_target:"))
+-                .map(str::to_string);
++                .filter_map(|l| l.strip_prefix(SEARCH_EXCLUDE_LABEL))
++                .map(str::to_string)
++                .collect();
+             let mut run_provider_ids = Vec::new();
+             for label in &verdict.labels {
+                 if let Some(pid) = label.strip_prefix("run_provider:") {
+@@ -147,7 +148,7 @@ pub fn evaluate_against_daemon_or_floor(
+                     code.len() == APPROVAL_BINDING_CODE_LENGTH
+                         && code.bytes().all(|b| b.is_ascii_hexdigit())
+                 }),
+-                modified_target,
++                narrow_excludes,
+                 run_provider_ids,
+             }
+         }
+diff --git a/programs/grdr-hook/src/lib.rs b/programs/grdr-hook/src/lib.rs
+index 2eefa01edb73463b25244770f2ec01e4adb4ec4d..b33ceedb8fb1270817ebe044f488193f0c709b12 100644
+--- a/programs/grdr-hook/src/lib.rs
++++ b/programs/grdr-hook/src/lib.rs
+@@ -10,6 +10,7 @@ pub mod floor_fallback;
+ mod handover;
+ pub mod ipc_client;
+ mod ipc_transport;
++pub mod narrow;
+ mod native_allowlist;
+ mod native_ipc;
+ pub mod native_messaging;
+diff --git a/programs/grdr-hook/src/main.rs b/programs/grdr-hook/src/main.rs
+index 3a1e6814c076ca408c0aec6d95cade59752a12fd..b18252d047fa9b66af37cbe76496158921a08b22 100644
+--- a/programs/grdr-hook/src/main.rs
++++ b/programs/grdr-hook/src/main.rs
+@@ -25,6 +25,9 @@ use grdr_hook::dialect::{
+ use grdr_hook::floor_fallback::HookVerdictOutcome;
+ use grdr_hook::ipc_client::{evaluate_against_daemon_or_floor, is_protected_profile_active};
+ use grdr_hook::max_hook_stdin_bytes;
++use grdr_hook::narrow::{
++    NarrowedInput, REASON_NARROW_UNAVAILABLE, RULE_NARROW_UNAVAILABLE, narrowed_tool_input,
++};
+ use grdr_hook::native_messaging::{
+     HookLaunchMode, NativeHostOptions, classify_launch_mode, run_browser_native_host,
+ };
+@@ -410,28 +413,46 @@ fn emit_evaluated_to(
+     input: &ScannedHookInput,
+     outcome: &HookVerdictOutcome,
+ ) -> ExitCode {
++    let (verdict, reason, rule_id, modified_input) = match narrowed_tool_input(input, outcome) {
++        NarrowedInput::Unchanged => (
++            outcome.verdict,
++            outcome.reason.as_str(),
++            outcome.rule_id.as_str(),
++            None,
++        ),
++        NarrowedInput::Rewritten(object) => (
++            outcome.verdict,
++            outcome.reason.as_str(),
++            outcome.rule_id.as_str(),
++            Some(object),
++        ),
++        NarrowedInput::Unavailable => (
++            WireVerdict::Block,
++            REASON_NARROW_UNAVAILABLE,
++            RULE_NARROW_UNAVAILABLE,
++            None,
++        ),
++    };
+     if !emit_response_to(
+         out,
+         err,
+         native_messaging,
+         Some(input.dialect),
+         Some(&input.event_name),
+-        outcome.verdict,
+-        &outcome.reason,
+-        &outcome.rule_id,
++        verdict,
++        reason,
++        rule_id,
+         DecisionRenderExtras {
+             retry_token: outcome.retry_token.as_deref(),
+             approval_request_id: outcome.approval_request_id.as_deref(),
+             required_grade: outcome.required_grade.as_deref(),
+             binding_code: outcome.binding_code.as_deref(),
+-            modified_target: outcome.modified_target.as_deref(),
++            modified_input: modified_input.as_deref(),
+         },
+     ) {
+         return ExitCode::from(2);
+     }
+-    if outcome.verdict == WireVerdict::Allow
+-        || reply_block_supported(input.dialect, &input.event_name)
+-    {
++    if verdict == WireVerdict::Allow || reply_block_supported(input.dialect, &input.event_name) {
+         ExitCode::SUCCESS
+     } else {
+         ExitCode::from(2)
+@@ -615,7 +636,7 @@ mod tests {
+             approval_request_id: None,
+             required_grade: None,
+             binding_code: None,
+-            modified_target: None,
++            narrow_excludes: Vec::new(),
+             run_provider_ids: Vec::new(),
+         };
+         let mut input = scan_hook_json(
+diff --git a/programs/grdr-hook/src/narrow.rs b/programs/grdr-hook/src/narrow.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1de17403ec712f030d9e960f9e1b9d01634d2c5c
+--- /dev/null
++++ b/programs/grdr-hook/src/narrow.rs
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! Hands a narrowed search back to the agent: the daemon names the exclusion globs, the agent's
++//! catalogue entry names the search tool's filter field and how an exclusion is spelt, and the
++//! tool's input is rewritten with them. An agent that cannot take the rewrite back is refused
++//! rather than left to run the broad search.
++
++use grdr_hook_capture::rewrite_tool_input_field;
++use grdr_wire::messages::WireVerdict;
++
++use crate::dialect::ScannedHookInput;
++use crate::floor_fallback::HookVerdictOutcome;
++
++pub const RULE_NARROW_UNAVAILABLE: &str = "HOOK-NARROW-UNAVAILABLE";
++pub const REASON_NARROW_UNAVAILABLE: &str = "GRDR-HOOK-0012: this search cannot be narrowed to leave out protected files, so it is blocked; search a smaller folder or name the files you need";
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum NarrowedInput {
++    /// The daemon asked for no rewrite.
++    Unchanged,
++    /// The tool's whole input object, as JSON, with the exclusions added.
++    Rewritten(String),
++    /// A rewrite was asked for and this payload or agent cannot carry it.
++    Unavailable,
++}
++
++#[must_use]
++pub fn narrowed_tool_input(
++    input: &ScannedHookInput,
++    outcome: &HookVerdictOutcome,
++) -> NarrowedInput {
++    if outcome.verdict != WireVerdict::Allow || outcome.narrow_excludes.is_empty() {
++        return NarrowedInput::Unchanged;
++    }
++    let Some(spec) = input.dialect.narrow_search() else {
++        return NarrowedInput::Unavailable;
++    };
++    let Some(field) = spec.field_for(&input.tool_name) else {
++        return NarrowedInput::Unavailable;
++    };
++    let rewritten = rewrite_tool_input_field(&input.raw_payload, field, |current| {
++        let kept = current.map(str::trim).filter(|filter| !filter.is_empty());
++        kept.map(str::to_owned)
++            .into_iter()
++            .chain(
++                outcome
++                    .narrow_excludes
++                    .iter()
++                    .map(|glob| format!("{}{glob}", spec.exclude_prefix)),
++            )
++            .collect::<Vec<_>>()
++            .join(spec.separator)
++    });
++    rewritten.map_or(NarrowedInput::Unavailable, NarrowedInput::Rewritten)
++}
+diff --git a/programs/grdr-hook/src/respond.rs b/programs/grdr-hook/src/respond.rs
+index ff0ae0a13e13ea42ee2b9b5a3b8eaf2797589a44..d3c01fa4f8b011ebd8cce82e7c0b251830cfd1fd 100644
+--- a/programs/grdr-hook/src/respond.rs
++++ b/programs/grdr-hook/src/respond.rs
+@@ -261,7 +261,7 @@ mod tests {
+             approval_request_id: None,
+             required_grade: None,
+             binding_code: None,
+-            modified_target: None,
++            narrow_excludes: Vec::new(),
+             run_provider_ids: Vec::new(),
+         };
+         let started = Instant::now();
+diff --git a/programs/grdr-hook/tests/hook_tests.rs b/programs/grdr-hook/tests/hook_tests.rs
+index 9a40e828b8a0bdd419b4277f9ebed7fa46d9e75b..4e6a674c37c65c78631a348c9b2586ba732454c5 100644
+--- a/programs/grdr-hook/tests/hook_tests.rs
++++ b/programs/grdr-hook/tests/hook_tests.rs
+@@ -1297,7 +1297,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
+                         approval_request_id: outcome.approval_request_id.as_deref(),
+                         required_grade: outcome.required_grade.as_deref(),
+                         binding_code: outcome.binding_code.as_deref(),
+-                        modified_target: outcome.modified_target.as_deref(),
++                        modified_input: None,
+                     },
+                 );
+                 if !rendered.contains("apr-0123456789abcdef0123456789abcdef")
+@@ -1442,7 +1442,7 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
+                 approval_request_id: Some("apr-0123456789abcdef0123456789abcdef"),
+                 required_grade: Some("G0"),
+                 binding_code: Some("38b0aa"),
+-                modified_target: None,
++                modified_input: None,
+             },
+         );
+         assert!(
+@@ -1463,12 +1463,12 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
+         "R-MOD",
+         DecisionRenderExtras {
+             retry_token: None,
+-            modified_target: Some("echo safe"),
++            modified_input: Some(r#"{"command":"echo safe"}"#),
+             ..DecisionRenderExtras::default()
+         },
+     );
+     assert!(
+-        mod_out.contains("\"updatedInput\":\"echo safe\""),
++        mod_out.contains(r#""updatedInput":{"command":"echo safe"}"#),
+         "{mod_out}"
+     );
+ 
+@@ -1997,7 +1997,7 @@ fn hook_protected_offline_spool_writes_into_state_dir_dropbox_not_user_home() {
+         approval_request_id: None,
+         required_grade: None,
+         binding_code: None,
+-        modified_target: None,
++        narrow_excludes: Vec::new(),
+         run_provider_ids: Vec::new(),
+     };
+     record_offline(true, &prot_spool, &scanned, &outcome);
+diff --git a/programs/grdr-hook/tests/narrow_tests.rs b/programs/grdr-hook/tests/narrow_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8031a4ab27748a26f85559d02718c4b069aa72a
+--- /dev/null
++++ b/programs/grdr-hook/tests/narrow_tests.rs
+@@ -0,0 +1,184 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! A narrowed search reaches the agent as the tool's whole rewritten input, in the field and the
++//! exclusion syntax the agent's catalogue entry declares.
++
++use grdr_hook::dialect::{
++    DecisionRenderExtras, ScannedHookInput, format_dialect_decision_ext, scan_hook_json,
++};
++use grdr_hook::floor_fallback::HookVerdictOutcome;
++use grdr_hook::narrow::{NarrowedInput, narrowed_tool_input};
++use grdr_hook_capture::DialectRegistry;
++use grdr_wire::messages::WireVerdict;
++
++fn outcome(verdict: WireVerdict, excludes: &[&str]) -> HookVerdictOutcome {
++    HookVerdictOutcome {
++        verdict,
++        rule_id: "R-NARROW".into(),
++        reason: "Search narrowed to leave out protected files.".into(),
++        receipt_id: String::new(),
++        floor_fallback: false,
++        degraded_reason: String::new(),
++        retry_token: None,
++        approval_request_id: None,
++        required_grade: None,
++        binding_code: None,
++        narrow_excludes: excludes.iter().map(|g| (*g).to_owned()).collect(),
++        run_provider_ids: Vec::new(),
++    }
++}
++
++fn grep_input(agent: &str, tool_input: &str) -> ScannedHookInput {
++    let raw = format!(
++        r#"{{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Grep","tool_input":{tool_input}}}"#
++    );
++    scan_hook_json(raw.as_bytes(), agent).expect("a Grep payload scans")
++}
++
++fn render(
++    input: &ScannedHookInput,
++    outcome: &HookVerdictOutcome,
++    rewritten: Option<&str>,
++) -> String {
++    format_dialect_decision_ext(
++        input.dialect,
++        &input.event_name,
++        outcome.verdict,
++        &outcome.reason,
++        &outcome.rule_id,
++        DecisionRenderExtras {
++            modified_input: rewritten,
++            ..DecisionRenderExtras::default()
++        },
++    )
++}
++
++#[test]
++fn every_dialect_that_narrows_renders_the_rewritten_tool_input_in_its_rewrite_field() {
++    let narrowing: Vec<_> = DialectRegistry::embedded()
++        .dialects
++        .iter()
++        .filter(|d| d.narrow_search.is_some())
++        .collect();
++    assert!(
++        !narrowing.is_empty(),
++        "at least one agent takes a rewrite back"
++    );
++    for dialect in narrowing {
++        let narrow = dialect.narrow_search.expect("filtered above");
++        let tool = narrow
++            .tools
++            .first()
++            .expect("a narrowing dialect names a tool");
++        let raw = format!(
++            r#"{{"hook_event_name":"{event}","session_id":"s1","tool_name":"{tool}","tool_input":{{"pattern":"token","{field}":"*.rs"}}}}"#,
++            event = dialect.default_event,
++            tool = tool.tool,
++            field = tool.field,
++        );
++        let input = scan_hook_json(raw.as_bytes(), dialect.id).expect("payload scans");
++        let outcome = outcome(WireVerdict::Allow, &["**/.ssh", "**/*.pem"]);
++        let NarrowedInput::Rewritten(object) = narrowed_tool_input(&input, &outcome) else {
++            panic!("{} must carry the rewrite", dialect.id);
++        };
++        let expected_filter = format!(
++            "*.rs{sep}{p}**/.ssh{sep}{p}**/*.pem",
++            sep = narrow.separator,
++            p = narrow.exclude_prefix
++        );
++        assert_eq!(
++            object,
++            format!(
++                r#"{{"pattern":"token","{}":"{expected_filter}"}}"#,
++                tool.field
++            )
++        );
++        let reply = render(&input, &outcome, Some(&object));
++        assert!(
++            reply.contains(&format!(r#""{}":{object}"#, dialect.modify_field)),
++            "{}: {reply}",
++            dialect.id
++        );
++        assert!(
++            !reply.contains(&format!(r#""{}":""#, dialect.modify_field)),
++            "{reply}"
++        );
++    }
++}
++
++#[test]
++fn claude_code_replies_with_an_allow_and_the_whole_input_object() {
++    let input = grep_input(
++        "claude-code",
++        r#"{"pattern":"token","output_mode":"content","-i":true}"#,
++    );
++    let outcome = outcome(WireVerdict::Allow, &["**/.env"]);
++    let NarrowedInput::Rewritten(object) = narrowed_tool_input(&input, &outcome) else {
++        panic!("claude-code takes the rewrite");
++    };
++    assert_eq!(
++        object,
++        r#"{"pattern":"token","output_mode":"content","-i":true,"glob":"!**/.env"}"#
++    );
++    let reply = render(&input, &outcome, Some(&object));
++    assert_eq!(
++        reply,
++        format!(
++            r#"{{"hookSpecificOutput":{{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"Search narrowed to leave out protected files.","updatedInput":{object}}}}}"#
++        )
++    );
++}
++
++#[test]
++fn a_rewrite_the_agent_or_payload_cannot_carry_is_unavailable_rather_than_dropped() {
++    let outcome = outcome(WireVerdict::Allow, &["**/.env"]);
++
++    let cursor = scan_hook_json(
++        br#"{"hook_event_name":"preToolUse","conversation_id":"c1","tool_name":"Grep","tool_input":{"pattern":"x"}}"#,
++        "cursor",
++    )
++    .expect("cursor payload scans");
++    assert_eq!(
++        narrowed_tool_input(&cursor, &outcome),
++        NarrowedInput::Unavailable
++    );
++
++    let mut shell = grep_input("claude-code", r#"{"pattern":"x"}"#);
++    shell.tool_name = "Bash".into();
++    assert_eq!(
++        narrowed_tool_input(&shell, &outcome),
++        NarrowedInput::Unavailable
++    );
++
++    let mut cut = grep_input("claude-code", r#"{"pattern":"x"}"#);
++    cut.raw_payload
++        .truncate(cut.raw_payload.len().saturating_sub(12));
++    assert_eq!(
++        narrowed_tool_input(&cut, &outcome),
++        NarrowedInput::Unavailable
++    );
++}
++
++#[test]
++fn no_exclusions_or_no_allow_leaves_the_reply_unchanged() {
++    let input = grep_input("claude-code", r#"{"pattern":"x"}"#);
++    assert_eq!(
++        narrowed_tool_input(&input, &outcome(WireVerdict::Allow, &[])),
++        NarrowedInput::Unchanged
++    );
++    assert_eq!(
++        narrowed_tool_input(&input, &outcome(WireVerdict::Ask, &["**/.env"])),
++        NarrowedInput::Unchanged
++    );
++    let plain = render(&input, &outcome(WireVerdict::Allow, &[]), None);
++    assert!(!plain.contains("updatedInput"), "{plain}");
++}
++
++#[test]
++fn a_rewrite_is_never_attached_to_a_refusal() {
++    let input = grep_input("claude-code", r#"{"pattern":"x"}"#);
++    let blocked = outcome(WireVerdict::Block, &["**/.env"]);
++    let reply = render(&input, &blocked, Some(r#"{"glob":"!**/.env"}"#));
++    assert!(!reply.contains("updatedInput"), "{reply}");
++}
+diff --git a/programs/grdr-hook/tests/provider_budget_tests.rs b/programs/grdr-hook/tests/provider_budget_tests.rs
+index 2ec5629829c0963babda78d45d3c6a8bda2db4a4..9adcfcd3123f0bcac181b4954ff070e322534be7 100644
+--- a/programs/grdr-hook/tests/provider_budget_tests.rs
++++ b/programs/grdr-hook/tests/provider_budget_tests.rs
+@@ -154,7 +154,7 @@ mod tests {
+             approval_request_id: None,
+             required_grade: None,
+             binding_code: None,
+-            modified_target: None,
++            narrow_excludes: Vec::new(),
+             run_provider_ids: ids.iter().map(|s| (*s).to_owned()).collect(),
+         }
+     }

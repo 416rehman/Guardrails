@@ -1,0 +1,2654 @@
+# worktree: E:/guardrails-wt/issue-357
+# branch: feat/357-layer-settings
+# base: 8a94094e6038f207034acb9b32595eaca265739e
+# apply: git checkout 8a94094e6038f207034acb9b32595eaca265739e && git apply --index guardrails-wt-issue-357.patch
+diff --git a/crates/grdr-core/README.md b/crates/grdr-core/README.md
+index 0383a47e428cec85504e175f71cdc5db68beb6ae..494c5e5dca9db7d9b00a0c5b057d91babbf7dc88 100644
+--- a/crates/grdr-core/README.md
++++ b/crates/grdr-core/README.md
+@@ -8,7 +8,7 @@ The evaluation engine program (`grdr-engine`), the `grdr` command line (offline
+ 
+ ## What it does
+ 
+-- **Policy** (`policy`): loads Cedar policy packs, applies Grants and the kill switch, and returns a Verdict and Receipt data. It ships the Essentials pack. `compile_layer_stack` resolves a device's packs under the layer settings that apply to it (provider, organisation, group, device): a setting that widens a locked one above it is dropped and reported, and the rest is applied to the packs' rule modes. `Engine` keeps per-session state between calls. A rule can test `context.schedule` (the active schedule window names, the UTC hour and weekday, and whether a maintenance window is active), which the engine derives from the decision timestamp and the window lists, never from a clock; a verdict cached for such a rule expires at the next window edge. Named IANA zones resolve with `jiff` platform defaults (bundled tzdb on Windows and `wasm32`, system `/usr/share/zoneinfo` on Linux and macOS), so hosts with different system tzdata versions may resolve the same IANA zone differently; `UTC` and fixed offsets are identical across hosts. It also writes an organisation's packs as a signed policy repository (`grdr.toml`, `layers/`, `packs/`, plus a manifest of file hashes and one signature) and verifies one against the organisation keys a caller pins, so a policy can move between servers as plain files. The `effective_policy_hash` of a set of packs ignores pack order, signatures and hit counters, so two servers holding the same policy report the same hash.
++- **Policy** (`policy`): loads Cedar policy packs, applies Grants and the kill switch, and returns a Verdict and Receipt data. It ships the Essentials pack. `compile_layer_stack` resolves a device's packs under the layer settings that apply to it (provider, organisation, group, device): a setting that widens a locked one above it is dropped and reported, and the rest is applied to the packs' rule modes. Documents of one kind (the groups a device is in) resolve as one level: the strictest mode wins and any lock holds. `Engine` keeps per-session state between calls. A rule can test `context.schedule` (the active schedule window names, the UTC hour and weekday, and whether a maintenance window is active), which the engine derives from the decision timestamp and the window lists, never from a clock; a verdict cached for such a rule expires at the next window edge. Named IANA zones resolve with `jiff` platform defaults (bundled tzdb on Windows and `wasm32`, system `/usr/share/zoneinfo` on Linux and macOS), so hosts with different system tzdata versions may resolve the same IANA zone differently; `UTC` and fixed offsets are identical across hosts. It also writes an organisation's packs as a signed policy repository (`grdr.toml`, `layers/`, `packs/`, plus a manifest of file hashes and one signature) and verifies one against the organisation keys a caller pins, so a policy can move between servers as plain files. The `effective_policy_hash` of a set of packs ignores pack order, signatures and hit counters, so two servers holding the same policy report the same hash.
+ - **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets. It also reads what a command or tool-server call will write, send or delete from the argument roles in [`packs/lists/argument-roles.yaml`](../../packs/lists/), so the Essentials rules judge the effect rather than the spelling.
+ - **Detect** (`detect`): runs detection rules written in a Sigma-like YAML form, checks pack signatures and handles the kill switch. A Finding is checked against scoped, expiring suppressions before it is raised (`detect::suppression`): a suppressed match is counted and recorded but raises nothing. A rule declares typed tunables, such as a threshold or window, that organisation, group and device layers can change within bounds, and a locked value cannot be loosened further down (`detect::tunables`).
+ - **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left), applies session rules, and keeps the enforcement overlay (`overlay`) separate from [`grdr-session-join`](../grdr-session-join/). Session rule thresholds, including the mass-change breaker, come from the rules resolved for the session's organisation, groups and device (`session::tunables`). The policy `Engine` keeps a bounded number of sessions in memory (`endpoint.session` in `contracts/limits.toml`) and never evicts a session that carries a label or is frozen: clean sessions go first, least recently used first.
+diff --git a/crates/grdr-core/src/policy.rs b/crates/grdr-core/src/policy.rs
+index 55ed56af2427521eeb3a48ebc2b2b5af79f47eca..169da8ed1bb6ec8bdd8247f92a2f96d62e40ff09 100644
+--- a/crates/grdr-core/src/policy.rs
++++ b/crates/grdr-core/src/policy.rs
+@@ -20,6 +20,7 @@ mod entities;
+ mod entities_mcp;
+ mod essentials_cedar;
+ mod floor_lowering;
++mod layer_levels;
+ mod layer_stack;
+ mod layers;
+ mod lint;
+diff --git a/crates/grdr-core/src/policy/layer_levels.rs b/crates/grdr-core/src/policy/layer_levels.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3448f7aefcf5cd31f1b5f057a3282955aeb829ed
+--- /dev/null
++++ b/crates/grdr-core/src/policy/layer_levels.rs
+@@ -0,0 +1,210 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++//! Documents of one layer kind (the groups a device belongs to) are siblings: they form one level
++//! of the stack, where the strictest mode wins and any lock holds, so no sibling outranks another
++//! by the text of its id.
++
++use std::collections::{BTreeMap, BTreeSet};
++
++use grdr_model::{
++    LayerKind, LayerLock, LayerRuleSetting, LayerScope, LayerSettings, LayerViolation, Mode,
++    SettingSource,
++};
++
++use super::PolicyError;
++use super::layers::{LayerRuleEntry, PolicyLayerSpec, merge_policy_layers_reporting};
++
++pub(super) struct Level<'a> {
++    kind: LayerKind,
++    documents: Vec<&'a LayerSettings>,
++}
++
++/// The `(scope, rule id)` of every setting that does not take part in the merge.
++pub(super) type DroppedSettings = BTreeSet<(LayerScope, String)>;
++
++/// Groups documents already sorted by scope into levels, broadest kind first.
++pub(super) fn levels_of<'a>(documents: &[&'a LayerSettings]) -> Vec<Level<'a>> {
++    let mut levels: Vec<Level<'a>> = Vec::new();
++    for document in documents {
++        match levels.last_mut() {
++            Some(level) if level.kind == document.scope.kind => level.documents.push(document),
++            _ => levels.push(Level {
++                kind: document.scope.kind,
++                documents: vec![document],
++            }),
++        }
++    }
++    levels
++}
++
++pub(super) fn document_spec(document: &LayerSettings) -> PolicyLayerSpec {
++    spec_of(document.scope.kind, document.rules.iter())
++}
++
++impl Level<'_> {
++    /// One spec for the whole level: per rule, the strictest mode, locked if any sibling locks.
++    pub(super) fn combined_spec(&self) -> PolicyLayerSpec {
++        let mut merged: BTreeMap<&str, (Mode, LayerLock)> = BTreeMap::new();
++        for setting in self.documents.iter().flat_map(|d| &d.rules) {
++            let slot = merged
++                .entry(setting.rule_id.as_str())
++                .or_insert((setting.mode, setting.lock));
++            slot.0 = slot.0.max(setting.mode);
++            if setting.lock == LayerLock::Locked {
++                slot.1 = LayerLock::Locked;
++            }
++        }
++        let settings: Vec<LayerRuleSetting> = merged
++            .into_iter()
++            .map(|(rule_id, (mode, lock))| LayerRuleSetting {
++                rule_id: rule_id.to_owned(),
++                mode,
++                lock,
++            })
++            .collect();
++        spec_of(self.kind, settings.iter())
++    }
++
++    /// Settings weaker than a mode a sibling locked, for the sibling that locked it.
++    fn sibling_drops(&self) -> Vec<(&LayerSettings, &LayerRuleSetting, String)> {
++        let mut drops = Vec::new();
++        for document in &self.documents {
++            for setting in &document.rules {
++                let locker = self
++                    .documents
++                    .iter()
++                    .filter(|other| other.scope != document.scope)
++                    .flat_map(|other| other.rules.iter().map(move |s| (*other, s)))
++                    .find(|(_, s)| {
++                        s.rule_id == setting.rule_id
++                            && s.lock == LayerLock::Locked
++                            && setting.mode < s.mode
++                    });
++                if let Some((other, locked)) = locker {
++                    drops.push((
++                        *document,
++                        setting,
++                        format!(
++                            "policy.layer-violation: cannot weaken {} locked by sibling {}",
++                            locked.mode.label(),
++                            other.scope.label()
++                        ),
++                    ));
++                }
++            }
++        }
++        drops
++    }
++}
++
++fn spec_of<'a>(
++    kind: LayerKind,
++    settings: impl Iterator<Item = &'a LayerRuleSetting>,
++) -> PolicyLayerSpec {
++    let entries = settings
++        .map(|setting| LayerRuleEntry {
++            rule_id: setting.rule_id.clone(),
++            mode: setting.mode,
++            lock: setting.lock,
++            protect_list: BTreeSet::new(),
++            allow_list: BTreeSet::new(),
++            timelock_seconds: None,
++        })
++        .collect();
++    PolicyLayerSpec {
++        layer: kind,
++        entries,
++        schedule_windows: Vec::new(),
++    }
++}
++
++/// Every setting dropped for widening a locked setting above it or locked by a sibling.
++/// `seed` is the packs' own layer; each level is checked against the levels above it.
++pub(super) fn level_violations(
++    seed: &PolicyLayerSpec,
++    levels: &[Level<'_>],
++) -> Result<Vec<LayerViolation>, PolicyError> {
++    let mut above = vec![seed.clone()];
++    let mut violations = Vec::new();
++    let mut seen = DroppedSettings::new();
++    for level in levels {
++        for document in &level.documents {
++            let mut probe = above.clone();
++            probe.push(document_spec(document));
++            let probe_index = probe.len().saturating_sub(1);
++            let reported = merge_policy_layers_reporting(&probe)?;
++            for dropped in reported
++                .dropped
++                .iter()
++                .filter(|d| d.layer_index == probe_index)
++            {
++                let Some(setting) = document.rules.iter().find(|s| s.rule_id == dropped.rule_id)
++                else {
++                    continue;
++                };
++                push_violation(
++                    &mut violations,
++                    &mut seen,
++                    document,
++                    setting,
++                    dropped.detail.clone(),
++                );
++            }
++        }
++        for (document, setting, detail) in level.sibling_drops() {
++            push_violation(&mut violations, &mut seen, document, setting, detail);
++        }
++        above.push(level.combined_spec());
++    }
++    Ok(violations)
++}
++
++fn push_violation(
++    violations: &mut Vec<LayerViolation>,
++    seen: &mut DroppedSettings,
++    document: &LayerSettings,
++    setting: &LayerRuleSetting,
++    detail: String,
++) {
++    if seen.insert((document.scope.clone(), setting.rule_id.clone())) {
++        violations.push(LayerViolation {
++            scope: document.scope.clone(),
++            rule_id: setting.rule_id.clone(),
++            attempted: setting.mode,
++            detail,
++        });
++    }
++}
++
++/// The layer that set each rule's mode: the narrowest level with a setting that took part,
++/// and within it the strictest, the lowest scope on a tie.
++pub(super) fn setting_sources(
++    levels: &[Level<'_>],
++    violations: &[LayerViolation],
++) -> BTreeMap<String, SettingSource> {
++    let dropped: DroppedSettings = violations
++        .iter()
++        .map(|v| (v.scope.clone(), v.rule_id.clone()))
++        .collect();
++    let mut sources = BTreeMap::new();
++    for level in levels {
++        let mut strictest: BTreeMap<&str, (Mode, &LayerScope)> = BTreeMap::new();
++        for document in &level.documents {
++            for setting in &document.rules {
++                if dropped.contains(&(document.scope.clone(), setting.rule_id.clone())) {
++                    continue;
++                }
++                let slot = strictest
++                    .entry(setting.rule_id.as_str())
++                    .or_insert((setting.mode, &document.scope));
++                if setting.mode > slot.0 {
++                    *slot = (setting.mode, &document.scope);
++                }
++            }
++        }
++        for (rule_id, (_, scope)) in strictest {
++            sources.insert(rule_id.to_owned(), SettingSource::Layer(scope.clone()));
++        }
++    }
++    sources
++}
+diff --git a/crates/grdr-core/src/policy/layer_stack.rs b/crates/grdr-core/src/policy/layer_stack.rs
+index 62cdb07193dbb38925511bb98ce5c5580ff32f07..748b75e2c0a976a946ad803a23cf070923e02dd0 100644
+--- a/crates/grdr-core/src/policy/layer_stack.rs
++++ b/crates/grdr-core/src/policy/layer_stack.rs
+@@ -4,7 +4,7 @@
+ //! apply to it (design 12 section 7, steps 2 and 4). Pure, so the server and a reference model
+ //! compute the same result.
+ 
+-use std::collections::{BTreeMap, BTreeSet};
++use std::collections::BTreeSet;
+ 
+ use grdr_crypto::domain_sha256_hex;
+ use grdr_model::{
+@@ -13,6 +13,7 @@ use grdr_model::{
+ };
+ 
+ use super::PolicyError;
++use super::layer_levels::{Level, level_violations, levels_of, setting_sources};
+ use super::layers::{LayerRuleEntry, PolicyLayerSpec, merge_policy_layers_reporting};
+ 
+ const EFFECTIVE_PACKS_DOMAIN: &str = "grdr.policy-layers.effective-packs.v1";
+@@ -29,43 +30,22 @@ pub struct LayerStack {
+ }
+ 
+ /// Resolves `packs` under `layers`. `layers` holds only the documents that apply to the device,
+-/// in any order; broader layers win first and ids are taken in text order within a kind.
++/// in any order. Broader kinds win first; documents of one kind are siblings and resolve as one
++/// level (see `layer_levels`).
+ pub fn compile_layer_stack(
+     packs: &[PolicyPack],
+     layers: &[LayerSettings],
+ ) -> Result<LayerStack, PolicyError> {
+     let mut documents: Vec<&LayerSettings> = layers.iter().collect();
+     documents.sort_by(|a, b| a.scope.cmp(&b.scope));
++    let levels = levels_of(&documents);
+ 
+-    let mut specs = vec![pack_seed_spec(packs)];
+-    specs.extend(documents.iter().map(|doc| document_spec(doc)));
++    let seed = pack_seed_spec(packs);
++    let mut specs = vec![seed.clone()];
++    specs.extend(levels.iter().map(Level::combined_spec));
+     let reported = merge_policy_layers_reporting(&specs)?;
+-
+-    let dropped: BTreeSet<(usize, &str)> = reported
+-        .dropped
+-        .iter()
+-        .map(|d| (d.layer_index, d.rule_id.as_str()))
+-        .collect();
+-    let sources = setting_sources(&specs, &documents, &dropped);
+-
+-    let violations = reported
+-        .dropped
+-        .iter()
+-        .filter_map(|d| {
+-            let document = documents.get(d.layer_index.checked_sub(1)?)?;
+-            let attempted = document
+-                .rules
+-                .iter()
+-                .find(|r| r.rule_id == d.rule_id)
+-                .map(|r| r.mode)?;
+-            Some(LayerViolation {
+-                scope: document.scope.clone(),
+-                rule_id: d.rule_id.clone(),
+-                attempted,
+-                detail: d.detail.clone(),
+-            })
+-        })
+-        .collect();
++    let violations = level_violations(&seed, &levels)?;
++    let sources = setting_sources(&levels, &violations);
+ 
+     let mut effective_packs = packs.to_vec();
+     let mut modified_pack_ids = BTreeSet::new();
+@@ -130,51 +110,6 @@ fn pack_seed_spec(packs: &[PolicyPack]) -> PolicyLayerSpec {
+     }
+ }
+ 
+-fn document_spec(document: &LayerSettings) -> PolicyLayerSpec {
+-    let entries = document
+-        .rules
+-        .iter()
+-        .map(|setting| LayerRuleEntry {
+-            rule_id: setting.rule_id.clone(),
+-            mode: setting.mode,
+-            lock: setting.lock,
+-            protect_list: BTreeSet::new(),
+-            allow_list: BTreeSet::new(),
+-            timelock_seconds: None,
+-        })
+-        .collect();
+-    PolicyLayerSpec {
+-        layer: document.scope.kind,
+-        entries,
+-        schedule_windows: Vec::new(),
+-    }
+-}
+-
+-/// The last layer, in merge order, whose entry for each rule was accepted.
+-fn setting_sources(
+-    specs: &[PolicyLayerSpec],
+-    documents: &[&LayerSettings],
+-    dropped: &BTreeSet<(usize, &str)>,
+-) -> BTreeMap<String, SettingSource> {
+-    let mut order: Vec<usize> = (0..specs.len()).collect();
+-    order.sort_by_key(|&index| specs.get(index).map(|spec| spec.layer));
+-    let mut sources = BTreeMap::new();
+-    for index in order {
+-        let Some(document) = index.checked_sub(1).and_then(|i| documents.get(i)) else {
+-            continue;
+-        };
+-        for setting in &document.rules {
+-            if !dropped.contains(&(index, setting.rule_id.as_str())) {
+-                sources.insert(
+-                    setting.rule_id.clone(),
+-                    SettingSource::Layer(document.scope.clone()),
+-                );
+-            }
+-        }
+-    }
+-    sources
+-}
+-
+ fn effective_packs_hash(packs: &[PolicyPack]) -> String {
+     let mut hash_input = String::new();
+     for pack in packs {
+diff --git a/crates/grdr-core/tests/layer_sibling_tests.rs b/crates/grdr-core/tests/layer_sibling_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..989eeea774071d60a385fb3d2ba3958434175dc3
+--- /dev/null
++++ b/crates/grdr-core/tests/layer_sibling_tests.rs
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Groups are siblings: no group outranks another by the text of its id, and a lock one group
++//! holds is reported against the group that weakens it.
++
++use std::collections::BTreeSet;
++
++use grdr_core::policy::{LayerStack, PolicyError, compile_layer_stack};
++use grdr_model::{
++    ApprovalGrade, LayerKind, LayerLock, LayerRuleSetting, LayerScope, LayerSettings, Mode,
++    PolicyPack, PolicyRule, RuleMatch, SettingSource,
++};
++
++const RULE: &str = "r";
++
++fn pack(mode: Mode) -> PolicyPack {
++    PolicyPack {
++        id: "pack".into(),
++        name: "pack".into(),
++        description: String::new(),
++        version: "1".into(),
++        channel: "stable".into(),
++        rules: vec![PolicyRule {
++            id: RULE.into(),
++            title: RULE.into(),
++            description: String::new(),
++            mode,
++            min_grade: ApprovalGrade::G1,
++            enabled: mode != Mode::Off,
++            locked: false,
++            matcher: RuleMatch {
++                action_classes: Vec::new(),
++                target_prefixes: Vec::new(),
++                target_contains: Vec::new(),
++                agents: Vec::new(),
++            },
++            hits: 0,
++            would_ask_hits: 0,
++            would_block_hits: 0,
++            reason_template: String::new(),
++            cedar: None,
++        }],
++        declared_reads: BTreeSet::new(),
++        key_id: None,
++        signature: None,
++    }
++}
++
++fn scope(kind: LayerKind, id: Option<&str>) -> LayerScope {
++    LayerScope {
++        kind,
++        id: id.map(str::to_owned),
++    }
++}
++
++fn document(kind: LayerKind, id: Option<&str>, mode: Mode, lock: LayerLock) -> LayerSettings {
++    LayerSettings {
++        scope: scope(kind, id),
++        rules: vec![LayerRuleSetting {
++            rule_id: RULE.into(),
++            mode,
++            lock,
++        }],
++    }
++}
++
++fn group(id: &str, mode: Mode, lock: LayerLock) -> LayerSettings {
++    document(LayerKind::Group, Some(id), mode, lock)
++}
++
++fn group_scope(id: &str) -> LayerScope {
++    scope(LayerKind::Group, Some(id))
++}
++
++fn compile(documents: &[LayerSettings]) -> Result<LayerStack, PolicyError> {
++    compile_layer_stack(&[pack(Mode::Ask)], documents)
++}
++
++fn effective(stack: &LayerStack) -> Option<(Mode, LayerLock, SettingSource)> {
++    let rule = stack.rules.first()?;
++    Some((rule.mode, rule.lock, rule.source.clone()))
++}
++
++fn reported_scopes(stack: &LayerStack) -> BTreeSet<LayerScope> {
++    stack.violations.iter().map(|v| v.scope.clone()).collect()
++}
++
++#[test]
++fn the_stricter_group_wins_whichever_id_sorts_last() -> Result<(), PolicyError> {
++    for (strict, loose) in [("a", "b"), ("b", "a")] {
++        let stack = compile(&[
++            group(strict, Mode::Block, LayerLock::Default),
++            group(loose, Mode::Watch, LayerLock::Default),
++        ])?;
++        assert_eq!(
++            effective(&stack),
++            Some((
++                Mode::Block,
++                LayerLock::Default,
++                SettingSource::Layer(group_scope(strict))
++            )),
++            "strict group {strict}"
++        );
++        assert!(stack.violations.is_empty(), "nothing was locked");
++    }
++    Ok(())
++}
++
++#[test]
++fn a_group_lock_drops_and_reports_a_weaker_sibling() -> Result<(), PolicyError> {
++    for (locker, weaker) in [("a", "b"), ("b", "a")] {
++        let stack = compile(&[
++            group(locker, Mode::Block, LayerLock::Locked),
++            group(weaker, Mode::Watch, LayerLock::Default),
++        ])?;
++        assert_eq!(
++            effective(&stack).map(|(mode, lock, _)| (mode, lock)),
++            Some((Mode::Block, LayerLock::Locked))
++        );
++        let reported: Vec<_> = stack
++            .violations
++            .iter()
++            .map(|v| (v.scope.clone(), v.attempted))
++            .collect();
++        assert_eq!(reported, vec![(group_scope(weaker), Mode::Watch)]);
++    }
++    Ok(())
++}
++
++#[test]
++fn a_sibling_that_matches_or_exceeds_the_lock_is_accepted() -> Result<(), PolicyError> {
++    let stack = compile(&[
++        group("a", Mode::Ask, LayerLock::Locked),
++        group("b", Mode::Block, LayerLock::Default),
++    ])?;
++    assert_eq!(
++        effective(&stack),
++        Some((
++            Mode::Block,
++            LayerLock::Locked,
++            SettingSource::Layer(group_scope("b"))
++        ))
++    );
++    assert!(stack.violations.is_empty());
++    Ok(())
++}
++
++#[test]
++fn an_org_lock_drops_each_weaker_group_and_keeps_the_stricter_one() -> Result<(), PolicyError> {
++    let stack = compile(&[
++        document(LayerKind::Org, None, Mode::Ask, LayerLock::Locked),
++        group("a", Mode::Watch, LayerLock::Default),
++        group("b", Mode::Block, LayerLock::Default),
++    ])?;
++    assert_eq!(
++        effective(&stack).map(|(mode, _, source)| (mode, source)),
++        Some((Mode::Block, SettingSource::Layer(group_scope("b"))))
++    );
++    assert_eq!(reported_scopes(&stack), BTreeSet::from([group_scope("a")]));
++    Ok(())
++}
++
++#[test]
++fn the_result_does_not_depend_on_the_order_documents_are_given() -> Result<(), PolicyError> {
++    let documents = [
++        document(LayerKind::Org, None, Mode::Ask, LayerLock::Locked),
++        group("a", Mode::Watch, LayerLock::Default),
++        group("b", Mode::Block, LayerLock::Locked),
++        group("c", Mode::Ask, LayerLock::Default),
++    ];
++    let forward = compile(&documents)?;
++    let mut reversed = documents.to_vec();
++    reversed.reverse();
++    assert_eq!(compile(&reversed)?, forward);
++    assert_eq!(
++        reported_scopes(&forward),
++        BTreeSet::from([group_scope("a"), group_scope("c")])
++    );
++    Ok(())
++}
+diff --git a/crates/grdr-policy-ref/src/layers_ref.rs b/crates/grdr-policy-ref/src/layers_ref.rs
+index ce228a110cd9592ca581a93b228c9353c70adae3..32acbab3982b1e9e40aab7cb5f69d376a7a57f33 100644
+--- a/crates/grdr-policy-ref/src/layers_ref.rs
++++ b/crates/grdr-policy-ref/src/layers_ref.rs
+@@ -2,9 +2,9 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ //! Reference resolution of a layer stack: one rule at a time, no shared code with `grdr-core`.
+ 
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, BTreeSet};
+ 
+-use grdr_model::{LayerLock, LayerScope, LayerSettings, Mode};
++use grdr_model::{LayerKind, LayerLock, LayerRuleSetting, LayerScope, LayerSettings, Mode};
+ 
+ /// A rule's own setting in its pack: the default every layer starts from.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -25,14 +25,17 @@ pub struct RefResolvedRule {
+ #[derive(Debug, Clone, PartialEq, Eq, Default)]
+ pub struct RefLayerOutcome {
+     pub rules: BTreeMap<String, RefResolvedRule>,
+-    /// `(layer, rule id)` of every entry dropped for widening a locked setting above it.
++    /// `(layer, rule id)` of every entry dropped for widening a setting locked above it or by a sibling.
+     pub dropped: Vec<(LayerScope, String)>,
+ }
+ 
+-/// Resolves each base rule under `documents`, taken broadest layer first and by id within a kind.
++/// Resolves each base rule under `documents`, broadest kind first. Documents of one kind are
++/// siblings: the strictest accepted mode wins, any accepted lock holds, and a sibling weaker than
++/// a mode another sibling locked is dropped.
+ pub fn ref_resolve_layers(base: &[RefBaseRule], documents: &[LayerSettings]) -> RefLayerOutcome {
+     let mut ordered: Vec<&LayerSettings> = documents.iter().collect();
+     ordered.sort_by(|a, b| (a.scope.kind, &a.scope.id).cmp(&(b.scope.kind, &b.scope.id)));
++    let kinds: BTreeSet<LayerKind> = ordered.iter().map(|d| d.scope.kind).collect();
+ 
+     let mut outcome = RefLayerOutcome::default();
+     for rule in base {
+@@ -41,27 +44,48 @@ pub fn ref_resolve_layers(base: &[RefBaseRule], documents: &[LayerSettings]) ->
+             lock: rule.lock,
+             source: None,
+         };
+-        for document in &ordered {
+-            for entry in document.rules.iter().filter(|e| e.rule_id == rule.rule_id) {
+-                let widens_lock = current.lock == LayerLock::Locked && entry.mode < current.mode;
+-                if widens_lock {
+-                    outcome
+-                        .dropped
+-                        .push((document.scope.clone(), rule.rule_id.clone()));
+-                    continue;
+-                }
+-                let stays_locked =
+-                    current.lock == LayerLock::Locked || entry.lock == LayerLock::Locked;
+-                current = RefResolvedRule {
+-                    mode: entry.mode,
+-                    lock: if stays_locked {
+-                        LayerLock::Locked
+-                    } else {
+-                        LayerLock::Default
+-                    },
+-                    source: Some(document.scope.clone()),
+-                };
++        for kind in &kinds {
++            let entries: Vec<(&LayerScope, &LayerRuleSetting)> = ordered
++                .iter()
++                .filter(|d| d.scope.kind == *kind)
++                .flat_map(|d| {
++                    d.rules
++                        .iter()
++                        .filter(|e| e.rule_id == rule.rule_id)
++                        .map(move |e| (&d.scope, e))
++                })
++                .collect();
++            let (loosened, held): (Vec<_>, Vec<_>) = entries
++                .into_iter()
++                .partition(|(_, e)| current.lock == LayerLock::Locked && e.mode < current.mode);
++            let locked_modes: Vec<Mode> = held
++                .iter()
++                .filter(|(_, e)| e.lock == LayerLock::Locked)
++                .map(|(_, e)| e.mode)
++                .collect();
++            let (weak, accepted): (Vec<_>, Vec<_>) = held
++                .into_iter()
++                .partition(|(_, e)| locked_modes.iter().any(|locked| e.mode < *locked));
++            for (scope, _) in loosened.into_iter().chain(weak) {
++                outcome.dropped.push((scope.clone(), rule.rule_id.clone()));
+             }
++            let Some(strictest) = accepted.iter().map(|(_, e)| e.mode).max() else {
++                continue;
++            };
++            let stays_locked = current.lock == LayerLock::Locked
++                || accepted.iter().any(|(_, e)| e.lock == LayerLock::Locked);
++            current = RefResolvedRule {
++                mode: strictest,
++                lock: if stays_locked {
++                    LayerLock::Locked
++                } else {
++                    LayerLock::Default
++                },
++                source: accepted
++                    .iter()
++                    .find(|(_, e)| e.mode == strictest)
++                    .map(|(scope, _)| (*scope).clone()),
++            };
+         }
+         outcome.rules.insert(rule.rule_id.clone(), current);
+     }
+diff --git a/programs/grdr-server/README.md b/programs/grdr-server/README.md
+index 9615233e0d30591940f3cf5d38630091e14e240a..efcffe01901948257e51087cbdefe8639382a867 100644
+--- a/programs/grdr-server/README.md
++++ b/programs/grdr-server/README.md
+@@ -21,9 +21,17 @@ and a device. `SetLayerRule` sets a rule's mode at one layer and marks it `defau
+ layer may change it) or `locked` (a lower layer may only make it stricter). A setting that
+ widens a locked one above it is dropped, returned to the caller and recorded in the audit log as
+ `policy.layer-violation`; if a lock is added later over a setting already stored, the same record
+-appears and the stricter setting applies. `GetEffectivePolicy` shows every rule's effective
++appears and the stricter setting applies. Groups are siblings: for a device in several groups the
++strictest group setting wins, and a group that locks a mode drops a weaker setting of another
++group whichever id sorts first. A setting is checked for the organisation and for every distinct
++set of groups a device is in, and one that would be dropped for any of them is refused. Layer
++changes are recorded as policy changes (before, after, source and the hash of the effective packs)
++like any other rule change; `UpdateRuleMode` on a vendor rule keeps the organisation lock the
++rule already has and cannot lower it. `GetEffectivePolicy` shows every rule's effective
+ mode, its lock, the layer that set it and a hash of the effective packs, for the organisation, a
+-group or a device. Each device receives the packs resolved for its own groups at check-in.
++group or a device; a group or device id that is not the organisation's is refused. Each device
++receives the packs resolved for its own groups at check-in; devices in the same groups share one
++signed result, kept until a pack or a layer changes.
+ 
+ Customer rules live in customer packs owned by a layer (`customer.org`, `customer.group.<id>`,
+ `customer.device.<id>`); a group's pack only reaches the devices in that group. Every other
+diff --git a/programs/grdr-server/src/rpc/layers.rs b/programs/grdr-server/src/rpc/layers.rs
+index 5e8bc7a6f8882ed07bc9e79873df709323fe9709..25346c93005de7bcf89d999168c7c8f0b6197a5a 100644
+--- a/programs/grdr-server/src/rpc/layers.rs
++++ b/programs/grdr-server/src/rpc/layers.rs
+@@ -23,8 +23,9 @@ use grdr_proto::common::CollectionKind;
+ use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
+ use crate::rpc::{revision_for_ctx, run_rpc_ctx};
+ use crate::store::AppState;
+-use crate::store::policy_layers::{LayerRuleChange, PolicyView, SetLayerRuleInput, scope_error};
++use crate::store::policy_layers::{LayerRuleChange, SetLayerRuleInput, SettingChange};
+ use crate::store::policy_ops::PolicyWriter;
++use crate::store::policy_views::scope_error;
+ 
+ const SOURCE_PACK: &str = "pack";
+ 
+@@ -38,14 +39,11 @@ pub async fn get_effective_policy(
+         request,
+         |state, auth, req: GetEffectivePolicyRequest| async move {
+             let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "effective_policy");
+-            let view = {
+-                let guard = state.inner.read().await;
+-                match (req.device_id.as_deref(), req.group_id.as_deref()) {
+-                    (Some(device), _) => PolicyView::device(&guard, &auth.tenant_id, device),
+-                    (None, Some(group)) => PolicyView::group(group),
+-                    (None, None) => PolicyView::organisation(),
+-                }
+-            };
++            let view = state.inner.read().await.view_for_request(
++                &auth.tenant_id,
++                req.group_id.as_deref(),
++                req.device_id.as_deref(),
++            )?;
+             let policy = state.effective_policy(&auth.tenant_id, &view).await?;
+             Ok((
+                 GetEffectivePolicyResponse {
+@@ -76,7 +74,7 @@ pub async fn set_layer_rule(State(state): State<AppState>, request: Request<Body
+             })?;
+             let scope = LayerScope::new(kind, req.scope_id.as_deref()).map_err(scope_error)?;
+             let setting = if req.reset.unwrap_or(false) {
+-                None
++                SettingChange::Reset
+             } else {
+                 let mode = proto_to_mode(req.mode).ok_or_else(|| {
+                     bad_request(
+@@ -90,7 +88,7 @@ pub async fn set_layer_rule(State(state): State<AppState>, request: Request<Body
+                 } else {
+                     LayerLock::Default
+                 };
+-                Some((mode, lock))
++                SettingChange::Set(mode, lock)
+             };
+             let writer = PolicyWriter::new(&auth, PolicyAuditSource::Console)?;
+             let change = state
+@@ -103,8 +101,6 @@ pub async fn set_layer_rule(State(state): State<AppState>, request: Request<Body
+                     },
+                 )
+                 .await?;
+-            state.bump_revision(CollectionKind::Packs);
+-            state.bump_revision(CollectionKind::AuditEvents);
+             let response = match change {
+                 LayerRuleChange::Applied(rule) => SetLayerRuleResponse {
+                     rule: Some(rule_to_view(&rule)),
+diff --git a/programs/grdr-server/src/store/device_inventory.rs b/programs/grdr-server/src/store/device_inventory.rs
+index 8d151ba4939239abde0874b4856846a40a1f2913..e114576345375e9ffb5d42e5d7fd838d24fdc39a 100644
+--- a/programs/grdr-server/src/store/device_inventory.rs
++++ b/programs/grdr-server/src/store/device_inventory.rs
+@@ -2,6 +2,7 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+ use std::collections::BTreeMap;
++use std::sync::Arc;
+ 
+ use grdr_model::enrolment::DeviceAdmission;
+ use grdr_model::error::CODE_INVALID_INPUT;
+@@ -200,7 +201,7 @@ impl AppState {
+                 }
+             }
+         } else {
+-            Vec::new()
++            Arc::default()
+         };
+         let (packs, grants, kill_switch) = {
+             let code_before = previous
+@@ -320,8 +321,9 @@ impl AppState {
+             }
+             (
+                 layered_packs
+-                    .into_iter()
++                    .iter()
+                     .filter(|pack| verify_pack(pack, &trusted_keys) == SignatureStatus::Verified)
++                    .cloned()
+                     .collect(),
+                 guard
+                     .grants
+diff --git a/programs/grdr-server/src/store/init.rs b/programs/grdr-server/src/store/init.rs
+index f61fee7d08cf49beea4123e6741d0e84f4a454fb..a672f43feadf85f1d994b17aa3e821bed8ec9b72 100644
+--- a/programs/grdr-server/src/store/init.rs
++++ b/programs/grdr-server/src/store/init.rs
+@@ -245,6 +245,7 @@ impl AppState {
+             detect,
+             activity_reads: Arc::default(),
+             tail_polls: Arc::default(),
++            layer_packs: Arc::default(),
+             #[cfg(test)]
+             fail_persist: Arc::default(),
+             #[cfg(test)]
+diff --git a/programs/grdr-server/src/store/mod.rs b/programs/grdr-server/src/store/mod.rs
+index 819fac92d50dd1b1f5909b6d45cd2e948605f82f..3fd04a8de1329a970dc883da1782e81820cdb973 100644
+--- a/programs/grdr-server/src/store/mod.rs
++++ b/programs/grdr-server/src/store/mod.rs
+@@ -59,10 +59,17 @@ mod org_intel_verify;
+ mod overview;
+ mod persistence;
+ mod policy_audit;
++mod policy_layer_audit;
++mod policy_layer_cache;
++#[cfg(test)]
++mod policy_layer_realm_tests;
++#[cfg(test)]
++mod policy_layer_sibling_tests;
+ pub(crate) mod policy_layers;
+ #[cfg(test)]
+ mod policy_layers_tests;
+ pub(crate) mod policy_ops;
++pub(crate) mod policy_views;
+ pub mod profile;
+ mod query_ir;
+ mod receipt_audit;
+@@ -288,6 +295,8 @@ pub struct AppState {
+     pub(crate) detect: Arc<crate::detect::DetectHost>,
+     pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
+     pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
++    /// Signed packs per device view, between check-ins (`policy_layer_cache`).
++    pub(crate) layer_packs: Arc<policy_layer_cache::LayerPackCache>,
+     /// Makes store snapshots fail, to test what callers do when the store refuses a write.
+     #[cfg(test)]
+     pub(crate) fail_persist: Arc<std::sync::atomic::AtomicBool>,
+diff --git a/programs/grdr-server/src/store/policy_layer_audit.rs b/programs/grdr-server/src/store/policy_layer_audit.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ae95c9fc73786dbe3e2ccb7032a51b29661d986
+--- /dev/null
++++ b/programs/grdr-server/src/store/policy_layer_audit.rs
+@@ -0,0 +1,159 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Audit records of layer changes. They carry the shared `PolicyAuditChange`, so the history,
++//! the source (Console or API) and the OCSF export read the same as for any other rule change.
++
++use jiff::Timestamp;
++use uuid::Uuid;
++
++use grdr_core::policy::LayerStack;
++use grdr_model::{
++    AuditEntry, LAYER_VIOLATION_KIND, LayerLock, LayerScope, LayerViolation, Mode,
++    PolicyAuditChange, PolicyAuditSource, PolicyRule,
++};
++
++pub(super) const LAYER_SET_KIND: &str = "policy.layer.set";
++
++/// A rule as one view enforces it, with the effective hash of that view's packs.
++pub(super) struct InForce {
++    pub(super) pack_id: String,
++    pub(super) rule: PolicyRule,
++    pub(super) effective_hash: String,
++}
++
++/// Who changed the layers, and for which organisation.
++pub(super) struct LayerAuthor<'a> {
++    pub(super) org_id: &'a str,
++    pub(super) principal: &'a str,
++    pub(super) source: PolicyAuditSource,
++    pub(super) now: Timestamp,
++}
++
++impl InForce {
++    pub(super) fn of(stack: &LayerStack, rule_id: &str) -> Option<Self> {
++        stack.packs.iter().find_map(|pack| {
++            pack.rules
++                .iter()
++                .find(|rule| rule.id == rule_id)
++                .map(|rule| Self {
++                    pack_id: pack.id.clone(),
++                    rule: rule.clone(),
++                    effective_hash: stack.effective_hash.clone(),
++                })
++        })
++    }
++
++    fn at_mode(&self, mode: Mode) -> PolicyRule {
++        PolicyRule {
++            mode,
++            enabled: mode != Mode::Off,
++            ..self.rule.clone()
++        }
++    }
++}
++
++impl LayerAuthor<'_> {
++    pub(super) fn set_entry(
++        &self,
++        summary: String,
++        rule_id: &str,
++        before: Option<InForce>,
++        after: Option<InForce>,
++    ) -> AuditEntry {
++        let pack_id = after
++            .as_ref()
++            .or(before.as_ref())
++            .map(|in_force| in_force.pack_id.clone())
++            .unwrap_or_default();
++        let digest = after
++            .as_ref()
++            .map(|in_force| in_force.effective_hash.clone());
++        self.entry(LAYER_SET_KIND, summary, rule_id.to_owned(), |change_id| {
++            PolicyAuditChange {
++                change_id,
++                source: self.source,
++                source_ref: None,
++                approver: None,
++                pack_id,
++                revision_digest: digest,
++                before: before.map(|in_force| in_force.rule),
++                after: after.map(|in_force| in_force.rule),
++            }
++        })
++    }
++
++    pub(super) fn violation_entry(
++        &self,
++        violation: &LayerViolation,
++        in_force: Option<InForce>,
++    ) -> AuditEntry {
++        let summary = format!(
++            "Dropped the {} layer's {} setting for `{}`: {}",
++            violation.scope.label(),
++            violation.attempted.label(),
++            violation.rule_id,
++            violation.detail
++        );
++        self.entry(
++            LAYER_VIOLATION_KIND,
++            summary,
++            violation.rule_id.clone(),
++            |change_id| PolicyAuditChange {
++                change_id,
++                source: self.source,
++                source_ref: None,
++                approver: None,
++                pack_id: in_force
++                    .as_ref()
++                    .map(|held| held.pack_id.clone())
++                    .unwrap_or_default(),
++                revision_digest: in_force.as_ref().map(|held| held.effective_hash.clone()),
++                before: in_force.as_ref().map(|held| held.rule.clone()),
++                after: in_force
++                    .as_ref()
++                    .map(|held| held.at_mode(violation.attempted)),
++            },
++        )
++    }
++
++    fn entry(
++        &self,
++        kind: &str,
++        summary: String,
++        target: String,
++        change: impl FnOnce(String) -> PolicyAuditChange,
++    ) -> AuditEntry {
++        let id = format!("aud_{}", Uuid::now_v7().simple());
++        AuditEntry {
++            timestamp: self.now,
++            kind: kind.into(),
++            actor: self.principal.to_owned(),
++            summary,
++            target,
++            org_id: Some(self.org_id.to_owned()),
++            policy_change: Some(Box::new(change(id.clone()))),
++            id,
++        }
++    }
++}
++
++pub(super) fn setting_summary(
++    rule_id: &str,
++    scope: &LayerScope,
++    setting: Option<(Mode, LayerLock)>,
++) -> String {
++    let layer = scope.label();
++    match setting {
++        None => format!("Removed the {layer} layer's setting for `{rule_id}`"),
++        Some((mode, lock)) => format!(
++            "Set `{rule_id}` to {} ({}) at the {layer} layer",
++            mode.label(),
++            if lock == LayerLock::Locked {
++                "locked"
++            } else {
++                "default"
++            },
++        ),
++    }
++}
+diff --git a/programs/grdr-server/src/store/policy_layer_cache.rs b/programs/grdr-server/src/store/policy_layer_cache.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..57321ff4727217bae32ba294958297854572224f
+--- /dev/null
++++ b/programs/grdr-server/src/store/policy_layer_cache.rs
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The signed packs each device view enforces, kept between check-ins. A check-in resolves the
++//! layer stack and signs every pack the layers changed; without this every check-in in an
++//! organisation repeats that work under the store lock.
++//!
++//! Key: (organisation, view), where the view holds only the groups and the device that own a
++//! layer document or a customer pack, so devices in the same groups share one entry. Entries
++//! are valid for one revision of the packs collection, which every write to the packs or the
++//! layers advances; a different revision drops all of them. The number of entries is at most the
++//! distinct in-use group sets of the organisations that checked in since the last write.
++
++use std::collections::BTreeMap;
++use std::sync::{Arc, Mutex, PoisonError};
++
++use grdr_model::PolicyPack;
++
++use super::policy_views::PolicyView;
++
++type Key = (String, PolicyView);
++
++#[derive(Default)]
++pub(crate) struct LayerPackCache {
++    state: Mutex<CacheState>,
++}
++
++#[derive(Default)]
++struct CacheState {
++    revision: u64,
++    views: BTreeMap<Key, Arc<Vec<PolicyPack>>>,
++}
++
++impl CacheState {
++    fn at_revision(&mut self, revision: u64) -> &mut Self {
++        if self.revision != revision {
++            self.revision = revision;
++            self.views.clear();
++        }
++        self
++    }
++}
++
++impl LayerPackCache {
++    pub(super) fn get(&self, revision: u64, key: &Key) -> Option<Arc<Vec<PolicyPack>>> {
++        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
++        state.at_revision(revision).views.get(key).cloned()
++    }
++
++    pub(super) fn put(&self, revision: u64, key: Key, packs: Arc<Vec<PolicyPack>>) {
++        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
++        state.at_revision(revision).views.insert(key, packs);
++    }
++}
+diff --git a/programs/grdr-server/src/store/policy_layer_realm_tests.rs b/programs/grdr-server/src/store/policy_layer_realm_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6712d1e516983209158a41ea2859aac08ca706f5
+--- /dev/null
++++ b/programs/grdr-server/src/store/policy_layer_realm_tests.rs
+@@ -0,0 +1,376 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Who may change layers, and that one organisation's layers never reach another's devices.
++
++use std::collections::BTreeMap;
++
++use axum::Router;
++use axum::body::Body;
++use axum::http::{Method, Request, StatusCode, header};
++use tower::ServiceExt as _;
++
++use grdr_model::error::CODE_UNAUTHORIZED;
++use grdr_model::proto_conv::mode_to_proto;
++use grdr_model::{LayerKind, LayerLock, LayerScope, Mode, PolicyAuditSource};
++use grdr_proto::api::policy::{GetEffectivePolicyRequest, SetLayerRuleRequest};
++
++use super::policy_layers::LayerRuleChange;
++use super::policy_layers_tests::{scope, set, store};
++use super::policy_ops::PolicyWriter;
++use super::policy_views::{CODE_LAYER_SCOPE_UNKNOWN, PolicyView};
++use super::{AppState, StoreData};
++use crate::auth::{
++    AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind,
++    ServerSecurityConfig,
++};
++use crate::routes;
++
++const ORG_A: &str = "org-realm-a";
++const ORG_B: &str = "org-realm-b";
++const POLICY_PATH: &str = "/grdr.api.policy.v1alpha1.PolicyService";
++
++fn principal(tenant: &str, plane: AuthPlane, roles: &[&str]) -> AuthContext {
++    AuthContext {
++        principal_id: format!("acc_{tenant}"),
++        tenant_id: tenant.to_owned(),
++        plane,
++        kind: PrincipalKind::Person,
++        roles: roles.iter().map(|role| (*role).to_owned()).collect(),
++        token_scopes: None,
++        sponsor: None,
++        confirmation: ConfirmAssertion::ConfirmedIntent,
++    }
++}
++
++async fn enrol(state: &AppState, org: &str, device: &str, group: &str) {
++    let mut guard = state.inner.write().await;
++    guard
++        .respond
++        .device_orgs
++        .insert(device.to_owned(), org.to_owned());
++    guard
++        .respond
++        .device_groups
++        .insert(format!("{org}::{device}"), vec![group.to_owned()]);
++}
++
++fn managed_rule(data: &StoreData, org: &str) -> String {
++    data.packs_for(org)
++        .iter()
++        .filter(|pack| LayerScope::owning_customer_pack(&pack.id).is_none())
++        .flat_map(|pack| &pack.rules)
++        .find(|rule| !rule.locked)
++        .map(|rule| rule.id.clone())
++        .expect("an unlocked managed rule")
++}
++
++async fn try_set(
++    state: &AppState,
++    who: &AuthContext,
++    layer: LayerScope,
++    rule: &str,
++) -> Result<LayerRuleChange, grdr_model::CodedError> {
++    let writer = PolicyWriter::new(who, PolicyAuditSource::Console)?;
++    state
++        .set_layer_rule(writer, set(layer, rule, Mode::Block, LayerLock::Default))
++        .await
++}
++
++#[tokio::test]
++async fn only_a_console_principal_with_policy_write_changes_layers() {
++    let state = store();
++    let rule = managed_rule(&*state.inner.read().await, ORG_A);
++    let org = scope(LayerKind::Org, None);
++
++    for (plane, roles, label) in [
++        (
++            AuthPlane::Operator,
++            &["policy-author"][..],
++            "operator plane",
++        ),
++        (
++            AuthPlane::Console,
++            &["policy-contributor"][..],
++            "no policy.draft.write",
++        ),
++        (AuthPlane::Console, &[][..], "no role"),
++    ] {
++        let refused = try_set(&state, &principal(ORG_A, plane, roles), org.clone(), &rule)
++            .await
++            .expect_err(label);
++        assert_eq!(refused.code, CODE_UNAUTHORIZED, "{label}");
++    }
++    assert!(state.inner.read().await.layers_in(ORG_A).is_empty());
++
++    let author = principal(ORG_A, AuthPlane::Console, &["policy-author"]);
++    let applied = try_set(&state, &author, org, &rule).await;
++    assert!(matches!(applied, Ok(LayerRuleChange::Applied(_))));
++}
++
++#[tokio::test]
++async fn the_provider_layer_needs_a_provider_policy_role() {
++    let state = store();
++    let rule = managed_rule(&*state.inner.read().await, ORG_A);
++    let provider = scope(LayerKind::Provider, None);
++
++    let author = principal(ORG_A, AuthPlane::Console, &["policy-author"]);
++    let refused = try_set(&state, &author, provider.clone(), &rule)
++        .await
++        .expect_err("an organisation policy author is not a provider");
++    assert_eq!(refused.code, CODE_UNAUTHORIZED);
++
++    let technician = principal(ORG_A, AuthPlane::Console, &["provider-policy-technician"]);
++    let applied = try_set(&state, &technician, provider, &rule).await;
++    assert!(
++        matches!(applied, Ok(LayerRuleChange::Applied(_))),
++        "{applied:?}"
++    );
++}
++
++#[tokio::test]
++async fn an_organisation_cannot_target_another_organisations_groups_or_devices() {
++    let state = store();
++    enrol(&state, ORG_B, "dev-b", "eng-b").await;
++    let rule = managed_rule(&*state.inner.read().await, ORG_A);
++    let author = principal(ORG_A, AuthPlane::Console, &["policy-author"]);
++
++    for foreign in [
++        scope(LayerKind::Group, Some("eng-b")),
++        scope(LayerKind::Device, Some("dev-b")),
++    ] {
++        let refused = try_set(&state, &author, foreign, &rule)
++            .await
++            .expect_err("a scope of another organisation");
++        assert_eq!(refused.code, CODE_LAYER_SCOPE_UNKNOWN);
++    }
++    assert!(state.inner.read().await.layers_in(ORG_A).is_empty());
++
++    let guard = state.inner.read().await;
++    for (group, device) in [(Some("eng-b"), None), (None, Some("dev-b"))] {
++        let refused = guard
++            .view_for_request(ORG_A, group, device)
++            .expect_err("a view of another organisation");
++        assert_eq!(refused.code, CODE_LAYER_SCOPE_UNKNOWN);
++    }
++    assert!(guard.view_for_request(ORG_B, Some("eng-b"), None).is_ok());
++    assert!(guard.view_for_request(ORG_B, None, Some("dev-b")).is_ok());
++    assert!(
++        guard
++            .view_for_request(ORG_B, Some("eng-b"), Some("dev-a"))
++            .is_err(),
++        "the device named wins and is not this organisation's"
++    );
++}
++
++#[tokio::test]
++async fn one_organisations_layers_never_change_anothers_policy_or_check_in_packs() {
++    let state = store();
++    enrol(&state, ORG_A, "dev-a", "eng").await;
++    enrol(&state, ORG_B, "dev-b", "eng").await;
++    let rule = managed_rule(&*state.inner.read().await, ORG_A);
++    let author = principal(ORG_A, AuthPlane::Console, &["policy-author"]);
++
++    let mode_in = |packs: &[grdr_model::PolicyPack]| {
++        packs
++            .iter()
++            .flat_map(|pack| &pack.rules)
++            .find(|r| r.id == rule)
++            .map(|r| r.mode)
++            .expect("rule delivered")
++    };
++    let before_b = {
++        let guard = state.inner.read().await;
++        mode_in(&state.device_packs(&guard, ORG_B, "dev-b").expect("packs"))
++    };
++
++    for layer in [
++        scope(LayerKind::Org, None),
++        scope(LayerKind::Group, Some("eng")),
++        scope(LayerKind::Device, Some("dev-a")),
++    ] {
++        try_set(&state, &author, layer, &rule)
++            .await
++            .expect("organisation A layer");
++    }
++
++    let guard = state.inner.read().await;
++    assert_eq!(
++        mode_in(&state.device_packs(&guard, ORG_A, "dev-a").expect("packs")),
++        Mode::Block
++    );
++    assert_eq!(
++        mode_in(&state.device_packs(&guard, ORG_B, "dev-b").expect("packs")),
++        before_b,
++        "organisation B's check-in is unchanged"
++    );
++    assert!(guard.layers_in(ORG_B).is_empty());
++    let b_view = PolicyView::device(&guard, ORG_B, "dev-b");
++    let b_policy = guard.effective_stack(ORG_B, &b_view).expect("stack");
++    assert!(
++        b_policy
++            .rules
++            .iter()
++            .all(|r| r.source == grdr_model::SettingSource::Pack)
++    );
++}
++
++fn security() -> ServerSecurityConfig {
++    let identity = |tenant: &str, plane: AuthPlane, roles: &[&str]| PrincipalIdentity {
++        principal_id: format!("acc_{tenant}"),
++        tenant_id: tenant.to_owned(),
++        plane,
++        kind: PrincipalKind::Person,
++        roles: roles.iter().map(|role| (*role).to_owned()).collect(),
++        assurance: ConfirmAssertion::ConfirmedIntent,
++    };
++    ServerSecurityConfig {
++        api_token: Some("console-fallback".into()),
++        operator_token: Some("test-operator-token".into()),
++        principal_tokens: BTreeMap::from([
++            (
++                "tok-reader-a".to_owned(),
++                identity(ORG_A, AuthPlane::Console, &["policy-contributor"]),
++            ),
++            (
++                "tok-author-b".to_owned(),
++                identity(ORG_B, AuthPlane::Console, &["policy-author"]),
++            ),
++            (
++                "tok-operator".to_owned(),
++                identity("opr", AuthPlane::Operator, &["platform-operator"]),
++            ),
++        ]),
++        ..Default::default()
++    }
++}
++
++async fn call(
++    app: &Router,
++    token: &str,
++    method: &str,
++    body: &impl serde::Serialize,
++) -> (StatusCode, String) {
++    let path = format!("{POLICY_PATH}/{method}");
++    let bytes = serde_json::to_vec(body).expect("request body");
++    let bearer = format!("Bearer {token}");
++    let src = crate::confirm::test_support::pair_headers(&[
++        ("authorization", bearer.as_str()),
++        ("content-type", "application/json"),
++        ("connect-protocol-version", "1"),
++    ]);
++    let confirm = crate::confirm::test_support::preview_confirm_headers(
++        app,
++        Method::POST,
++        &path,
++        &src,
++        &bytes,
++    )
++    .await;
++    let mut request = Request::post(&path)
++        .header(header::AUTHORIZATION, bearer)
++        .header(header::CONTENT_TYPE, "application/json")
++        .header("connect-protocol-version", "1");
++    for (name, value) in confirm {
++        request = request.header(name, value);
++    }
++    let response = app
++        .clone()
++        .oneshot(request.body(Body::from(bytes)).expect("request"))
++        .await
++        .expect("response");
++    let status = response.status();
++    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
++        .await
++        .expect("body");
++    (status, String::from_utf8_lossy(&body).into_owned())
++}
++
++#[tokio::test]
++async fn the_layer_rpcs_refuse_the_wrong_plane_role_and_organisation() {
++    let state = store();
++    enrol(&state, ORG_A, "dev-a", "eng").await;
++    enrol(&state, ORG_B, "dev-b", "eng-b").await;
++    let rule = managed_rule(&*state.inner.read().await, ORG_A);
++    let app = routes::build_router_with_security(state.clone(), None, security());
++    let set_request = |layer: &str, scope_id: Option<&str>| SetLayerRuleRequest {
++        layer: layer.into(),
++        scope_id: scope_id.map(str::to_owned),
++        rule_id: rule.clone(),
++        mode: mode_to_proto(Mode::Block),
++        locked: false,
++        reset: None,
++    };
++
++    let (status, _) = call(
++        &app,
++        "tok-reader-a",
++        "SetLayerRule",
++        &set_request("org", None),
++    )
++    .await;
++    assert_eq!(
++        status,
++        StatusCode::FORBIDDEN,
++        "a role without policy.draft.write"
++    );
++    let (status, _) = call(
++        &app,
++        "tok-operator",
++        "SetLayerRule",
++        &set_request("org", None),
++    )
++    .await;
++    assert_ne!(status, StatusCode::OK, "the operator plane");
++    let (status, _) = call(
++        &app,
++        "tok-operator",
++        "GetEffectivePolicy",
++        &GetEffectivePolicyRequest::default(),
++    )
++    .await;
++    assert_ne!(
++        status,
++        StatusCode::OK,
++        "the operator plane reads no tenant policy"
++    );
++
++    let (status, body) = call(
++        &app,
++        "tok-author-b",
++        "SetLayerRule",
++        &set_request("group", Some("eng")),
++    )
++    .await;
++    assert_ne!(status, StatusCode::OK, "organisation A's group: {body}");
++    assert!(body.contains(CODE_LAYER_SCOPE_UNKNOWN), "{body}");
++
++    let (status, body) = call(
++        &app,
++        "tok-reader-a",
++        "GetEffectivePolicy",
++        &GetEffectivePolicyRequest {
++            group_id: Some("eng-b".into()),
++            device_id: None,
++        },
++    )
++    .await;
++    assert_ne!(status, StatusCode::OK, "organisation B's group: {body}");
++    assert!(body.contains(CODE_LAYER_SCOPE_UNKNOWN), "{body}");
++
++    let (status, body) = call(
++        &app,
++        "tok-reader-a",
++        "GetEffectivePolicy",
++        &GetEffectivePolicyRequest {
++            group_id: Some("eng".into()),
++            device_id: None,
++        },
++    )
++    .await;
++    assert_eq!(status, StatusCode::OK, "{body}");
++
++    let guard = state.inner.read().await;
++    assert!(guard.layers_in(ORG_A).is_empty());
++    assert!(guard.layers_in(ORG_B).is_empty());
++}
+diff --git a/programs/grdr-server/src/store/policy_layer_sibling_tests.rs b/programs/grdr-server/src/store/policy_layer_sibling_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..efc4234c1a20bd38131bfaeca0db5f9f76f3d16a
+--- /dev/null
++++ b/programs/grdr-server/src/store/policy_layer_sibling_tests.rs
+@@ -0,0 +1,388 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! A device in several groups, what a layer change records, and what a check-in is served.
++
++use std::sync::Arc;
++
++use grdr_model::{
++    AuditEntry, LAYER_VIOLATION_KIND, LayerKind, LayerLock, Mode, PolicyAuditSource, PolicyRule,
++    UpdateRuleModeInput,
++};
++
++use super::policy_layer_audit::LAYER_SET_KIND;
++use super::policy_layers::LayerRuleChange;
++use super::policy_layers_tests::{
++    ADMIN, ORG, create_rule, scope, set, store, violation_audits, writer,
++};
++use super::policy_ops::PolicyWriter;
++use super::{AppState, MAX_RETAINED_EVENTS};
++
++async fn join_groups(state: &AppState, device: &str, groups: &[&str]) {
++    let mut guard = state.inner.write().await;
++    guard
++        .respond
++        .device_orgs
++        .insert(device.to_owned(), ORG.to_owned());
++    guard.respond.device_groups.insert(
++        format!("{ORG}::{device}"),
++        groups.iter().map(|g| (*g).to_owned()).collect(),
++    );
++}
++
++async fn delivered_mode(state: &AppState, device: &str, rule_id: &str) -> Mode {
++    let guard = state.inner.read().await;
++    state
++        .device_packs(&guard, ORG, device)
++        .expect("device packs")
++        .iter()
++        .flat_map(|pack| &pack.rules)
++        .find(|rule| rule.id == rule_id)
++        .map(|rule| rule.mode)
++        .expect("rule delivered")
++}
++
++async fn newest_entry(state: &AppState, kind: &str) -> AuditEntry {
++    let guard = state.inner.read().await;
++    guard
++        .audit
++        .iter()
++        .find(|entry| entry.kind == kind)
++        .cloned()
++        .expect("audit entry")
++}
++
++fn mode_of(rule: &Option<PolicyRule>) -> Mode {
++    rule.as_ref().expect("rule recorded").mode
++}
++
++#[tokio::test]
++async fn the_stricter_group_wins_whichever_id_sorts_last() {
++    for (strict, loose) in [("a", "b"), ("b", "a")] {
++        let state = store();
++        let rule = create_rule(&state, "Two groups", Mode::Ask).await;
++        join_groups(&state, "dev-1", &["a", "b"]).await;
++        for (group, mode) in [(strict, Mode::Block), (loose, Mode::Watch)] {
++            state
++                .set_layer_rule(
++                    writer(),
++                    set(
++                        scope(LayerKind::Group, Some(group)),
++                        &rule,
++                        mode,
++                        LayerLock::Default,
++                    ),
++                )
++                .await
++                .expect("group setting");
++        }
++        assert_eq!(
++            delivered_mode(&state, "dev-1", &rule).await,
++            Mode::Block,
++            "strict group {strict}"
++        );
++    }
++}
++
++#[tokio::test]
++async fn a_group_lock_refuses_a_weaker_sibling_and_reports_it() {
++    let state = store();
++    let rule = create_rule(&state, "Sibling lock", Mode::Ask).await;
++    join_groups(&state, "dev-1", &["a", "b"]).await;
++    let group_b = scope(LayerKind::Group, Some("b"));
++
++    state
++        .set_layer_rule(
++            writer(),
++            set(
++                scope(LayerKind::Group, Some("a")),
++                &rule,
++                Mode::Block,
++                LayerLock::Locked,
++            ),
++        )
++        .await
++        .expect("group a lock");
++    let weaker = state
++        .set_layer_rule(
++            writer(),
++            set(group_b.clone(), &rule, Mode::Watch, LayerLock::Default),
++        )
++        .await
++        .expect("set returns the violation");
++
++    assert!(matches!(
++        weaker,
++        LayerRuleChange::Dropped(ref v) if v.scope == group_b && v.attempted == Mode::Watch
++    ));
++    assert_eq!(violation_audits(&state).await, 1);
++    assert_eq!(delivered_mode(&state, "dev-1", &rule).await, Mode::Block);
++}
++
++#[tokio::test]
++async fn a_sibling_lock_set_later_reports_the_setting_it_overrides() {
++    let state = store();
++    let rule = create_rule(&state, "Late sibling lock", Mode::Ask).await;
++    join_groups(&state, "dev-1", &["a", "b"]).await;
++
++    state
++        .set_layer_rule(
++            writer(),
++            set(
++                scope(LayerKind::Group, Some("b")),
++                &rule,
++                Mode::Watch,
++                LayerLock::Default,
++            ),
++        )
++        .await
++        .expect("group b setting");
++    assert_eq!(violation_audits(&state).await, 0);
++
++    state
++        .set_layer_rule(
++            writer(),
++            set(
++                scope(LayerKind::Group, Some("a")),
++                &rule,
++                Mode::Block,
++                LayerLock::Locked,
++            ),
++        )
++        .await
++        .expect("group a lock");
++
++    assert_eq!(violation_audits(&state).await, 1);
++    assert_eq!(delivered_mode(&state, "dev-1", &rule).await, Mode::Block);
++}
++
++#[tokio::test]
++async fn a_device_outside_the_locking_group_keeps_its_own_group_setting() {
++    let state = store();
++    let rule = create_rule(&state, "Other devices", Mode::Ask).await;
++    join_groups(&state, "dev-1", &["a"]).await;
++    join_groups(&state, "dev-2", &["b"]).await;
++    for (group, mode, lock) in [
++        ("a", Mode::Block, LayerLock::Locked),
++        ("b", Mode::Block, LayerLock::Default),
++    ] {
++        state
++            .set_layer_rule(
++                writer(),
++                set(scope(LayerKind::Group, Some(group)), &rule, mode, lock),
++            )
++            .await
++            .expect("group setting");
++    }
++    assert_eq!(violation_audits(&state).await, 0);
++    assert_eq!(delivered_mode(&state, "dev-2", &rule).await, Mode::Block);
++}
++
++#[tokio::test]
++async fn a_layer_change_carries_the_shared_policy_change_record() {
++    let state = store();
++    let rule = create_rule(&state, "Recorded", Mode::Watch).await;
++    state
++        .set_layer_rule(
++            PolicyWriter::for_test_org(ORG, ADMIN),
++            set(
++                scope(LayerKind::Org, None),
++                &rule,
++                Mode::Ask,
++                LayerLock::Locked,
++            ),
++        )
++        .await
++        .expect("org lock");
++    join_groups(&state, "dev-1", &["eng"]).await;
++    state
++        .set_layer_rule(
++            writer(),
++            set(
++                scope(LayerKind::Group, Some("eng")),
++                &rule,
++                Mode::Watch,
++                LayerLock::Default,
++            ),
++        )
++        .await
++        .expect("weaker group setting");
++
++    let set_entry = {
++        let guard = state.inner.read().await;
++        guard
++            .audit
++            .iter()
++            .find(|entry| entry.kind == LAYER_SET_KIND)
++            .cloned()
++            .expect("the org lock was recorded")
++    };
++    let change = set_entry.policy_change.expect("policy change record");
++    assert_eq!(change.source, PolicyAuditSource::Api);
++    assert_eq!(change.pack_id, "customer.org");
++    assert_eq!(mode_of(&change.before), Mode::Watch);
++    assert_eq!(mode_of(&change.after), Mode::Ask);
++    assert!(change.after.as_ref().is_some_and(|rule| rule.locked));
++    assert!(change.revision_digest.is_some());
++
++    let violation = newest_entry(&state, LAYER_VIOLATION_KIND).await;
++    let change = violation.policy_change.expect("policy change record");
++    assert_eq!(mode_of(&change.before), Mode::Ask);
++    assert_eq!(mode_of(&change.after), Mode::Watch);
++    assert_eq!(change.pack_id, "customer.org");
++}
++
++#[tokio::test]
++async fn layer_audit_entries_stay_within_the_audit_budget() {
++    let state = store();
++    let rule = create_rule(&state, "Budgeted", Mode::Watch).await;
++    {
++        let mut guard = state.inner.write().await;
++        let filler: Vec<AuditEntry> = (0..MAX_RETAINED_EVENTS)
++            .map(|n| AuditEntry {
++                id: format!("filler-{n}"),
++                timestamp: jiff::Timestamp::now(),
++                kind: "policy.rule.updated".into(),
++                actor: ADMIN.into(),
++                summary: "filler".into(),
++                target: "filler".into(),
++                org_id: Some(ORG.into()),
++                policy_change: None,
++            })
++            .collect();
++        guard.audit = filler;
++    }
++    state
++        .set_layer_rule(
++            writer(),
++            set(
++                scope(LayerKind::Org, None),
++                &rule,
++                Mode::Ask,
++                LayerLock::Default,
++            ),
++        )
++        .await
++        .expect("org setting");
++    let guard = state.inner.read().await;
++    assert!(guard.audit.len() <= MAX_RETAINED_EVENTS);
++    assert_eq!(
++        guard.audit.first().map(|entry| entry.kind.as_str()),
++        Some(LAYER_SET_KIND)
++    );
++}
++
++#[tokio::test]
++async fn the_protect_mode_control_keeps_an_org_lock_and_refuses_to_lower_it() {
++    let state = store();
++    let managed_rule = {
++        let guard = state.inner.read().await;
++        guard
++            .packs_for(ORG)
++            .iter()
++            .filter(|pack| grdr_model::LayerScope::owning_customer_pack(&pack.id).is_none())
++            .flat_map(|pack| &pack.rules)
++            .find(|rule| !rule.locked)
++            .map(|rule| rule.id.clone())
++            .expect("an unlocked managed rule")
++    };
++    join_groups(&state, "dev-1", &["eng"]).await;
++    state
++        .set_layer_rule(
++            writer(),
++            set(
++                scope(LayerKind::Org, None),
++                &managed_rule,
++                Mode::Ask,
++                LayerLock::Locked,
++            ),
++        )
++        .await
++        .expect("org lock");
++
++    let raised = state
++        .update_rule_mode(
++            writer(),
++            &managed_rule,
++            UpdateRuleModeInput {
++                mode: Mode::Block,
++                replay_confirmed: None,
++            },
++        )
++        .await
++        .expect("raising a locked rule");
++    assert!(raised.locked, "the org lock survives a mode change");
++
++    let lowered = state
++        .update_rule_mode(
++            writer(),
++            &managed_rule,
++            UpdateRuleModeInput {
++                mode: Mode::Watch,
++                replay_confirmed: None,
++            },
++        )
++        .await
++        .expect_err("lowering below the org's own lock");
++    assert_eq!(lowered.code, grdr_model::error::CODE_CONFLICT);
++
++    let group = scope(LayerKind::Group, Some("eng"));
++    let weaker = state
++        .set_layer_rule(
++            writer(),
++            set(group, &managed_rule, Mode::Ask, LayerLock::Default),
++        )
++        .await
++        .expect("group setting");
++    assert!(
++        matches!(weaker, LayerRuleChange::Dropped(_)),
++        "the group cannot go below the still-locked org setting"
++    );
++}
++
++#[tokio::test]
++async fn devices_in_the_same_groups_share_one_signed_result_until_a_layer_changes() {
++    let state = store();
++    let rule = create_rule(&state, "Shared", Mode::Ask).await;
++    join_groups(&state, "dev-1", &["eng"]).await;
++    join_groups(&state, "dev-2", &["eng"]).await;
++    join_groups(&state, "dev-3", &["ops"]).await;
++    state
++        .set_layer_rule(
++            writer(),
++            set(
++                scope(LayerKind::Group, Some("eng")),
++                &rule,
++                Mode::Block,
++                LayerLock::Default,
++            ),
++        )
++        .await
++        .expect("group setting");
++
++    let guard = state.inner.read().await;
++    let first = state.device_packs(&guard, ORG, "dev-1").expect("packs");
++    let second = state.device_packs(&guard, ORG, "dev-2").expect("packs");
++    let other = state.device_packs(&guard, ORG, "dev-3").expect("packs");
++    assert!(Arc::ptr_eq(&first, &second), "same groups, same result");
++    assert!(
++        !Arc::ptr_eq(&first, &other),
++        "a view with no owned group differs"
++    );
++    drop(guard);
++
++    state
++        .set_layer_rule(
++            writer(),
++            set(
++                scope(LayerKind::Group, Some("eng")),
++                &rule,
++                Mode::Watch,
++                LayerLock::Default,
++            ),
++        )
++        .await
++        .expect("group setting changed");
++    assert_eq!(delivered_mode(&state, "dev-1", &rule).await, Mode::Watch);
++    assert_eq!(delivered_mode(&state, "dev-3", &rule).await, Mode::Ask);
++}
+diff --git a/programs/grdr-server/src/store/policy_layers.rs b/programs/grdr-server/src/store/policy_layers.rs
+index d128a5c84bdc9c37d40de2e467c947e8b94cc93d..0df91a1c9273df90b5cd9d3d40ac9cd0506fa89c 100644
+--- a/programs/grdr-server/src/store/policy_layers.rs
++++ b/programs/grdr-server/src/store/policy_layers.rs
+@@ -1,44 +1,42 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ 
+-//! Layer settings documents per scope (provider, organisation, group, device) and the effective
+-//! policy each view of an organisation resolves to (design 12 section 7).
++//! Layer settings documents per scope (provider, organisation, group, device): setting one and
++//! the packs each device enforces under them (design 12 section 7).
+ 
+-use std::collections::BTreeSet;
++use std::sync::Arc;
+ 
+ use jiff::Timestamp;
+-use uuid::Uuid;
+ 
+-use grdr_core::policy::{LayerStack, compile_layer_stack};
+-use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
++use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
+ use grdr_model::{
+-    AuditEntry, CodedError, EffectiveRuleSetting, LAYER_VIOLATION_KIND, LayerKind, LayerLock,
+-    LayerRuleSetting, LayerScope, LayerScopeError, LayerSettings, LayerViolation, Mode, PolicyPack,
+-    PolicyRule,
++    AuditEntry, CodedError, EffectiveRuleSetting, LayerKind, LayerLock, LayerRuleSetting,
++    LayerScope, LayerSettings, LayerViolation, Mode, PolicyPack, PolicyRule,
+ };
++use grdr_proto::common::CollectionKind;
+ 
++use super::device_audit::keep_within_budgets;
+ use super::policy_audit::{pack_revision_error, sign_policy_pack};
++use super::policy_layer_audit::{InForce, LayerAuthor, setting_summary};
+ use super::policy_ops::PolicyWriter;
++use super::policy_views::{PolicyView, compile_failed_message, unknown_scope};
+ use super::rule_tunables::require_provider_layer_writer;
+ use super::{AppState, StoreData};
+ use crate::access::perm;
+ use crate::auth::AuthPlane;
+ 
+-pub(crate) const CODE_LAYER_SCOPE_UNKNOWN: &str = "GRDR-POL-0014";
+-pub(crate) const CODE_COMPILE_FAILED: &str = "GRDR-POL-0015";
+-
+-/// The part of an organisation one effective policy is resolved for.
+-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+-pub(crate) struct PolicyView {
+-    groups: Vec<String>,
+-    device: Option<String>,
+-}
+-
+ pub(crate) struct SetLayerRuleInput {
+     pub scope: LayerScope,
+     pub rule_id: String,
+-    /// The mode and lock to set; `None` removes the layer's setting for the rule.
+-    pub setting: Option<(Mode, LayerLock)>,
++    pub setting: SettingChange,
++}
++
++pub(crate) enum SettingChange {
++    /// Removes the layer's setting for the rule.
++    Reset,
++    Set(Mode, LayerLock),
++    /// Changes the mode and keeps the lock the layer holds; refused below a lock it holds.
++    KeepLock(Mode),
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -55,131 +53,45 @@ pub(crate) struct EffectivePolicy {
+     pub violations: Vec<LayerViolation>,
+ }
+ 
+-impl PolicyView {
+-    pub(crate) fn organisation() -> Self {
+-        Self::default()
+-    }
+-
+-    pub(crate) fn group(group_id: &str) -> Self {
+-        Self {
+-            groups: vec![group_id.to_owned()],
+-            device: None,
+-        }
+-    }
+-
+-    pub(crate) fn device(data: &StoreData, org_id: &str, device_id: &str) -> Self {
+-        Self {
+-            groups: data.device_groups_for(org_id, device_id),
+-            device: Some(device_id.to_owned()),
+-        }
+-    }
+-
+-    fn for_scope(data: &StoreData, org_id: &str, scope: &LayerScope) -> Self {
+-        match (scope.kind, scope.id.as_deref()) {
+-            (LayerKind::Group, Some(id)) => Self::group(id),
+-            (LayerKind::Device, Some(id)) => Self::device(data, org_id, id),
+-            _ => Self::organisation(),
+-        }
+-    }
+-
+-    fn applies(&self, scope: &LayerScope) -> bool {
+-        match (scope.kind, scope.id.as_deref()) {
+-            (LayerKind::Group, Some(id)) => self.groups.iter().any(|g| g == id),
+-            (LayerKind::Device, Some(id)) => self.device.as_deref() == Some(id),
+-            _ => true,
+-        }
+-    }
+-}
+-
+ impl StoreData {
+-    fn view_packs(&self, org_id: &str, view: &PolicyView) -> Vec<PolicyPack> {
+-        self.packs_for(org_id)
+-            .iter()
+-            .filter(|pack| {
+-                LayerScope::owning_customer_pack(&pack.id).is_none_or(|s| view.applies(&s))
+-            })
+-            .cloned()
+-            .collect()
+-    }
+-
+-    fn view_documents(&self, org_id: &str, view: &PolicyView) -> Vec<LayerSettings> {
+-        self.layers_in(org_id)
+-            .iter()
+-            .filter(|doc| view.applies(&doc.scope))
+-            .cloned()
+-            .collect()
+-    }
+-
+-    pub(crate) fn layers_in(&self, org_id: &str) -> &[LayerSettings] {
+-        self.layers_by_org
+-            .get(org_id)
+-            .map(Vec::as_slice)
+-            .unwrap_or_default()
+-    }
+-
+-    pub(crate) fn effective_stack(
+-        &self,
+-        org_id: &str,
+-        view: &PolicyView,
+-    ) -> Result<LayerStack, CodedError> {
+-        compile_layer_stack(
+-            &self.view_packs(org_id, view),
+-            &self.view_documents(org_id, view),
+-        )
+-        .map_err(compile_failed)
+-    }
+-
+-    /// Whether `org_id` has a group with at least one device, or an enrolled device `device_id`.
+-    pub(super) fn scope_is_known(&self, org_id: &str, scope: &LayerScope) -> bool {
+-        match (scope.kind, scope.id.as_deref()) {
+-            (LayerKind::Group, Some(id)) => self
+-                .all_device_groups_for_org(org_id)
+-                .values()
+-                .any(|groups| groups.iter().any(|g| g == id)),
+-            (LayerKind::Device, Some(id)) => self
+-                .respond
+-                .device_orgs
+-                .get(id)
+-                .is_some_and(|org| org == org_id),
+-            _ => true,
+-        }
+-    }
+-
+-    /// Every entry that widens a locked setting above it, across the views the documents reach.
+-    fn violations_of(
++    /// The setting `input` stores, or an error when it lowers a lock the layer itself holds.
++    fn resolve_setting(
+         &self,
+         org_id: &str,
+-        documents: &[LayerSettings],
+-    ) -> Result<Vec<LayerViolation>, CodedError> {
+-        let mut views = vec![PolicyView::organisation()];
+-        views.extend(
+-            documents
+-                .iter()
+-                .filter(|doc| matches!(doc.scope.kind, LayerKind::Group | LayerKind::Device))
+-                .map(|doc| PolicyView::for_scope(self, org_id, &doc.scope)),
+-        );
+-        let mut seen = BTreeSet::new();
+-        let mut violations = Vec::new();
+-        for view in views {
+-            let applicable: Vec<LayerSettings> = documents
+-                .iter()
+-                .filter(|doc| view.applies(&doc.scope))
+-                .cloned()
+-                .collect();
+-            let stack = compile_layer_stack(&self.view_packs(org_id, &view), &applicable)
+-                .map_err(compile_failed)?;
+-            for violation in stack.violations {
+-                if seen.insert((violation.scope.clone(), violation.rule_id.clone())) {
+-                    violations.push(violation);
++        input: &SetLayerRuleInput,
++    ) -> Result<Option<(Mode, LayerLock)>, CodedError> {
++        match input.setting {
++            SettingChange::Reset => Ok(None),
++            SettingChange::Set(mode, lock) => Ok(Some((mode, lock))),
++            SettingChange::KeepLock(mode) => {
++                let held = self
++                    .layers_in(org_id)
++                    .iter()
++                    .filter(|doc| doc.scope == input.scope)
++                    .flat_map(|doc| &doc.rules)
++                    .find(|rule| rule.rule_id == input.rule_id);
++                match held {
++                    Some(held) if held.lock == LayerLock::Locked && mode < held.mode => {
++                        Err(CodedError::new(
++                            CODE_CONFLICT,
++                            format!(
++                                "Locked rule `{}` cannot be weakened to {}.",
++                                input.rule_id,
++                                mode.label()
++                            ),
++                            "Keep the rule at or above its locked mode, or grant a scoped exception.",
++                        ))
++                    }
++                    Some(held) => Ok(Some((mode, held.lock))),
++                    None => Ok(Some((mode, LayerLock::Default))),
+                 }
+             }
+         }
+-        Ok(violations)
+     }
+ }
+ 
+ impl AppState {
+-    /// Sets, or with no setting removes, one layer's mode and lock for a rule.
++    /// Sets, or resets, one layer's mode and lock for a rule.
+     pub(crate) async fn set_layer_rule(
+         &self,
+         writer: PolicyWriter<'_>,
+@@ -200,50 +112,51 @@ impl AppState {
+             ));
+         }
+         if !guard.scope_is_known(&org_id, &input.scope) {
+-            return Err(CodedError::new(
+-                CODE_LAYER_SCOPE_UNKNOWN,
+-                format!("No {} is known by that id.", input.scope.kind.label()),
+-                "Use a group with devices in it, or a device enrolled in this organisation.",
+-            ));
++            return Err(unknown_scope(&input.scope));
+         }
+ 
++        let setting = guard.resolve_setting(&org_id, &input)?;
+         let previous = guard.layers_in(&org_id).to_vec();
+-        let next = with_setting(&previous, &input);
++        let next = with_setting(&previous, &input.scope, &input.rule_id, setting);
+         let before = guard.violations_of(&org_id, &previous)?;
+         let after = guard.violations_of(&org_id, &next)?;
++        let view = PolicyView::for_scope(&guard, &org_id, &input.scope);
++        let author = LayerAuthor {
++            org_id: &org_id,
++            principal: writer.principal,
++            source: writer.source,
++            now: Timestamp::now(),
++        };
++        let held = guard.in_force(&org_id, &view, &previous, &input.rule_id)?;
++
+         let own = after
+             .iter()
+             .find(|v| v.scope == input.scope && v.rule_id == input.rule_id)
+             .cloned();
+-        let now = Timestamp::now();
+         if let Some(violation) = own {
+-            let audit = violation_audit(writer.principal, &org_id, &violation, now);
++            let audit = author.violation_entry(&violation, held);
+             self.commit_layers(&mut guard, &org_id, previous, vec![audit])?;
+             return Ok(LayerRuleChange::Dropped(violation));
+         }
+ 
+-        let mut audits = vec![AuditEntry {
+-            id: format!("aud_{}", Uuid::now_v7().simple()),
+-            timestamp: now,
+-            kind: "policy.layer.set".into(),
+-            actor: writer.principal.to_owned(),
+-            summary: writer.with_confirm_note(setting_summary(&input)),
+-            target: input.rule_id.clone(),
+-            org_id: Some(org_id.clone()),
+-            policy_change: None,
+-        }];
+-        audits.extend(
+-            after
+-                .iter()
+-                .filter(|v| !before.contains(v))
+-                .map(|v| violation_audit(writer.principal, &org_id, v, now)),
+-        );
++        let stack = guard.effective_stack_of(&org_id, &view, &next)?;
++        let summary =
++            writer.with_confirm_note(setting_summary(&input.rule_id, &input.scope, setting));
++        let mut audits = vec![author.set_entry(
++            summary,
++            &input.rule_id,
++            held,
++            InForce::of(&stack, &input.rule_id),
++        )];
++        for violation in after.iter().filter(|v| !before.contains(v)) {
++            let scope_view = PolicyView::for_scope(&guard, &org_id, &violation.scope);
++            let in_force = guard.in_force(&org_id, &scope_view, &next, &violation.rule_id)?;
++            audits.push(author.violation_entry(violation, in_force));
++        }
+         self.commit_layers(&mut guard, &org_id, next, audits)?;
+         writer.mark_confirm_audit_recorded();
+ 
+-        let view = PolicyView::for_scope(&guard, &org_id, &input.scope);
+-        let effective = guard
+-            .effective_stack(&org_id, &view)?
++        let effective = stack
+             .rules
+             .into_iter()
+             .find(|rule| rule.rule_id == input.rule_id)
+@@ -274,15 +187,22 @@ impl AppState {
+         })
+     }
+ 
+-    /// The packs one device enforces: layer settings applied and re-signed where they changed a pack.
++    /// The packs one device enforces: layer settings applied and re-signed where they changed a
++    /// pack. Devices in the same groups share one cached result (see `policy_layer_cache`).
+     pub(crate) fn device_packs(
+         &self,
+         data: &StoreData,
+         org_id: &str,
+         device_id: &str,
+-    ) -> Result<Vec<PolicyPack>, CodedError> {
+-        let view = PolicyView::device(data, org_id, device_id);
+-        let stack = data.effective_stack(org_id, &view)?;
++    ) -> Result<Arc<Vec<PolicyPack>>, CodedError> {
++        let owners = data.owning_scopes(org_id, data.layers_in(org_id));
++        let view = PolicyView::device(data, org_id, device_id).without_unowned(&owners);
++        let revision = self.revisions.current(CollectionKind::Packs);
++        let key = (org_id.to_owned(), view);
++        if let Some(packs) = self.layer_packs.get(revision, &key) {
++            return Ok(packs);
++        }
++        let stack = data.effective_stack(org_id, &key.1)?;
+         let mut packs = stack.packs;
+         for pack in packs
+             .iter_mut()
+@@ -290,10 +210,13 @@ impl AppState {
+         {
+             sign_policy_pack(&self.signing_key, pack)?;
+         }
++        let packs = Arc::new(packs);
++        self.layer_packs.put(revision, key, Arc::clone(&packs));
+         Ok(packs)
+     }
+ 
+-    /// Changes a managed pack's rule through the organisation layer: the pack stays as shipped.
++    /// Changes a managed pack's rule through the organisation layer: the pack stays as shipped,
++    /// and a lock the organisation layer holds on the rule stays.
+     pub(super) async fn set_managed_rule_mode(
+         &self,
+         writer: PolicyWriter<'_>,
+@@ -307,7 +230,7 @@ impl AppState {
+                 SetLayerRuleInput {
+                     scope: LayerScope::organisation(),
+                     rule_id: rule_id.to_owned(),
+-                    setting: Some((mode, LayerLock::Default)),
++                    setting: SettingChange::KeepLock(mode),
+                 },
+             )
+             .await?;
+@@ -346,41 +269,52 @@ impl AppState {
+         next: Vec<LayerSettings>,
+         audits: Vec<AuditEntry>,
+     ) -> Result<(), CodedError> {
+-        let previous = guard.layers_by_org.insert(org_id.to_owned(), next);
+-        let held = audits.len();
++        let changed = guard.layers_in(org_id) != next.as_slice();
++        let previous_audit = guard.audit.clone();
++        let previous_layers = guard.layers_by_org.insert(org_id.to_owned(), next);
+         for audit in audits.into_iter().rev() {
+             guard.audit.insert(0, audit);
+         }
++        keep_within_budgets(&mut guard.audit);
+         if let Err(err) = self.persist_store(guard) {
+-            guard.audit.drain(..held).for_each(drop);
+-            match previous {
++            guard.audit = previous_audit;
++            match previous_layers {
+                 Some(documents) => guard.layers_by_org.insert(org_id.to_owned(), documents),
+                 None => guard.layers_by_org.remove(org_id),
+             };
+             return Err(err);
+         }
++        if changed {
++            self.bump_revision(CollectionKind::Packs);
++        }
++        self.bump_revision(CollectionKind::AuditEvents);
+         Ok(())
+     }
+ }
+ 
+-fn with_setting(documents: &[LayerSettings], input: &SetLayerRuleInput) -> Vec<LayerSettings> {
++fn with_setting(
++    documents: &[LayerSettings],
++    scope: &LayerScope,
++    rule_id: &str,
++    setting: Option<(Mode, LayerLock)>,
++) -> Vec<LayerSettings> {
+     let mut next: Vec<LayerSettings> = documents.to_vec();
+-    let slot = next.iter().position(|doc| doc.scope == input.scope);
++    let slot = next.iter().position(|doc| &doc.scope == scope);
+     let document = match slot {
+         Some(index) => next.get_mut(index),
+         None => {
+             next.push(LayerSettings {
+-                scope: input.scope.clone(),
++                scope: scope.clone(),
+                 rules: Vec::new(),
+             });
+             next.last_mut()
+         }
+     };
+     if let Some(document) = document {
+-        document.rules.retain(|r| r.rule_id != input.rule_id);
+-        if let Some((mode, lock)) = input.setting {
++        document.rules.retain(|r| r.rule_id != rule_id);
++        if let Some((mode, lock)) = setting {
+             document.rules.push(LayerRuleSetting {
+-                rule_id: input.rule_id.clone(),
++                rule_id: rule_id.to_owned(),
+                 mode,
+                 lock,
+             });
+@@ -390,50 +324,6 @@ fn with_setting(documents: &[LayerSettings], input: &SetLayerRuleInput) -> Vec<L
+     next
+ }
+ 
+-fn setting_summary(input: &SetLayerRuleInput) -> String {
+-    let layer = input.scope.label();
+-    match input.setting {
+-        None => format!(
+-            "Removed the {layer} layer's setting for `{}`",
+-            input.rule_id
+-        ),
+-        Some((mode, lock)) => format!(
+-            "Set `{}` to {} ({}) at the {layer} layer",
+-            input.rule_id,
+-            mode.label(),
+-            if lock == LayerLock::Locked {
+-                "locked"
+-            } else {
+-                "default"
+-            },
+-        ),
+-    }
+-}
+-
+-fn violation_audit(
+-    principal: &str,
+-    org_id: &str,
+-    violation: &LayerViolation,
+-    now: Timestamp,
+-) -> AuditEntry {
+-    AuditEntry {
+-        id: format!("aud_{}", Uuid::now_v7().simple()),
+-        timestamp: now,
+-        kind: LAYER_VIOLATION_KIND.into(),
+-        actor: principal.to_owned(),
+-        summary: format!(
+-            "Dropped the {} layer's {} setting for `{}`: {}",
+-            violation.scope.label(),
+-            violation.attempted.label(),
+-            violation.rule_id,
+-            violation.detail
+-        ),
+-        target: violation.rule_id.clone(),
+-        org_id: Some(org_id.to_owned()),
+-        policy_change: None,
+-    }
+-}
+-
+ fn require_layer_writer(
+     state: &AppState,
+     writer: &PolicyWriter<'_>,
+@@ -464,23 +354,3 @@ fn require_layer_writer(
+     }
+     Ok(())
+ }
+-
+-fn compile_failed(err: grdr_core::policy::PolicyError) -> CodedError {
+-    compile_failed_message(&err.to_string())
+-}
+-
+-fn compile_failed_message(detail: &str) -> CodedError {
+-    CodedError::new(
+-        CODE_COMPILE_FAILED,
+-        format!("The effective policy could not be resolved: {detail}"),
+-        "Check the layer settings and the policy packs, then retry.",
+-    )
+-}
+-
+-pub(crate) fn scope_error(err: LayerScopeError) -> CodedError {
+-    CodedError::new(
+-        CODE_INVALID_INPUT,
+-        err.to_string(),
+-        "Use provider, org, group or device with a matching scope id.",
+-    )
+-}
+diff --git a/programs/grdr-server/src/store/policy_layers_tests.rs b/programs/grdr-server/src/store/policy_layers_tests.rs
+index 2b402816ae02901c6e34468523fe550ebba318a1..48a9b0516f80695958ae2b9c73701db482a690ea 100644
+--- a/programs/grdr-server/src/store/policy_layers_tests.rs
++++ b/programs/grdr-server/src/store/policy_layers_tests.rs
+@@ -8,37 +8,41 @@ use grdr_model::{
+ };
+ 
+ use super::customer_packs::CODE_PACK_READ_ONLY;
+-use super::policy_layers::{
+-    CODE_LAYER_SCOPE_UNKNOWN, LayerRuleChange, PolicyView, SetLayerRuleInput,
+-};
++use super::policy_layers::{LayerRuleChange, SetLayerRuleInput, SettingChange};
+ use super::policy_ops::PolicyWriter;
++use super::policy_views::{CODE_LAYER_SCOPE_UNKNOWN, PolicyView};
+ use super::{AppState, StorageBackend};
+ 
+-const ORG: &str = "org-acme";
+-const ADMIN: &str = "admin@acme.example";
++pub(super) const ORG: &str = "org-acme";
++pub(super) const ADMIN: &str = "admin@acme.example";
+ 
+-fn store() -> AppState {
++pub(super) fn store() -> AppState {
+     let dir = std::env::temp_dir().join(format!("grdr-layers-{}", uuid::Uuid::now_v7()));
+     AppState::init(StorageBackend::Disk(dir), false).expect("init store")
+ }
+ 
+-fn writer() -> PolicyWriter<'static> {
++pub(super) fn writer() -> PolicyWriter<'static> {
+     PolicyWriter::for_test_org(ORG, ADMIN)
+ }
+ 
+-fn scope(kind: LayerKind, id: Option<&str>) -> LayerScope {
++pub(super) fn scope(kind: LayerKind, id: Option<&str>) -> LayerScope {
+     LayerScope::new(kind, id).expect("valid scope")
+ }
+ 
+-fn set(scope: LayerScope, rule_id: &str, mode: Mode, lock: LayerLock) -> SetLayerRuleInput {
++pub(super) fn set(
++    scope: LayerScope,
++    rule_id: &str,
++    mode: Mode,
++    lock: LayerLock,
++) -> SetLayerRuleInput {
+     SetLayerRuleInput {
+         scope,
+         rule_id: rule_id.into(),
+-        setting: Some((mode, lock)),
++        setting: SettingChange::Set(mode, lock),
+     }
+ }
+ 
+-async fn create_rule(state: &AppState, title: &str, mode: Mode) -> String {
++pub(super) async fn create_rule(state: &AppState, title: &str, mode: Mode) -> String {
+     state
+         .create_rule(
+             writer(),
+@@ -63,7 +67,7 @@ async fn create_rule(state: &AppState, title: &str, mode: Mode) -> String {
+         .id
+ }
+ 
+-async fn join_group(state: &AppState, device: &str, group: &str) {
++pub(super) async fn join_group(state: &AppState, device: &str, group: &str) {
+     let mut guard = state.inner.write().await;
+     guard
+         .respond
+@@ -71,7 +75,7 @@ async fn join_group(state: &AppState, device: &str, group: &str) {
+         .insert(format!("{ORG}::{device}"), vec![group.into()]);
+ }
+ 
+-async fn effective_mode(state: &AppState, view: &PolicyView, rule_id: &str) -> Mode {
++pub(super) async fn effective_mode(state: &AppState, view: &PolicyView, rule_id: &str) -> Mode {
+     state
+         .effective_policy(ORG, view)
+         .await
+@@ -83,7 +87,7 @@ async fn effective_mode(state: &AppState, view: &PolicyView, rule_id: &str) -> M
+         .expect("rule resolved")
+ }
+ 
+-async fn violation_audits(state: &AppState) -> usize {
++pub(super) async fn violation_audits(state: &AppState) -> usize {
+     let guard = state.inner.read().await;
+     guard
+         .audit
+diff --git a/programs/grdr-server/src/store/policy_views.rs b/programs/grdr-server/src/store/policy_views.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..962ddc442efd7d2f9a1aef8175043a8b081396eb
+--- /dev/null
++++ b/programs/grdr-server/src/store/policy_views.rs
+@@ -0,0 +1,243 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The views of an organisation a policy resolves for: the organisation itself, a group, or one
++//! device with the groups it is in (design 12 section 7).
++
++use std::collections::BTreeSet;
++
++use grdr_core::policy::{LayerStack, compile_layer_stack};
++use grdr_model::error::CODE_INVALID_INPUT;
++use grdr_model::{
++    CodedError, LayerKind, LayerScope, LayerScopeError, LayerSettings, LayerViolation, PolicyPack,
++};
++
++use super::StoreData;
++use super::policy_layer_audit::InForce;
++
++pub(crate) const CODE_LAYER_SCOPE_UNKNOWN: &str = "GRDR-POL-0014";
++pub(crate) const CODE_COMPILE_FAILED: &str = "GRDR-POL-0015";
++
++/// The part of an organisation one effective policy is resolved for.
++#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
++pub(crate) struct PolicyView {
++    groups: BTreeSet<String>,
++    device: Option<String>,
++}
++
++impl PolicyView {
++    pub(crate) fn organisation() -> Self {
++        Self::default()
++    }
++
++    pub(crate) fn group(group_id: &str) -> Self {
++        Self {
++            groups: BTreeSet::from([group_id.to_owned()]),
++            device: None,
++        }
++    }
++
++    pub(crate) fn device(data: &StoreData, org_id: &str, device_id: &str) -> Self {
++        Self {
++            groups: data
++                .device_groups_for(org_id, device_id)
++                .into_iter()
++                .collect(),
++            device: Some(device_id.to_owned()),
++        }
++    }
++
++    pub(super) fn for_scope(data: &StoreData, org_id: &str, scope: &LayerScope) -> Self {
++        match (scope.kind, scope.id.as_deref()) {
++            (LayerKind::Group, Some(id)) => Self::group(id),
++            (LayerKind::Device, Some(id)) => Self::device(data, org_id, id),
++            _ => Self::organisation(),
++        }
++    }
++
++    fn applies(&self, scope: &LayerScope) -> bool {
++        match (scope.kind, scope.id.as_deref()) {
++            (LayerKind::Group, Some(id)) => self.groups.contains(id),
++            (LayerKind::Device, Some(id)) => self.device.as_deref() == Some(id),
++            _ => true,
++        }
++    }
++
++    /// The view without the groups and device that own nothing: it resolves the same policy.
++    pub(super) fn without_unowned(mut self, owners: &BTreeSet<LayerScope>) -> Self {
++        let owned = |kind, id: &String| {
++            LayerScope::new(kind, Some(id)).is_ok_and(|scope| owners.contains(&scope))
++        };
++        self.groups.retain(|id| owned(LayerKind::Group, id));
++        self.device = self.device.filter(|id| owned(LayerKind::Device, id));
++        self
++    }
++}
++
++impl StoreData {
++    fn view_packs(&self, org_id: &str, view: &PolicyView) -> Vec<PolicyPack> {
++        self.packs_for(org_id)
++            .iter()
++            .filter(|pack| {
++                LayerScope::owning_customer_pack(&pack.id).is_none_or(|s| view.applies(&s))
++            })
++            .cloned()
++            .collect()
++    }
++
++    pub(crate) fn layers_in(&self, org_id: &str) -> &[LayerSettings] {
++        self.layers_by_org
++            .get(org_id)
++            .map(Vec::as_slice)
++            .unwrap_or_default()
++    }
++
++    pub(crate) fn effective_stack(
++        &self,
++        org_id: &str,
++        view: &PolicyView,
++    ) -> Result<LayerStack, CodedError> {
++        self.effective_stack_of(org_id, view, self.layers_in(org_id))
++    }
++
++    pub(super) fn effective_stack_of(
++        &self,
++        org_id: &str,
++        view: &PolicyView,
++        documents: &[LayerSettings],
++    ) -> Result<LayerStack, CodedError> {
++        let applicable: Vec<LayerSettings> = documents
++            .iter()
++            .filter(|doc| view.applies(&doc.scope))
++            .cloned()
++            .collect();
++        compile_layer_stack(&self.view_packs(org_id, view), &applicable).map_err(compile_failed)
++    }
++
++    /// The view a request names, refused when the group or device is not one of `org_id`'s.
++    pub(crate) fn view_for_request(
++        &self,
++        org_id: &str,
++        group_id: Option<&str>,
++        device_id: Option<&str>,
++    ) -> Result<PolicyView, CodedError> {
++        let (kind, id) = match (device_id, group_id) {
++            (Some(device), _) => (LayerKind::Device, Some(device)),
++            (None, Some(group)) => (LayerKind::Group, Some(group)),
++            (None, None) => (LayerKind::Org, None),
++        };
++        let scope = LayerScope::new(kind, id).map_err(scope_error)?;
++        if !self.scope_is_known(org_id, &scope) {
++            return Err(unknown_scope(&scope));
++        }
++        Ok(PolicyView::for_scope(self, org_id, &scope))
++    }
++
++    /// Whether `org_id` has a group with at least one device, or an enrolled device `device_id`.
++    pub(crate) fn scope_is_known(&self, org_id: &str, scope: &LayerScope) -> bool {
++        match (scope.kind, scope.id.as_deref()) {
++            (LayerKind::Group, Some(id)) => self
++                .all_device_groups_for_org(org_id)
++                .values()
++                .any(|groups| groups.iter().any(|g| g == id)),
++            (LayerKind::Device, Some(id)) => self
++                .respond
++                .device_orgs
++                .get(id)
++                .is_some_and(|org| org == org_id),
++            _ => true,
++        }
++    }
++
++    /// The layers and customer packs of `org_id` that only some devices receive.
++    pub(super) fn owning_scopes(
++        &self,
++        org_id: &str,
++        documents: &[LayerSettings],
++    ) -> BTreeSet<LayerScope> {
++        let documents = documents.iter().map(|doc| doc.scope.clone());
++        let packs = self
++            .packs_for(org_id)
++            .iter()
++            .filter_map(|pack| LayerScope::owning_customer_pack(&pack.id));
++        documents.chain(packs).collect()
++    }
++
++    /// Every entry that widens a locked setting above it, for the organisation view and for the
++    /// view of each distinct set of groups a device of the organisation is in.
++    pub(super) fn violations_of(
++        &self,
++        org_id: &str,
++        documents: &[LayerSettings],
++    ) -> Result<Vec<LayerViolation>, CodedError> {
++        let owners = self.owning_scopes(org_id, documents);
++        let mut views = BTreeSet::from([PolicyView::organisation()]);
++        views.extend(
++            self.enrolled_device_ids(org_id)
++                .iter()
++                .map(|device| PolicyView::device(self, org_id, device).without_unowned(&owners)),
++        );
++        let mut seen = BTreeSet::new();
++        let mut violations = Vec::new();
++        for view in views {
++            let stack = self.effective_stack_of(org_id, &view, documents)?;
++            for violation in stack.violations {
++                if seen.insert((violation.scope.clone(), violation.rule_id.clone())) {
++                    violations.push(violation);
++                }
++            }
++        }
++        Ok(violations)
++    }
++
++    fn enrolled_device_ids(&self, org_id: &str) -> BTreeSet<String> {
++        let enrolled = self
++            .respond
++            .device_orgs
++            .iter()
++            .filter(|(_, org)| org.as_str() == org_id)
++            .map(|(device, _)| device.clone());
++        enrolled
++            .chain(self.all_device_groups_for_org(org_id).into_keys())
++            .collect()
++    }
++
++    pub(super) fn in_force(
++        &self,
++        org_id: &str,
++        view: &PolicyView,
++        documents: &[LayerSettings],
++        rule_id: &str,
++    ) -> Result<Option<InForce>, CodedError> {
++        let stack = self.effective_stack_of(org_id, view, documents)?;
++        Ok(InForce::of(&stack, rule_id))
++    }
++}
++
++pub(super) fn unknown_scope(scope: &LayerScope) -> CodedError {
++    CodedError::new(
++        CODE_LAYER_SCOPE_UNKNOWN,
++        format!("No {} is known by that id.", scope.kind.label()),
++        "Use a group with devices in it, or a device enrolled in this organisation.",
++    )
++}
++
++fn compile_failed(err: grdr_core::policy::PolicyError) -> CodedError {
++    compile_failed_message(&err.to_string())
++}
++
++pub(super) fn compile_failed_message(detail: &str) -> CodedError {
++    CodedError::new(
++        CODE_COMPILE_FAILED,
++        format!("The effective policy could not be resolved: {detail}"),
++        "Check the layer settings and the policy packs, then retry.",
++    )
++}
++
++pub(crate) fn scope_error(err: LayerScopeError) -> CodedError {
++    CodedError::new(
++        CODE_INVALID_INPUT,
++        err.to_string(),
++        "Use provider, org, group or device with a matching scope id.",
++    )
++}

@@ -1,0 +1,2222 @@
+# worktree: E:/guardrails-wt/issue-396
+# branch: feat/396-webhook-event-delivery
+# base: 2b087d098da6128d3d6e2e2f75949760d879139f
+# apply: git checkout 2b087d098da6128d3d6e2e2f75949760d879139f && git apply --index guardrails-wt-issue-396.patch
+diff --git a/docs/extending/adding-an-integration-destination.md b/docs/extending/adding-an-integration-destination.md
+index 5ab9c01c91977648a9c12e4e68006c3158076c84..2de138241916aa13e8e6851963f96bfba06c2eae 100644
+--- a/docs/extending/adding-an-integration-destination.md
++++ b/docs/extending/adding-an-integration-destination.md
+@@ -70,7 +70,7 @@ A destination's `sink_kind.kind` names a sink kind. Each kind is a manifest, not
+ 
+ | Kind | Delivers | Authentication | Settings |
+ |---|---|---|---|
+-| `webhook_ed25519` | Signed JSON (Standard Webhooks `v1a`, the server's key) | any HTTP scheme | none |
++| `webhook_ed25519` | Signed JSON (Standard Webhooks `v1a`, the server's key unless `signing` names another) | any HTTP scheme | `signing` |
+ | `webhook_hmac` | Signed JSON (Standard Webhooks `v1`, your secret) | any HTTP scheme | `signing` (required) |
+ | `splunk_hec` | Splunk HTTP Event Collector | `bearer` (sent as `Splunk <token>`) | `index` (required), `use_ack` |
+ | `otlp_http_json`, `otlp_http_protobuf` | OTLP logs over HTTP | any HTTP scheme | none |
+diff --git a/programs/grdr-server/README.md b/programs/grdr-server/README.md
+index bd4411506ee1fdc4152c8460b059db3c11298d2c..d046350fc4957e7aa95919296964ffbcce7dc52a 100644
+--- a/programs/grdr-server/README.md
++++ b/programs/grdr-server/README.md
+@@ -300,6 +300,8 @@ An embedded server with disk storage keeps its organisation's queue in SQLite. W
+ delivery starts only with `--ephemeral-outbox`. This flag acknowledges that a restart drops pending
+ deliveries. The health response includes the `grdr-outbox-mode` header.
+ 
++Webhook endpoints created through the REST API receive the events of their topics through this queue, signed with the endpoint's own key, on embedded servers; see [the event feed](src/feed/README.md#webhook-endpoints).
++
+ Delivery sink kinds are manifests, not code: `webhook_ed25519`, `webhook_hmac`, `splunk_hec`, the OTLP, Elastic, Chronicle and Sentinel kinds, syslog, object storage, chat and mail ship with the server, and
+ `GRDR_OUTBOX_SINK_MANIFESTS_FILE` adds more without a release. Each HTTP destination chooses how it authenticates (`bearer`, `api_key`, `basic`, `header` or
+ `oauth2_client_credentials`) with a secret reference in its `sink_kind.auth` block. See
+diff --git a/programs/grdr-server/sinks/webhook_ed25519.toml b/programs/grdr-server/sinks/webhook_ed25519.toml
+index d27b62dd0fd8312f2a5504b6a96beae30b519678..a886e0df883976fe5be497d81eec09fd50478d63 100644
+--- a/programs/grdr-server/sinks/webhook_ed25519.toml
++++ b/programs/grdr-server/sinks/webhook_ed25519.toml
+@@ -5,6 +5,7 @@ kind = "webhook_ed25519"
+ transport = "http_post"
+ codec = "standard_webhook"
+ streams = ["finding", "decision", "approval", "audit"]
++settings = ["signing"]
+ 
+ [auth]
+ schemes = ["none", "bearer", "api_key", "basic", "header", "oauth2_client_credentials"]
+diff --git a/programs/grdr-server/src/feed/README.md b/programs/grdr-server/src/feed/README.md
+index ce181cfb08cad654d7e617e5d2e422c07c35e256..8d0b85402ea76a9f9a938b7d47c3be6a7eb3a2f6 100644
+--- a/programs/grdr-server/src/feed/README.md
++++ b/programs/grdr-server/src/feed/README.md
+@@ -3,3 +3,7 @@
+ Configured destinations receive the Findings, Ask escalations, decisions, and audit records they subscribe to. Each destination keeps its own position in the feed and resumes after a restart. A new destination starts with new records. When a destination falls behind its configured backlog limit, Guardrails raises a coverage-gap Finding.
+ 
+ Decisions, Findings and audit records reach a destination as OCSF events, written by the same mapping as the console's OCSF download, so a record is the same event whichever way an analyst gets it. Decisions carry the action's actor, with the person shown as the organisation's identity mode allows, and agent-written text leaves redacted under the organisation's capture level. Approvals have no OCSF class and leave in the native form, redacted the same way.
++
++## Webhook endpoints
++
++Each webhook endpoint created through the REST API is a destination of this feed, so an embedded server delivers the Findings, approvals, decisions and audit records its topics name. A topic is `<stream>.<event>` with a stream of `finding`, `decision`, `approval` or `audit`; other topics (for example `incident.updated`) stay on the endpoint and deliver nothing yet; the event part is for the reader, and every revision of a stream's records is delivered. Deliveries are signed with the endpoint's own key, and with its previous key until the overlap ends. A paused or disabled endpoint receives nothing, and records written while it is paused are not sent when it resumes. A `410 Gone` answer disables the endpoint for good, and an endpoint whose deliveries keep failing shows `CIRCUIT_OPEN` until one succeeds. Servers on shared (HA or Distributed) storage serve no live feed, so their endpoints are saved but receive no events, and a migration to shared storage is refused while a webhook endpoint subscribes to topics.
+diff --git a/programs/grdr-server/src/feed/mod.rs b/programs/grdr-server/src/feed/mod.rs
+index 8ecb20aee460434521a61f173f77b7cdd4b5a9fa..eb2b9eee99ccf039c8de0f4f5fb4f531645070ca 100644
+--- a/programs/grdr-server/src/feed/mod.rs
++++ b/programs/grdr-server/src/feed/mod.rs
+@@ -9,7 +9,7 @@ mod record;
+ mod render;
+ mod subscription;
+ #[cfg(test)]
+-mod tests;
++pub(crate) mod tests;
+ 
+ pub use publish::EventFeed;
+ #[cfg(test)]
+diff --git a/programs/grdr-server/src/feed/tests/mod.rs b/programs/grdr-server/src/feed/tests/mod.rs
+index 644efafeef9238c0a19d8d88002161437619a5a1..96832d6ffd80712086a7fc68b1ae9aaaaf7694d6 100644
+--- a/programs/grdr-server/src/feed/tests/mod.rs
++++ b/programs/grdr-server/src/feed/tests/mod.rs
+@@ -5,4 +5,4 @@ mod delivery;
+ mod gaps;
+ mod render;
+ mod storage;
+-mod support;
++pub(crate) mod support;
+diff --git a/programs/grdr-server/src/feed/tests/support.rs b/programs/grdr-server/src/feed/tests/support.rs
+index b6f328d78f3d957d4e9e93f53fd38b5c9c3f7ef3..194777a28f7c0209c64d7623c4493a00f0f63499 100644
+--- a/programs/grdr-server/src/feed/tests/support.rs
++++ b/programs/grdr-server/src/feed/tests/support.rs
+@@ -29,11 +29,11 @@ use crate::store::outbox::dispatch::{
+ use crate::store::outbox::sink_spec::SinkSpec;
+ use crate::store::{AppState, StorageBackend};
+ 
+-pub(super) const CONSOLE_URL: &str = "https://console.example.test";
++pub(crate) const CONSOLE_URL: &str = "https://console.example.test";
+ 
+-pub(super) type Captured = Arc<Mutex<Vec<String>>>;
++pub(crate) type Captured = Arc<Mutex<Vec<String>>>;
+ 
+-pub(super) async fn capture_server() -> (SocketAddr, Captured) {
++pub(crate) async fn capture_server() -> (SocketAddr, Captured) {
+     let captured: Captured = Arc::new(Mutex::new(Vec::new()));
+     let sink = Arc::clone(&captured);
+     let app = Router::new().route(
+@@ -53,7 +53,7 @@ pub(super) async fn capture_server() -> (SocketAddr, Captured) {
+     (addr, captured)
+ }
+ 
+-pub(super) fn destination(
++pub(crate) fn destination(
+     id: &str,
+     addr: SocketAddr,
+     sink_kind: SinkSpec,
+@@ -69,7 +69,7 @@ pub(super) fn destination(
+     }
+ }
+ 
+-pub(super) fn subscription(streams: &[ExportStream]) -> FeedSubscription {
++pub(crate) fn subscription(streams: &[ExportStream]) -> FeedSubscription {
+     FeedSubscription {
+         streams: streams.iter().copied().collect::<BTreeSet<_>>(),
+         min_severity: None,
+@@ -78,7 +78,7 @@ pub(super) fn subscription(streams: &[ExportStream]) -> FeedSubscription {
+     }
+ }
+ 
+-pub(super) fn finding(id: &str, severity: FindingSeverity) -> Finding {
++pub(crate) fn finding(id: &str, severity: FindingSeverity) -> Finding {
+     Finding {
+         id: id.to_owned(),
+         session_id: "sess-1".to_owned(),
+@@ -97,7 +97,7 @@ pub(super) fn finding(id: &str, severity: FindingSeverity) -> Finding {
+     }
+ }
+ 
+-pub(super) fn pending_approval(id: &str) -> ApprovalRequest {
++pub(crate) fn pending_approval(id: &str) -> ApprovalRequest {
+     ApprovalRequest {
+         id: id.to_owned(),
+         receipt_id: "rcpt-1".to_owned(),
+@@ -118,7 +118,7 @@ pub(super) fn pending_approval(id: &str) -> ApprovalRequest {
+     }
+ }
+ 
+-pub(super) fn audit(id: &str) -> AuditEntry {
++pub(crate) fn audit(id: &str) -> AuditEntry {
+     AuditEntry {
+         id: id.to_owned(),
+         timestamp: Timestamp::now(),
+@@ -131,7 +131,7 @@ pub(super) fn audit(id: &str) -> AuditEntry {
+     }
+ }
+ 
+-pub(super) fn denied_receipt(id: &str) -> DecisionReceipt {
++pub(crate) fn denied_receipt(id: &str) -> DecisionReceipt {
+     DecisionReceipt {
+         receipt_id: id.to_owned(),
+         attempt_id: "att-1".to_owned(),
+@@ -159,7 +159,7 @@ pub(super) fn denied_receipt(id: &str) -> DecisionReceipt {
+     }
+ }
+ 
+-pub(super) fn quiet_off() -> QuietHoursPolicy {
++pub(crate) fn quiet_off() -> QuietHoursPolicy {
+     QuietHoursPolicy {
+         enabled: false,
+         start_hour_utc: 0,
+@@ -168,7 +168,7 @@ pub(super) fn quiet_off() -> QuietHoursPolicy {
+     }
+ }
+ 
+-pub(super) fn notify_preferences(quiet: QuietHoursPolicy) -> NotifyPreferences {
++pub(crate) fn notify_preferences(quiet: QuietHoursPolicy) -> NotifyPreferences {
+     NotifyPreferences {
+         finding_path: "/findings/{id}".to_owned(),
+         approval_path: "/approvals/{id}".to_owned(),
+@@ -177,7 +177,7 @@ pub(super) fn notify_preferences(quiet: QuietHoursPolicy) -> NotifyPreferences {
+     }
+ }
+ 
+-pub(super) fn slack_destination(
++pub(crate) fn slack_destination(
+     addr: SocketAddr,
+     quiet: QuietHoursPolicy,
+ ) -> OutboxDestinationSpec {
+@@ -194,7 +194,7 @@ pub(super) fn slack_destination(
+     )
+ }
+ 
+-pub(super) async fn started_state() -> (AppState, Arc<OutboxWorker>, OrgId) {
++pub(crate) async fn started_state() -> (AppState, Arc<OutboxWorker>, OrgId) {
+     let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+     state.ephemeral_outbox = true;
+     state
+@@ -220,7 +220,7 @@ pub(super) async fn started_state() -> (AppState, Arc<OutboxWorker>, OrgId) {
+     (state, worker, org)
+ }
+ 
+-pub(super) fn device(id: &str, user_id: Option<&str>) -> grdr_model::Device {
++pub(crate) fn device(id: &str, user_id: Option<&str>) -> grdr_model::Device {
+     grdr_model::Device {
+         id: id.to_owned(),
+         hostname: format!("{id}.acme.example"),
+@@ -241,13 +241,13 @@ pub(super) fn device(id: &str, user_id: Option<&str>) -> grdr_model::Device {
+     }
+ }
+ 
+-pub(super) fn empty_envelopes() -> OutboxDispatchPayload {
++pub(crate) fn empty_envelopes() -> OutboxDispatchPayload {
+     OutboxDispatchPayload::ExportEnvelopes {
+         envelopes: Vec::new(),
+     }
+ }
+ 
+-pub(super) fn webhook(
++pub(crate) fn webhook(
+     addr: std::net::SocketAddr,
+     streams: &[ExportStream],
+ ) -> OutboxDestinationSpec {
+@@ -259,7 +259,7 @@ pub(super) fn webhook(
+     )
+ }
+ 
+-pub(super) fn limit_queue_to_one(worker: &OutboxWorker, org: &grdr_ports::OrgId) {
++pub(crate) fn limit_queue_to_one(worker: &OutboxWorker, org: &grdr_ports::OrgId) {
+     let mut guard = worker.lock_engine().expect("engine");
+     let org_state = guard.orgs.entry(org.clone()).or_default();
+     ensure_dest_queue_with_limits(
+diff --git a/programs/grdr-server/src/outbox.rs b/programs/grdr-server/src/outbox.rs
+index 264005312fd6728e325279d3a924bc5ac94d79c8..7286e901bf1f93b7029cf61baccf930777f520e8 100644
+--- a/programs/grdr-server/src/outbox.rs
++++ b/programs/grdr-server/src/outbox.rs
+@@ -13,6 +13,8 @@ pub mod deliver;
+ pub mod dispatch;
+ #[path = "outbox_dlq.rs"]
+ mod dlq;
++#[path = "outbox_drain.rs"]
++mod drain;
+ #[path = "outbox_egress.rs"]
+ pub mod egress;
+ #[path = "outbox_engine.rs"]
+@@ -26,6 +28,8 @@ pub mod feed_log;
+ #[cfg(test)]
+ #[path = "outbox_ha_tests.rs"]
+ mod ha_tests;
++#[path = "outbox_observer.rs"]
++pub(crate) mod observer;
+ #[path = "outbox_ops.rs"]
+ mod ops;
+ #[cfg(test)]
+@@ -52,6 +56,8 @@ mod outbox_trust_tests;
+ #[cfg(test)]
+ #[path = "outbox_reliability_tests.rs"]
+ mod reliability_tests;
++#[path = "outbox_remove.rs"]
++mod remove;
+ #[path = "outbox_revisions.rs"]
+ mod revisions;
+ #[path = "outbox_secret_api.rs"]
+@@ -84,8 +90,7 @@ pub(crate) mod tuning;
+ 
+ use std::collections::BTreeMap;
+ use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::{Arc, Mutex, OnceLock};
+-use std::time::Duration;
++use std::sync::{Arc, Mutex, OnceLock, RwLock};
+ 
+ use grdr_crypto::SigningKeypair;
+ use grdr_identity::keystore::OsKeystore;
+@@ -96,16 +101,14 @@ use grdr_ports::{JobPort, OrgId, SingleCtx};
+ use grdr_rel_postgres::OUTBOX_JOB_KIND;
+ use jiff::Timestamp;
+ use tokio::sync::{Mutex as AsyncMutex, Notify};
+-use tokio::time::Instant;
+ 
+ use self::bootstrap::{
+     DeclaredOutbox, OpenedOutbox, OutboxInputs, declared_outbox, storage_key_for_state,
+ };
+-use self::dispatch::{
+-    DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDrainSummary, empty_snapshot,
+-};
++use self::dispatch::{DestinationRuntimeSnapshot, OutboxDestinationSpec, empty_snapshot};
+ use self::engine::OutboxEngineState;
+ use self::env_grants::EnvSecretGrants;
++use self::observer::DeliveryObserver;
+ use self::store::OutboxStore;
+ use self::tuning::tuning;
+ use crate::store::AppState;
+@@ -130,6 +133,7 @@ pub struct OutboxWorker {
+     keystore_usable: AtomicBool,
+     secret_cache: Mutex<secret_api::SecretCache>,
+     declared_egress: Vec<(OrgId, OrgEgressSettings)>,
++    delivery_observer: RwLock<Option<Arc<dyn DeliveryObserver>>>,
+ }
+ 
+ impl OutboxWorker {
+@@ -259,6 +263,7 @@ impl OutboxWorker {
+             keystore_usable: AtomicBool::new(true),
+             secret_cache: Mutex::new(secret_api::SecretCache::default()),
+             declared_egress: Vec::new(),
++            delivery_observer: RwLock::new(None),
+         })
+     }
+ 
+@@ -358,108 +363,6 @@ impl OutboxWorker {
+             }))
+     }
+ 
+-    pub async fn drain_once(&self) -> Result<OutboxDrainSummary, CodedError> {
+-        self.drain_once_for_org(None).await
+-    }
+-
+-    pub async fn drain_once_for_org(
+-        &self,
+-        scope_org: Option<&OrgId>,
+-    ) -> Result<OutboxDrainSummary, CodedError> {
+-        let _drain_guard = self.drain_lock.lock().await;
+-        let now = Timestamp::now();
+-        let retention = tuning()?.dead_letter_retention_secs();
+-        let cutoff = now.as_second().saturating_sub(retention);
+-        self.store.prune_dead_letters(now, retention)?;
+-        self.store.compact_finished_jobs(now)?;
+-        if self.store.postgres().is_some() {
+-            let destinations = self.store.load_destinations()?;
+-            self.lock_engine()?.refresh_destinations(destinations);
+-        }
+-        let (active_targets, awaiting_endpoint) =
+-            self.lock_engine()?.collect_active_targets(cutoff);
+-        let mut summary = OutboxDrainSummary {
+-            processed: 0,
+-            delivered: 0,
+-            retried: 0,
+-            dead_lettered: 0,
+-            deferred: 0,
+-            awaiting_endpoint,
+-        };
+-
+-        for (org_id, dest_id, dest, preset_secrets) in active_targets {
+-            if let Some(filter_org) = scope_org
+-                && filter_org != &org_id
+-            {
+-                continue;
+-            }
+-            let org_secrets = secrets::resolve_destination_secrets(
+-                self.secret_stores(),
+-                &org_id,
+-                &dest,
+-                &preset_secrets,
+-            )
+-            .await;
+-            let ctx = SingleCtx::new(org_id.clone());
+-            let job_kind = format!("{OUTBOX_JOB_KIND}.{dest_id}");
+-            let lease_ms = tuning()?.claim_lease_ms();
+-            loop {
+-                // Start before claiming so replica clock skew cannot extend a database lease.
+-                let deadline = Instant::now() + Duration::from_millis(lease_ms.unsigned_abs());
+-                let Some(claimed) = self.claim_delivery(&ctx, &dest_id, &job_kind, lease_ms)?
+-                else {
+-                    break;
+-                };
+-                let now = Timestamp::now();
+-                summary.processed = summary.processed.saturating_add(1);
+-                if let Err(err) = self
+-                    .process_claimed(
+-                        &ctx,
+-                        &org_id,
+-                        &dest,
+-                        &org_secrets,
+-                        &claimed,
+-                        now,
+-                        deadline,
+-                        &mut summary,
+-                    )
+-                    .await
+-                {
+-                    self.handle_local_failure(
+-                        &ctx,
+-                        &org_id,
+-                        &dest_id,
+-                        &claimed,
+-                        &err.code,
+-                        now,
+-                        &mut summary,
+-                    );
+-                    break;
+-                }
+-            }
+-        }
+-        Ok(summary)
+-    }
+-
+-    fn claim_delivery(
+-        &self,
+-        ctx: &SingleCtx,
+-        destination: &str,
+-        kind: &str,
+-        ttl: i64,
+-    ) -> Result<Option<grdr_ports::JobRecord>, CodedError> {
+-        if let Some(pg) = self.store.postgres() {
+-            return pg.claim_outbox(ctx, destination, kind, &self.storage_key, ttl);
+-        }
+-        self.journal.claim(
+-            ctx,
+-            &[kind],
+-            &self.storage_key,
+-            Timestamp::now().as_millisecond(),
+-            ttl,
+-        )
+-    }
+-
+     #[must_use]
+     pub fn snapshot_destination(
+         &self,
+diff --git a/programs/grdr-server/src/outbox_drain.rs b/programs/grdr-server/src/outbox_drain.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..26e2a4bff0aaf8fa84e13467c26a3d9208657622
+--- /dev/null
++++ b/programs/grdr-server/src/outbox_drain.rs
+@@ -0,0 +1,119 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use std::time::Duration;
++
++use grdr_model::CodedError;
++use grdr_ports::{OrgId, SingleCtx};
++use grdr_rel_postgres::OUTBOX_JOB_KIND;
++use jiff::Timestamp;
++use tokio::time::Instant;
++
++use super::OutboxWorker;
++use super::dispatch::OutboxDrainSummary;
++use super::secrets;
++use super::tuning::tuning;
++
++impl OutboxWorker {
++    pub async fn drain_once(&self) -> Result<OutboxDrainSummary, CodedError> {
++        self.drain_once_for_org(None).await
++    }
++
++    pub async fn drain_once_for_org(
++        &self,
++        scope_org: Option<&OrgId>,
++    ) -> Result<OutboxDrainSummary, CodedError> {
++        let _drain_guard = self.drain_lock.lock().await;
++        let now = Timestamp::now();
++        let retention = tuning()?.dead_letter_retention_secs();
++        let cutoff = now.as_second().saturating_sub(retention);
++        self.store.prune_dead_letters(now, retention)?;
++        self.store.compact_finished_jobs(now)?;
++        if self.store.postgres().is_some() {
++            let destinations = self.store.load_destinations()?;
++            self.lock_engine()?.refresh_destinations(destinations);
++        }
++        let (active_targets, awaiting_endpoint) =
++            self.lock_engine()?.collect_active_targets(cutoff);
++        let mut summary = OutboxDrainSummary {
++            processed: 0,
++            delivered: 0,
++            retried: 0,
++            dead_lettered: 0,
++            deferred: 0,
++            awaiting_endpoint,
++        };
++
++        for (org_id, dest_id, dest, preset_secrets) in active_targets {
++            if let Some(filter_org) = scope_org
++                && filter_org != &org_id
++            {
++                continue;
++            }
++            let org_secrets = secrets::resolve_destination_secrets(
++                self.secret_stores(),
++                &org_id,
++                &dest,
++                &preset_secrets,
++            )
++            .await;
++            let ctx = SingleCtx::new(org_id.clone());
++            let job_kind = format!("{OUTBOX_JOB_KIND}.{dest_id}");
++            let lease_ms = tuning()?.claim_lease_ms();
++            loop {
++                // Start before claiming so replica clock skew cannot extend a database lease.
++                let deadline = Instant::now() + Duration::from_millis(lease_ms.unsigned_abs());
++                let Some(claimed) = self.claim_delivery(&ctx, &dest_id, &job_kind, lease_ms)?
++                else {
++                    break;
++                };
++                let now = Timestamp::now();
++                summary.processed = summary.processed.saturating_add(1);
++                if let Err(err) = self
++                    .process_claimed(
++                        &ctx,
++                        &org_id,
++                        &dest,
++                        &org_secrets,
++                        &claimed,
++                        now,
++                        deadline,
++                        &mut summary,
++                    )
++                    .await
++                {
++                    self.handle_local_failure(
++                        &ctx,
++                        &org_id,
++                        &dest_id,
++                        &claimed,
++                        &err.code,
++                        now,
++                        &mut summary,
++                    );
++                    break;
++                }
++            }
++        }
++        Ok(summary)
++    }
++
++    fn claim_delivery(
++        &self,
++        ctx: &SingleCtx,
++        destination: &str,
++        kind: &str,
++        ttl: i64,
++    ) -> Result<Option<grdr_ports::JobRecord>, CodedError> {
++        if let Some(pg) = self.store.postgres() {
++            return pg.claim_outbox(ctx, destination, kind, &self.storage_key, ttl);
++        }
++        self.journal.claim(
++            ctx,
++            &[kind],
++            &self.storage_key,
++            Timestamp::now().as_millisecond(),
++            ttl,
++        )
++    }
++}
+diff --git a/programs/grdr-server/src/outbox_engine.rs b/programs/grdr-server/src/outbox_engine.rs
+index 6a4fb355eeae5083b53b3caa720dd9f069ecc247..b60e16e10e4d26d0b9349d8d1c6ccb76b9d5e494 100644
+--- a/programs/grdr-server/src/outbox_engine.rs
++++ b/programs/grdr-server/src/outbox_engine.rs
+@@ -439,6 +439,16 @@ impl OutboxEngineState {
+         Ok(())
+     }
+ 
++    pub(crate) fn circuit_state_of(&self, org_id: &OrgId, dest_id: &str) -> CircuitState {
++        self.orgs
++            .get(org_id)
++            .and_then(|org| org.queues.get(dest_id))
++            .map(|queue| queue.circuit_state().clone())
++            .unwrap_or(CircuitState::Closed {
++                consecutive_failures: 0,
++            })
++    }
++
+     #[must_use]
+     pub(crate) fn snapshot_for(&self, org_id: &OrgId, dest_id: &str) -> DestinationRuntimeSnapshot {
+         let Some(org_state) = self.orgs.get(org_id) else {
+@@ -455,18 +465,11 @@ impl OutboxEngineState {
+             .values()
+             .filter(|d| d.destination_id == dest_id)
+             .count();
+-        let circuit_state = org_state
+-            .queues
+-            .get(dest_id)
+-            .map(|q| q.circuit_state().clone())
+-            .unwrap_or(CircuitState::Closed {
+-                consecutive_failures: 0,
+-            });
+         DestinationRuntimeSnapshot {
+             destination_id: dest_id.to_owned(),
+             configured: dest.is_some(),
+             paused: dest.is_some_and(|d| d.paused),
+-            circuit_state,
++            circuit_state: self.circuit_state_of(org_id, dest_id),
+             queued_count,
+             delivered_count: org_state
+                 .delivered_counts
+diff --git a/programs/grdr-server/src/outbox_observer.rs b/programs/grdr-server/src/outbox_observer.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..02ee61cf3e2125471d27569d30efe12f376d13dd
+--- /dev/null
++++ b/programs/grdr-server/src/outbox_observer.rs
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use std::sync::Arc;
++
++use futures_util::future::BoxFuture;
++use grdr_integrations::outbox::CircuitState;
++use grdr_ports::OrgId;
++
++use super::OutboxWorker;
++
++/// What the receiver of a delivery attempt said.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum ReceiverAnswer {
++    Status(u16),
++    NoAnswer,
++}
++
++/// The end of one delivery attempt and the state of the destination's circuit after it.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) struct DeliveryReport {
++    pub(crate) org: OrgId,
++    pub(crate) destination_id: String,
++    pub(crate) answer: ReceiverAnswer,
++    pub(crate) circuit: CircuitState,
++}
++
++/// Learns how deliveries to a destination ended, for destinations whose state lives outside
++/// the outbox.
++pub(crate) trait DeliveryObserver: Send + Sync {
++    fn delivery_finished<'a>(&'a self, report: &'a DeliveryReport) -> BoxFuture<'a, ()>;
++}
++
++impl OutboxWorker {
++    /// Replaces the observer told about every delivery attempt.
++    pub(crate) fn observe_deliveries(&self, observer: Arc<dyn DeliveryObserver>) {
++        match self.delivery_observer.write() {
++            Ok(mut slot) => *slot = Some(observer),
++            Err(_) => tracing::error!("delivery observer slot poisoned; deliveries go unobserved"),
++        }
++    }
++
++    pub(super) async fn report_delivery(
++        &self,
++        org: &OrgId,
++        destination_id: &str,
++        answer: ReceiverAnswer,
++    ) {
++        let observer = match self.delivery_observer.read() {
++            Ok(slot) => slot.clone(),
++            Err(_) => {
++                tracing::error!("delivery observer slot poisoned; a delivery went unobserved");
++                return;
++            }
++        };
++        let Some(observer) = observer else {
++            return;
++        };
++        let circuit = match self.lock_engine() {
++            Ok(engine) => engine.circuit_state_of(org, destination_id),
++            Err(err) => {
++                tracing::error!(code = %err.code, "a delivery went unobserved");
++                return;
++            }
++        };
++        let report = DeliveryReport {
++            org: org.clone(),
++            destination_id: destination_id.to_owned(),
++            answer,
++            circuit,
++        };
++        observer.delivery_finished(&report).await;
++    }
++}
+diff --git a/programs/grdr-server/src/outbox_ops.rs b/programs/grdr-server/src/outbox_ops.rs
+index 4d9086b079084b9d4f13ed3e2e8e46751603d888..1f5ab9227dd94db643ffdfe3eaf551f41c68da5c 100644
+--- a/programs/grdr-server/src/outbox_ops.rs
++++ b/programs/grdr-server/src/outbox_ops.rs
+@@ -22,6 +22,7 @@ use super::dispatch::{
+ };
+ use super::engine::egress_policy_for;
+ use super::enqueue::delivery_key;
++use super::observer::ReceiverAnswer;
+ use super::settlement::LOCAL_FAILURE_STATUS;
+ use super::tuning::{seconds_to_ms, tuning};
+ 
+@@ -287,6 +288,7 @@ impl OutboxWorker {
+             Ok(OutboxSend::Outcome(outcome)) => Ok(outcome),
+             Err(err) => Err(err),
+         };
++        let answer = receiver_answer(&outcome);
+         match outcome {
+             Ok(DeliveryOutcome::Delivered {
+                 http_status,
+@@ -425,10 +427,23 @@ impl OutboxWorker {
+                 )?;
+             }
+         }
++        self.report_delivery(org_id, &dest.destination_id, answer)
++            .await;
+         Ok(())
+     }
+ }
+ 
++fn receiver_answer(outcome: &Result<DeliveryOutcome, DispatchError>) -> ReceiverAnswer {
++    match outcome {
++        Ok(
++            DeliveryOutcome::Delivered { http_status, .. }
++            | DeliveryOutcome::RetryableFailure { http_status, .. }
++            | DeliveryOutcome::DeadLetter { http_status, .. },
++        ) => ReceiverAnswer::Status(*http_status),
++        _ => ReceiverAnswer::NoAnswer,
++    }
++}
++
+ fn invalid_delivery_settings() -> CodedError {
+     CodedError::new(
+         CODE_STORE_IO,
+diff --git a/programs/grdr-server/src/outbox_remove.rs b/programs/grdr-server/src/outbox_remove.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea8f92ade59e2a67c44dcf8fd5aa0e23e2eb6988
+--- /dev/null
++++ b/programs/grdr-server/src/outbox_remove.rs
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use grdr_model::CodedError;
++use grdr_ports::{OrgId, SingleCtx};
++use jiff::Timestamp;
++use rusqlite::params;
++
++use super::OutboxWorker;
++use super::store::{OutboxStore, sql_err};
++
++const DESTINATION_TABLES: [&str; 4] = [
++    "outbox_local_revision",
++    "outbox_delivery_stats",
++    "feed_cursor",
++    "outbox_destination",
++];
++
++impl OutboxStore {
++    /// Forgets a destination and what the store kept about it. The row that declares it goes
++    /// last, so a failed removal is found again.
++    fn delete_destination(&self, org_id: &OrgId, destination_id: &str) -> Result<(), CodedError> {
++        let conn = self.lock()?;
++        for table in DESTINATION_TABLES {
++            conn.execute(
++                &format!("DELETE FROM {table} WHERE organisation_id = ?1 AND destination_id = ?2"),
++                params![org_id.as_str(), destination_id],
++            )
++            .map_err(sql_err)?;
++        }
++        Ok(())
++    }
++}
++
++impl OutboxWorker {
++    /// Stops delivery to a destination and drops what waited for it: queued deliveries are
++    /// cancelled and its dead letters removed. A delivery already on its way may still arrive.
++    pub(crate) fn remove_destination(
++        &self,
++        org_id: &OrgId,
++        destination_id: &str,
++    ) -> Result<(), CodedError> {
++        let (queued, dead) = {
++            let mut engine = self.lock_engine()?;
++            let Some(org) = engine.orgs.get_mut(org_id) else {
++                return Ok(());
++            };
++            org.destinations.remove(destination_id);
++            org.queues.remove(destination_id);
++            org.delivered_counts.remove(destination_id);
++            org.last_errors.remove(destination_id);
++            let queued: Vec<String> = org
++                .pending_jobs
++                .values()
++                .filter(|job| job.destination_id == destination_id)
++                .map(|job| job.item_id.clone())
++                .collect();
++            org.pending_jobs
++                .retain(|_, job| job.destination_id != destination_id);
++            let dead: Vec<String> = org
++                .dead_letters
++                .values()
++                .filter(|entry| entry.destination_id == destination_id)
++                .map(|entry| entry.item_id.clone())
++                .collect();
++            org.dead_letters
++                .retain(|_, entry| entry.destination_id != destination_id);
++            (queued, dead)
++        };
++        let ctx = SingleCtx::new(org_id.clone());
++        let now_ms = Timestamp::now().as_millisecond();
++        for job_id in queued {
++            if let Err(err) = self.journal.cancel(&ctx, &job_id, now_ms) {
++                tracing::error!(code = %err.code, destination = destination_id, "a queued delivery of a removed destination could not be cancelled");
++            }
++        }
++        for item_id in dead {
++            self.store.remove_local_dead_letter(org_id, &item_id)?;
++        }
++        self.store.delete_destination(org_id, destination_id)
++    }
++}
+diff --git a/programs/grdr-server/src/outbox_secret_api.rs b/programs/grdr-server/src/outbox_secret_api.rs
+index 8a282ffdcd6ec852113f99844780cbbdfe80495e..69a5fdc28bcaed196d916ec2318b5307f17777f1 100644
+--- a/programs/grdr-server/src/outbox_secret_api.rs
++++ b/programs/grdr-server/src/outbox_secret_api.rs
+@@ -129,7 +129,8 @@ impl OutboxWorker {
+         Ok(())
+     }
+ 
+-    #[cfg(test)]
++    /// Holds a secret in memory for the organisation, ahead of every secret store. Nothing is
++    /// saved, so whoever sets it sets it again after a start.
+     pub fn set_org_secret(
+         &self,
+         org_id: &OrgId,
+@@ -153,6 +154,18 @@ impl OutboxWorker {
+         Ok(())
+     }
+ 
++    pub fn remove_org_secret(&self, org_id: &OrgId, secret_key: &str) -> Result<(), CodedError> {
++        let removed = self
++            .lock_engine()?
++            .orgs
++            .get_mut(org_id)
++            .and_then(|org| org.secrets.remove(secret_key));
++        if let Some(mut value) = removed {
++            zeroize::Zeroize::zeroize(&mut value);
++        }
++        Ok(())
++    }
++
+     pub async fn resolve_secret_refs(
+         &self,
+         org_id: &OrgId,
+diff --git a/programs/grdr-server/src/rest/durability_tests.rs b/programs/grdr-server/src/rest/durability_tests.rs
+index f54932a2c2a4c88f0df56c8d969d322ed3a27ecc..6143f467353f902717bda68c48bd17c65e7038d3 100644
+--- a/programs/grdr-server/src/rest/durability_tests.rs
++++ b/programs/grdr-server/src/rest/durability_tests.rs
+@@ -14,8 +14,6 @@ use crate::store::{AppState, StorageBackend};
+ use super::idempotency::{IdempotencyCache, IdempotencyLookup};
+ use super::webhooks::{CreateWebhookEndpointRequest, WebhookSigningAlg, WebhookStore};
+ 
+-const SEAL_DOMAIN: &str = "grdr.test.durability.seal";
+-
+ fn temp_state_dir() -> PathBuf {
+     std::env::temp_dir().join(format!("grdr-durable-{}", Uuid::now_v7().simple()))
+ }
+@@ -34,11 +32,7 @@ fn auth(tenant: &str) -> AuthContext {
+ }
+ 
+ fn webhooks(state: &AppState) -> WebhookStore {
+-    WebhookStore::new(
+-        state.kv.clone(),
+-        state.limits.clone(),
+-        state.signing_key.derive_aead_key(SEAL_DOMAIN),
+-    )
++    WebhookStore::new(state)
+ }
+ 
+ #[tokio::test]
+diff --git a/programs/grdr-server/src/rest/mod.rs b/programs/grdr-server/src/rest/mod.rs
+index 6150fd347657bf762e6c09869d6c3cb7db32268e..9c25220f8c9e8d4c5e2dfcb3ee04841c68da7a3b 100644
+--- a/programs/grdr-server/src/rest/mod.rs
++++ b/programs/grdr-server/src/rest/mod.rs
+@@ -17,8 +17,12 @@ pub mod policy_rest;
+ pub mod rate_limit;
+ pub mod response_rest;
+ pub mod route_table;
++mod webhook_delivery;
++#[cfg(test)]
++mod webhook_delivery_tests;
+ pub mod webhook_feed;
+ pub mod webhook_handlers;
++mod webhook_records;
+ pub mod webhook_signing;
+ pub mod webhook_ssrf;
+ pub mod webhooks;
+diff --git a/programs/grdr-server/src/rest/tests.rs b/programs/grdr-server/src/rest/tests.rs
+index 8446db19ae96565a52ebac42b5cc1968e38662e9..972ad4426c7721d40b12c98fa574815aa28434b8 100644
+--- a/programs/grdr-server/src/rest/tests.rs
++++ b/programs/grdr-server/src/rest/tests.rs
+@@ -307,13 +307,7 @@ async fn webhooks_block_ssrf_sign_v1_v1a_rotate_keys_and_handle_410_gone() {
+     assert!(validate_webhook_url("https://hooks.example.com/events").is_ok());
+ 
+     let app_state = AppState::init(StorageBackend::Memory, true).unwrap();
+-    let store = WebhookStore::new(
+-        app_state.kv.clone(),
+-        app_state.limits.clone(),
+-        app_state
+-            .signing_key
+-            .derive_aead_key("grdr.test.webhook.seal"),
+-    );
++    let store = WebhookStore::new(&app_state);
+     let (ep_ed, secret_ed) = store
+         .create_endpoint(
+             "org-1",
+diff --git a/programs/grdr-server/src/rest/webhook_delivery.rs b/programs/grdr-server/src/rest/webhook_delivery.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..11da0d4e64e13cbec4b247dba8e1867f1ce75fe4
+--- /dev/null
++++ b/programs/grdr-server/src/rest/webhook_delivery.rs
+@@ -0,0 +1,294 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Delivers server events to webhook endpoints through the delivery outbox. Each endpoint is
++//! one outbox destination whose feed subscription and signing keys come from the endpoint, so
++//! fan-out, retries, de-duplication and the circuit breaker are the outbox's own.
++
++use std::collections::BTreeSet;
++use std::sync::Arc;
++
++use base64::Engine as _;
++use base64::engine::general_purpose::STANDARD as B64;
++use futures_util::future::BoxFuture;
++use grdr_export::signatures::WebhookSigningScheme;
++use grdr_integrations::manifest::SecretRef;
++use grdr_integrations::notifications::{
++    NotificationSigningKeyRef, NotificationSigningKeys, PreviousNotificationSigningKey,
++};
++use grdr_integrations::outbox::{CircuitState, ExportStream};
++use grdr_model::CodedError;
++use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
++use grdr_server_config::outbox_keystore::KEYSTORE_REF_STORE;
++use jiff::Timestamp;
++
++use crate::connect_error::ApiError;
++use crate::feed::FeedSubscription;
++use crate::store::AppState;
++use crate::store::kv::KvError;
++use crate::store::outbox::OutboxWorker;
++use crate::store::outbox::bootstrap::resolve_org_id;
++use crate::store::outbox::dispatch::OutboxDestinationSpec;
++use crate::store::outbox::observer::{DeliveryObserver, DeliveryReport, ReceiverAnswer};
++use crate::store::outbox::sink_auth::SinkAuth;
++use crate::store::outbox::sink_registry::sink_manifest;
++use crate::store::outbox::sink_spec::{SinkSettings, SinkSpec};
++
++use super::webhook_records::{EndpointRecord, NS_ENDPOINTS};
++use super::webhooks::{
++    ENDPOINT_ID_PREFIX, SigningMaterial, StoredWebhookEndpoint, WebhookEndpointState,
++    WebhookSigningAlg, WebhookStore,
++};
++
++const PRIMARY_SLOT: &str = "primary";
++const PREVIOUS_SLOT: &str = "previous";
++const HMAC_SECRET_PREFIX: &str = "whsec_";
++
++/// The signing keys an endpoint's destination names, and the secret each name stands for.
++struct EndpointSigning {
++    keys: NotificationSigningKeys,
++    secrets: Vec<(String, String)>,
++}
++
++fn sink_kind(alg: WebhookSigningAlg) -> &'static str {
++    match alg {
++        WebhookSigningAlg::Ed25519 => "webhook_ed25519",
++        WebhookSigningAlg::HmacSha256 => "webhook_hmac",
++    }
++}
++
++fn secret_name(endpoint_id: &str, slot: &str) -> String {
++    format!("webhook.{endpoint_id}.{slot}")
++}
++
++fn topic_stream(topic: &str) -> Option<ExportStream> {
++    let (stream, event) = topic.split_once('.')?;
++    if event.is_empty() {
++        return None;
++    }
++    serde_json::from_value(serde_json::Value::String(stream.to_owned())).ok()
++}
++
++/// The streams an endpoint's topics draw deliveries from. A topic whose stream the sink does
++/// not take (for example `incident.updated`) stays on the endpoint and delivers nothing yet.
++fn streams_for(
++    topics: &[String],
++    alg: WebhookSigningAlg,
++) -> Result<BTreeSet<ExportStream>, CodedError> {
++    let manifest = sink_manifest(sink_kind(alg))?;
++    Ok(topics
++        .iter()
++        .filter_map(|topic| topic_stream(topic))
++        .filter(|stream| manifest.accepts_stream(*stream))
++        .collect())
++}
++
++fn corrupt_material() -> CodedError {
++    CodedError::new(
++        CODE_STORE_CORRUPT,
++        "Webhook signing material is empty.",
++        "Rotate the webhook signing key.",
++    )
++}
++
++fn signing_key(
++    endpoint_id: &str,
++    slot: &str,
++    material: &SigningMaterial,
++) -> Result<(NotificationSigningKeyRef, String), CodedError> {
++    let (scheme, secret) = match (material.alg, &material.ed25519, &material.hmac_secret) {
++        (WebhookSigningAlg::Ed25519, Some(keypair), _) => {
++            (WebhookSigningScheme::V1aEd25519, keypair.seed_b64())
++        }
++        (WebhookSigningAlg::HmacSha256, _, Some(secret)) => (
++            WebhookSigningScheme::V1HmacSha256,
++            format!("{HMAC_SECRET_PREFIX}{}", B64.encode(secret)),
++        ),
++        _ => return Err(corrupt_material()),
++    };
++    let reference = NotificationSigningKeyRef {
++        scheme,
++        secret_ref: SecretRef {
++            key: secret_name(endpoint_id, slot),
++            store: KEYSTORE_REF_STORE.to_owned(),
++        },
++    };
++    Ok((reference, secret))
++}
++
++fn signing_for(endpoint: &StoredWebhookEndpoint) -> Result<EndpointSigning, CodedError> {
++    let (primary, primary_secret) = signing_key(&endpoint.id, PRIMARY_SLOT, &endpoint.primary)?;
++    let mut secrets = vec![(primary.secret_ref.key.clone(), primary_secret)];
++    let previous = endpoint
++        .previous
++        .as_ref()
++        .map(|material| {
++            let (key, secret) = signing_key(&endpoint.id, PREVIOUS_SLOT, material)?;
++            let expires_at = material
++                .expires_at_unix
++                .map_or(Ok(Timestamp::MAX), Timestamp::from_second)
++                .map_err(|_| corrupt_material())?;
++            secrets.push((key.secret_ref.key.clone(), secret));
++            Ok::<_, CodedError>(PreviousNotificationSigningKey { key, expires_at })
++        })
++        .transpose()?;
++    Ok(EndpointSigning {
++        keys: NotificationSigningKeys { primary, previous },
++        secrets,
++    })
++}
++
++fn destination_for(
++    endpoint: &StoredWebhookEndpoint,
++    signing: NotificationSigningKeys,
++) -> Result<OutboxDestinationSpec, CodedError> {
++    Ok(OutboxDestinationSpec {
++        destination_id: endpoint.id.clone(),
++        endpoint_url: endpoint.url.clone(),
++        host_constraints: Vec::new(),
++        sink_kind: SinkSpec {
++            kind: sink_kind(endpoint.signing_algorithm).to_owned(),
++            auth: SinkAuth::None,
++            settings: SinkSettings {
++                signing: Some(signing),
++                ..SinkSettings::default()
++            },
++        },
++        paused: !endpoint.state.delivers(),
++        feed: FeedSubscription {
++            streams: streams_for(&endpoint.topics, endpoint.signing_algorithm)?,
++            min_severity: None,
++            notify: None,
++            email: None,
++        },
++    })
++}
++
++impl WebhookStore {
++    fn delivers_events(&self) -> bool {
++        self.state.outbox_mode().supports_live_feed()
++    }
++
++    /// Makes the outbox deliver to `endpoint` as it is now: its URL, topics, state and keys. A
++    /// disabled endpoint is not bound at all, because it can never receive again.
++    pub(super) fn bind_delivery(&self, endpoint: &StoredWebhookEndpoint) -> Result<(), CodedError> {
++        if !self.delivers_events() {
++            return Ok(());
++        }
++        if endpoint.state == WebhookEndpointState::DisabledGone {
++            return self.unbind_delivery(endpoint);
++        }
++        let worker = OutboxWorker::for_app_state(&self.state)?;
++        let org = resolve_org_id(&endpoint.tenant_id)?;
++        let signing = signing_for(endpoint)?;
++        for (name, secret) in signing.secrets {
++            worker.set_org_secret(&org, &name, secret)?;
++        }
++        if signing.keys.previous.is_none() {
++            worker.remove_org_secret(&org, &secret_name(&endpoint.id, PREVIOUS_SLOT))?;
++        }
++        worker.register_destination(&org, destination_for(endpoint, signing.keys)?)
++    }
++
++    /// Binds after a change that has already been saved. A failure leaves the endpoint saved
++    /// and is repaired by the next start, so the caller's own change never fails because of it.
++    pub(super) fn rebind(&self, endpoint: &StoredWebhookEndpoint) {
++        if let Err(err) = self.bind_delivery(endpoint) {
++            tracing::error!(
++                code = %err.code,
++                endpoint = %endpoint.id,
++                "webhook endpoint could not be bound to delivery; the next start binds it again"
++            );
++        }
++    }
++
++    /// Stops delivery to `endpoint` and drops what was queued for it and the keys held for it.
++    pub(super) fn unbind_delivery(
++        &self,
++        endpoint: &StoredWebhookEndpoint,
++    ) -> Result<(), CodedError> {
++        if !self.delivers_events() {
++            return Ok(());
++        }
++        let worker = OutboxWorker::for_app_state(&self.state)?;
++        let org = resolve_org_id(&endpoint.tenant_id)?;
++        worker.remove_destination(&org, &endpoint.id)?;
++        for slot in [PRIMARY_SLOT, PREVIOUS_SLOT] {
++            worker.remove_org_secret(&org, &secret_name(&endpoint.id, slot))?;
++        }
++        Ok(())
++    }
++
++    /// Binds every saved endpoint and starts learning how its deliveries end. Run once the
++    /// outbox is installed, because nothing is saved about bindings beyond the endpoints.
++    pub fn start_delivery(&self) -> Result<(), CodedError> {
++        if !self.delivers_events() {
++            return Ok(());
++        }
++        let worker = OutboxWorker::for_app_state(&self.state)?;
++        worker.observe_deliveries(Arc::new(self.clone()));
++        let saved = self
++            .kv
++            .list::<EndpointRecord>(NS_ENDPOINTS, "")
++            .map_err(|err| match err {
++                KvError::Storage(coded) => coded,
++                KvError::Mismatch { .. } => CodedError::new(
++                    CODE_STORE_IO,
++                    "Webhook endpoints changed while they were read.",
++                    "Restart grdr-server.",
++                ),
++            })?;
++        for (_, record) in saved {
++            match self.hydrate(record) {
++                Ok(endpoint) => self.rebind(&endpoint),
++                Err(err) => tracing::error!(
++                    reason = err.reason(),
++                    "a saved webhook endpoint could not be read and receives no events"
++                ),
++            }
++        }
++        Ok(())
++    }
++
++    async fn apply_delivery_report(&self, report: &DeliveryReport) -> Result<(), ApiError> {
++        let tenant = report.org.as_str();
++        let answered = match report.answer {
++            ReceiverAnswer::Status(status) => Some(status),
++            ReceiverAnswer::NoAnswer => None,
++        };
++        if answered.is_some() {
++            self.record_delivery_status(tenant, &report.destination_id, answered)
++                .await?;
++        }
++        if matches!(report.circuit, CircuitState::Open { .. }) {
++            self.record_circuit_opened(tenant, &report.destination_id)
++                .await?;
++        }
++        Ok(())
++    }
++}
++
++impl DeliveryObserver for WebhookStore {
++    fn delivery_finished<'a>(&'a self, report: &'a DeliveryReport) -> BoxFuture<'a, ()> {
++        Box::pin(async move {
++            if !report.destination_id.starts_with(ENDPOINT_ID_PREFIX) {
++                return;
++            }
++            if let Err(err) = self.apply_delivery_report(report).await {
++                tracing::error!(
++                    endpoint = %report.destination_id,
++                    reason = err.reason(),
++                    "the outcome of a webhook delivery could not be recorded"
++                );
++            }
++        })
++    }
++}
++
++impl AppState {
++    /// Binds the webhook endpoints to delivery. Run after the outbox is installed and before
++    /// the event feed starts.
++    pub(crate) fn start_webhook_delivery(&self) -> Result<(), CodedError> {
++        WebhookStore::new(self).start_delivery()
++    }
++}
+diff --git a/programs/grdr-server/src/rest/webhook_delivery_tests.rs b/programs/grdr-server/src/rest/webhook_delivery_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..77c1ebf145f8dcbe2745715c66c7f94a0e030908
+--- /dev/null
++++ b/programs/grdr-server/src/rest/webhook_delivery_tests.rs
+@@ -0,0 +1,438 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++use std::net::SocketAddr;
++use std::sync::atomic::{AtomicU16, Ordering};
++use std::sync::{Arc, Mutex};
++
++use axum::Router;
++use axum::extract::State;
++use axum::http::{HeaderMap, StatusCode};
++use axum::routing::post;
++use base64::Engine as _;
++use base64::engine::general_purpose::STANDARD as B64;
++use grdr_export::signatures::{
++    DEFAULT_WEBHOOK_TOLERANCE_SECS, verify_standard_webhook_ed25519, verify_standard_webhook_hmac,
++};
++use grdr_integrations::outbox::CircuitState;
++use grdr_model::FindingSeverity;
++use jiff::Timestamp;
++use serde_json::Value;
++use tokio::net::TcpListener;
++
++use super::webhooks::{
++    CreateWebhookEndpointRequest, UpdateWebhookEndpointRequest, WebhookEndpointState,
++    WebhookSigningAlg, WebhookStore,
++};
++use crate::auth::DEFAULT_TENANT;
++use crate::feed::tests::support::{audit, finding, pending_approval, started_state};
++use crate::store::AppState;
++use crate::store::outbox::OutboxWorker;
++use crate::store::outbox::observer::{DeliveryObserver, DeliveryReport, ReceiverAnswer};
++
++const PLACEHOLDER_URL: &str = "https://hooks.example.com/events";
++
++struct Received {
++    id: String,
++    timestamp: i64,
++    signature: String,
++    body: String,
++}
++
++struct Receiver {
++    addr: SocketAddr,
++    seen: Arc<Mutex<Vec<Received>>>,
++    status: Arc<AtomicU16>,
++}
++
++#[derive(Clone)]
++struct ReceiverState {
++    seen: Arc<Mutex<Vec<Received>>>,
++    status: Arc<AtomicU16>,
++}
++
++struct Harness {
++    state: AppState,
++    worker: Arc<OutboxWorker>,
++    store: WebhookStore,
++    receiver: Receiver,
++}
++
++fn header(headers: &HeaderMap, name: &str) -> String {
++    headers
++        .get(name)
++        .and_then(|value| value.to_str().ok())
++        .unwrap_or_default()
++        .to_owned()
++}
++
++async fn record(
++    State(state): State<ReceiverState>,
++    headers: HeaderMap,
++    body: String,
++) -> StatusCode {
++    state.seen.lock().expect("lock").push(Received {
++        id: header(&headers, "webhook-id"),
++        timestamp: header(&headers, "webhook-timestamp")
++            .parse()
++            .unwrap_or_default(),
++        signature: header(&headers, "webhook-signature"),
++        body,
++    });
++    StatusCode::from_u16(state.status.load(Ordering::SeqCst)).unwrap_or(StatusCode::OK)
++}
++
++async fn receiver(status: u16) -> Receiver {
++    let seen = Arc::new(Mutex::new(Vec::new()));
++    let status = Arc::new(AtomicU16::new(status));
++    let app = Router::new()
++        .route("/hook", post(record))
++        .with_state(ReceiverState {
++            seen: Arc::clone(&seen),
++            status: Arc::clone(&status),
++        });
++    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
++    let addr = listener.local_addr().expect("addr");
++    tokio::spawn(async move {
++        let _ = axum::serve(listener, app).await;
++    });
++    Receiver { addr, seen, status }
++}
++
++async fn harness(status: u16) -> Harness {
++    let (state, worker, _) = started_state().await;
++    let store = WebhookStore::new(&state);
++    store.start_delivery().expect("start delivery");
++    Harness {
++        state,
++        worker,
++        store,
++        receiver: receiver(status).await,
++    }
++}
++
++impl Harness {
++    /// Creates an endpoint, then points it at the local receiver: a loopback address is not
++    /// accepted when an endpoint is created.
++    async fn endpoint(&self, topics: &[&str], alg: WebhookSigningAlg) -> (String, Option<String>) {
++        let (created, secret) = self
++            .store
++            .create_endpoint(
++                DEFAULT_TENANT,
++                CreateWebhookEndpointRequest {
++                    url: PLACEHOLDER_URL.to_owned(),
++                    topics: topics.iter().map(|t| (*t).to_owned()).collect(),
++                    signing_algorithm: alg,
++                },
++            )
++            .await
++            .expect("create");
++        self.edit(&created.id, |ep| {
++            ep.url = format!("http://{}/hook", self.receiver.addr);
++        });
++        (created.id, secret)
++    }
++
++    fn edit(&self, id: &str, change: impl FnOnce(&mut super::webhooks::StoredWebhookEndpoint)) {
++        let mut ep = self.store.load(DEFAULT_TENANT, id).expect("load");
++        change(&mut ep);
++        self.store.store(&mut ep).expect("store");
++        self.store.rebind(&ep);
++    }
++
++    async fn raise_finding(&self, id: &str) {
++        let mut guard = self.state.inner.write().await;
++        guard.findings.insert(0, finding(id, FindingSeverity::High));
++        self.state.persist_store(&guard).expect("persist");
++    }
++
++    async fn raise_finding_and_approval(&self) {
++        let mut guard = self.state.inner.write().await;
++        guard
++            .findings
++            .insert(0, finding("fnd_1", FindingSeverity::High));
++        guard.approvals.insert(0, pending_approval("apr_1"));
++        self.state.persist_store(&guard).expect("persist");
++    }
++
++    async fn raise_audit(&self, id: &str) {
++        let mut guard = self.state.inner.write().await;
++        guard.audit.insert(0, audit(id));
++        self.state.persist_store(&guard).expect("persist");
++    }
++
++    async fn deliver(&self) {
++        self.worker.drain_once().await.expect("drain");
++    }
++
++    fn deliveries(&self) -> usize {
++        self.receiver.seen.lock().expect("lock").len()
++    }
++
++    fn state_of(&self, id: &str) -> WebhookEndpointState {
++        self.store.load(DEFAULT_TENANT, id).expect("load").state
++    }
++}
++
++fn dedup_keys(delivery: &Received) -> Vec<String> {
++    let envelopes: Vec<Value> = serde_json::from_str(&delivery.body).expect("json");
++    envelopes
++        .iter()
++        .filter_map(|e| e["dedup_key"].as_str().map(str::to_owned))
++        .collect()
++}
++
++fn verify_hmac(delivery: &Received, secret: &str) {
++    let key = B64
++        .decode(secret.strip_prefix("whsec_").expect("prefix"))
++        .expect("base64");
++    verify_standard_webhook_hmac(
++        &delivery.id,
++        delivery.timestamp,
++        &delivery.signature,
++        &delivery.body,
++        &key,
++        Timestamp::now().as_second(),
++        DEFAULT_WEBHOOK_TOLERANCE_SECS,
++    )
++    .expect("signed with the endpoint's secret");
++}
++
++#[tokio::test]
++async fn an_endpoint_receives_its_events_signed_with_its_own_secret_exactly_once() {
++    let h = harness(200).await;
++    let (_, secret) = h
++        .endpoint(
++            &["finding.opened", "approval.requested"],
++            WebhookSigningAlg::HmacSha256,
++        )
++        .await;
++    h.raise_finding_and_approval().await;
++    {
++        let guard = h.state.inner.write().await;
++        h.state.persist_store(&guard).expect("persist again");
++    }
++    h.deliver().await;
++    h.deliver().await;
++
++    assert_eq!(h.deliveries(), 1, "one batch, delivered once");
++    let seen = h.receiver.seen.lock().expect("lock");
++    let mut keys = dedup_keys(&seen[0]);
++    keys.sort();
++    assert_eq!(keys, ["approval:apr_1:1", "finding:fnd_1:1"]);
++    verify_hmac(&seen[0], &secret.expect("hmac secret is shown once"));
++}
++
++#[tokio::test]
++async fn an_ed25519_endpoint_is_signed_with_its_own_key_not_the_server_key() {
++    let h = harness(200).await;
++    let (id, _) = h
++        .endpoint(&["finding.opened"], WebhookSigningAlg::Ed25519)
++        .await;
++    h.raise_finding_and_approval().await;
++    h.deliver().await;
++
++    let public = h
++        .store
++        .load(DEFAULT_TENANT, &id)
++        .expect("load")
++        .primary
++        .ed25519
++        .expect("keypair")
++        .public_key_bytes();
++    assert_ne!(public, h.state.signing_key.public_key_bytes());
++    let seen = h.receiver.seen.lock().expect("lock");
++    verify_standard_webhook_ed25519(
++        &seen[0].id,
++        seen[0].timestamp,
++        &seen[0].signature,
++        &seen[0].body,
++        &public,
++        Timestamp::now().as_second(),
++        DEFAULT_WEBHOOK_TOLERANCE_SECS,
++    )
++    .expect("signed with the endpoint's key");
++}
++
++#[tokio::test]
++async fn an_endpoint_gets_only_the_streams_of_its_topics() {
++    let h = harness(200).await;
++    h.endpoint(&["finding.opened"], WebhookSigningAlg::HmacSha256)
++        .await;
++    h.raise_finding_and_approval().await;
++    h.raise_audit("aud_1").await;
++    h.deliver().await;
++
++    let seen = h.receiver.seen.lock().expect("lock");
++    assert_eq!(dedup_keys(&seen[0]), ["finding:fnd_1:1"]);
++}
++
++#[tokio::test]
++async fn a_rotated_key_signs_with_both_keys_during_the_overlap() {
++    let h = harness(200).await;
++    let (id, _) = h
++        .endpoint(&["finding.opened"], WebhookSigningAlg::HmacSha256)
++        .await;
++    let (_, fresh) = h
++        .store
++        .rotate_key(DEFAULT_TENANT, &id, None)
++        .await
++        .expect("rotate");
++    h.raise_finding_and_approval().await;
++    h.deliver().await;
++
++    let seen = h.receiver.seen.lock().expect("lock");
++    assert_eq!(seen[0].signature.split_whitespace().count(), 2);
++    verify_hmac(&seen[0], &fresh.expect("new secret"));
++}
++
++#[tokio::test]
++async fn paused_and_disabled_endpoints_receive_nothing_and_resume_when_active() {
++    let h = harness(200).await;
++    let (id, _) = h
++        .endpoint(&["finding.opened"], WebhookSigningAlg::HmacSha256)
++        .await;
++    for state in [
++        WebhookEndpointState::Paused,
++        WebhookEndpointState::DisabledGone,
++    ] {
++        h.edit(&id, |ep| ep.state = state);
++        h.raise_finding(&format!("fnd_{state:?}")).await;
++        h.deliver().await;
++        assert_eq!(h.deliveries(), 0, "{state:?} delivers nothing");
++    }
++    h.edit(&id, |ep| ep.state = WebhookEndpointState::Active);
++    h.raise_finding("fnd_resumed").await;
++    h.deliver().await;
++    let seen = h.receiver.seen.lock().expect("lock");
++    assert_eq!(seen.len(), 1);
++    assert_eq!(dedup_keys(&seen[0]), ["finding:fnd_resumed:1"]);
++}
++
++#[tokio::test]
++async fn a_gone_answer_disables_the_endpoint_for_good() {
++    let h = harness(410).await;
++    let (id, _) = h
++        .endpoint(&["finding.opened"], WebhookSigningAlg::HmacSha256)
++        .await;
++    h.raise_finding_and_approval().await;
++    h.deliver().await;
++    assert_eq!(h.state_of(&id), WebhookEndpointState::DisabledGone);
++
++    h.receiver.status.store(200, Ordering::SeqCst);
++    h.raise_finding("fnd_2").await;
++    h.deliver().await;
++    assert_eq!(h.deliveries(), 1, "nothing is sent after the 410");
++    let state = h
++        .store
++        .record_delivery_status(DEFAULT_TENANT, &id, Some(200))
++        .await
++        .expect("record");
++    assert_eq!(state, WebhookEndpointState::DisabledGone);
++}
++
++#[tokio::test]
++async fn an_open_circuit_is_shown_and_closes_on_the_next_success() {
++    let h = harness(200).await;
++    let (id, _) = h
++        .endpoint(&["finding.opened"], WebhookSigningAlg::HmacSha256)
++        .await;
++    let org = grdr_ports::OrgId::new(DEFAULT_TENANT).expect("org");
++    let report = |answer, circuit| DeliveryReport {
++        org: org.clone(),
++        destination_id: id.clone(),
++        answer,
++        circuit,
++    };
++    let open = CircuitState::Open {
++        opened_at: Timestamp::now(),
++        retry_after_at: Timestamp::now(),
++        consecutive_failures: 5,
++    };
++    h.store
++        .delivery_finished(&report(ReceiverAnswer::NoAnswer, open))
++        .await;
++    assert_eq!(h.state_of(&id), WebhookEndpointState::CircuitOpen);
++    let closed = CircuitState::Closed {
++        consecutive_failures: 0,
++    };
++    h.store
++        .delivery_finished(&report(ReceiverAnswer::Status(204), closed))
++        .await;
++    assert_eq!(h.state_of(&id), WebhookEndpointState::Active);
++}
++
++#[tokio::test]
++async fn deleting_an_endpoint_cancels_what_was_queued_for_it() {
++    let h = harness(200).await;
++    let (id, _) = h
++        .endpoint(&["finding.opened"], WebhookSigningAlg::HmacSha256)
++        .await;
++    h.raise_finding_and_approval().await;
++    let org = grdr_ports::OrgId::new(DEFAULT_TENANT).expect("org");
++    assert_eq!(h.worker.snapshot_destination(&org, &id).queued_count, 1);
++
++    h.store
++        .delete_endpoint(DEFAULT_TENANT, &id, None)
++        .await
++        .expect("delete");
++    assert!(!h.worker.has_configured_destination(&org, &id));
++    h.deliver().await;
++    assert_eq!(h.deliveries(), 0);
++}
++
++#[tokio::test]
++async fn a_restart_binds_saved_endpoints_again_with_their_keys() {
++    let h = harness(200).await;
++    let (id, secret) = h
++        .endpoint(&["finding.opened"], WebhookSigningAlg::HmacSha256)
++        .await;
++    let org = grdr_ports::OrgId::new(DEFAULT_TENANT).expect("org");
++    h.worker
++        .remove_org_secret(&org, &format!("webhook.{id}.primary"))
++        .expect("forget the key held in memory");
++
++    WebhookStore::new(&h.state)
++        .start_delivery()
++        .expect("start delivery");
++    h.raise_finding_and_approval().await;
++    h.deliver().await;
++
++    let seen = h.receiver.seen.lock().expect("lock");
++    assert_eq!(seen.len(), 1);
++    verify_hmac(&seen[0], &secret.expect("secret"));
++}
++
++#[tokio::test]
++async fn a_topic_without_a_delivered_stream_stays_saved_and_delivers_nothing() {
++    let h = harness(200).await;
++    let (id, _) = h
++        .endpoint(
++            &["incident.updated", "nonsense.opened", "finding"],
++            WebhookSigningAlg::Ed25519,
++        )
++        .await;
++    h.raise_finding("fnd_before").await;
++    h.deliver().await;
++    assert!(h.receiver.seen.lock().expect("lock").is_empty());
++
++    let update = UpdateWebhookEndpointRequest {
++        url: None,
++        topics: Some(vec!["incident.updated".into(), "finding.opened".into()]),
++        signing_algorithm: None,
++    };
++    h.store
++        .update_endpoint(DEFAULT_TENANT, &id, update, None)
++        .await
++        .expect("update");
++    h.raise_finding("fnd_after").await;
++    h.deliver().await;
++
++    let seen = h.receiver.seen.lock().expect("lock");
++    assert_eq!(seen.len(), 1);
++    assert_eq!(dedup_keys(&seen[0]), ["finding:fnd_after:1"]);
++    assert_eq!(
++        h.store.load(DEFAULT_TENANT, &id).expect("load").topics,
++        ["incident.updated", "finding.opened"]
++    );
++}
+diff --git a/programs/grdr-server/src/rest/webhook_records.rs b/programs/grdr-server/src/rest/webhook_records.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f1e4a33860521f9caa4ebe1fd79898a5713932d
+--- /dev/null
++++ b/programs/grdr-server/src/rest/webhook_records.rs
+@@ -0,0 +1,188 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! How a webhook endpoint is kept in the durable store: its signing secrets sealed, the rest in
++//! the clear.
++
++use grdr_crypto::{SigningKeypair, open_token, seal_token};
++use jiff::Timestamp;
++use serde::{Deserialize, Serialize};
++
++use crate::connect_error::ApiError;
++use crate::store::kv::{Expect, Versioned};
++
++use super::webhook_signing::not_found_endpoint;
++use super::webhooks::{
++    SigningMaterial, StoredWebhookEndpoint, WebhookEndpointState, WebhookSigningAlg, WebhookStore,
++};
++
++pub(super) const NS_ENDPOINTS: &str = "rest.webhook_endpoints";
++const SEAL_DOMAIN: &str = "grdr.webhook.signing.v1";
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub(super) struct SealedMaterial {
++    pub(super) alg: WebhookSigningAlg,
++    pub(super) key_id: String,
++    pub(super) expires_at_unix: Option<i64>,
++    pub(super) sealed_secret: String,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++pub(super) struct EndpointRecord {
++    pub(super) id: String,
++    pub(super) tenant_id: String,
++    pub(super) url: String,
++    pub(super) topics: Vec<String>,
++    pub(super) signing_algorithm: WebhookSigningAlg,
++    pub(super) state: WebhookEndpointState,
++    pub(super) primary: SealedMaterial,
++    pub(super) previous: Option<SealedMaterial>,
++    pub(super) created_at: String,
++    pub(super) updated_at: String,
++}
++
++pub(super) fn corrupt(message: &str) -> ApiError {
++    ApiError::from_coded(grdr_model::CodedError::new(
++        grdr_model::error::CODE_STORE_CORRUPT,
++        message,
++        "Inspect relational database state.",
++    ))
++}
++
++pub(super) fn endpoint_key(tenant_id: &str, id: &str) -> String {
++    format!("{tenant_id}/{id}")
++}
++
++impl WebhookStore {
++    pub(super) fn seal(
++        &self,
++        tenant_id: &str,
++        id: &str,
++        mat: &SigningMaterial,
++    ) -> Result<SealedMaterial, ApiError> {
++        let secret = match (&mat.ed25519, &mat.hmac_secret) {
++            (Some(kp), _) => kp.seed_b64().into_bytes(),
++            (None, Some(hmac)) => hmac.clone(),
++            (None, None) => return Err(corrupt("Webhook signing material is empty.")),
++        };
++        let aad = endpoint_key(tenant_id, id);
++        let sealed_secret = seal_token(&self.seal_key, SEAL_DOMAIN, aad.as_bytes(), &secret)
++            .map_err(|e| corrupt(&format!("Sealing webhook secret failed: {e}")))?;
++        Ok(SealedMaterial {
++            alg: mat.alg,
++            key_id: mat.key_id.clone(),
++            expires_at_unix: mat.expires_at_unix,
++            sealed_secret,
++        })
++    }
++
++    pub(super) fn open(
++        &self,
++        tenant_id: &str,
++        id: &str,
++        sealed: &SealedMaterial,
++    ) -> Result<SigningMaterial, ApiError> {
++        let aad = endpoint_key(tenant_id, id);
++        let secret = open_token(
++            &self.seal_key,
++            SEAL_DOMAIN,
++            aad.as_bytes(),
++            &sealed.sealed_secret,
++        )
++        .map_err(|_| corrupt("Webhook signing secret could not be opened."))?;
++        let (ed25519, hmac_secret) = match sealed.alg {
++            WebhookSigningAlg::Ed25519 => {
++                let seed = String::from_utf8(secret)
++                    .map_err(|_| corrupt("Webhook signing seed is not valid text."))?;
++                let kp = SigningKeypair::from_seed_b64(&seed)
++                    .map_err(|e| corrupt(&format!("Webhook signing seed is invalid: {e}")))?;
++                (Some(kp), None)
++            }
++            WebhookSigningAlg::HmacSha256 => (None, Some(secret)),
++        };
++        Ok(SigningMaterial {
++            alg: sealed.alg,
++            ed25519,
++            hmac_secret,
++            key_id: sealed.key_id.clone(),
++            expires_at_unix: sealed.expires_at_unix,
++        })
++    }
++
++    pub(super) fn hydrate(
++        &self,
++        versioned: Versioned<EndpointRecord>,
++    ) -> Result<StoredWebhookEndpoint, ApiError> {
++        let rec = versioned.value;
++        let primary = self.open(&rec.tenant_id, &rec.id, &rec.primary)?;
++        let previous = rec
++            .previous
++            .as_ref()
++            .map(|p| self.open(&rec.tenant_id, &rec.id, p))
++            .transpose()?;
++        Ok(StoredWebhookEndpoint {
++            id: rec.id,
++            version: versioned.version,
++            tenant_id: rec.tenant_id,
++            url: rec.url,
++            topics: rec.topics,
++            signing_algorithm: rec.signing_algorithm,
++            state: rec.state,
++            primary,
++            previous,
++            created_at: rec.created_at,
++            updated_at: rec.updated_at,
++        })
++    }
++
++    pub(super) fn dehydrate(&self, ep: &StoredWebhookEndpoint) -> Result<EndpointRecord, ApiError> {
++        Ok(EndpointRecord {
++            id: ep.id.clone(),
++            tenant_id: ep.tenant_id.clone(),
++            url: ep.url.clone(),
++            topics: ep.topics.clone(),
++            signing_algorithm: ep.signing_algorithm,
++            state: ep.state,
++            primary: self.seal(&ep.tenant_id, &ep.id, &ep.primary)?,
++            previous: ep
++                .previous
++                .as_ref()
++                .map(|p| self.seal(&ep.tenant_id, &ep.id, p))
++                .transpose()?,
++            created_at: ep.created_at.clone(),
++            updated_at: ep.updated_at.clone(),
++        })
++    }
++
++    pub(super) fn find(
++        &self,
++        tenant_id: &str,
++        id: &str,
++    ) -> Result<Option<StoredWebhookEndpoint>, ApiError> {
++        self.kv
++            .get::<EndpointRecord>(NS_ENDPOINTS, &endpoint_key(tenant_id, id))?
++            .map(|found| self.hydrate(found))
++            .transpose()
++    }
++
++    pub(super) fn load(
++        &self,
++        tenant_id: &str,
++        id: &str,
++    ) -> Result<StoredWebhookEndpoint, ApiError> {
++        self.find(tenant_id, id)?
++            .ok_or_else(|| not_found_endpoint(id))
++    }
++
++    pub(super) fn store(&self, ep: &mut StoredWebhookEndpoint) -> Result<(), ApiError> {
++        ep.updated_at = Timestamp::now().to_string();
++        let record = self.dehydrate(ep)?;
++        ep.version = self.kv.put(
++            NS_ENDPOINTS,
++            &endpoint_key(&ep.tenant_id, &ep.id),
++            Expect::Version(ep.version),
++            &record,
++        )?;
++        Ok(())
++    }
++}
+diff --git a/programs/grdr-server/src/rest/webhooks.rs b/programs/grdr-server/src/rest/webhooks.rs
+index 310d0c8bb9e1a6021444e42e94226d7f8a91de0a..80cdf3dcf775c633efb546be03ab39ae37c36f40 100644
+--- a/programs/grdr-server/src/rest/webhooks.rs
++++ b/programs/grdr-server/src/rest/webhooks.rs
+@@ -4,7 +4,7 @@
+ use std::collections::BTreeMap;
+ use std::sync::Arc;
+ 
+-use grdr_crypto::{AeadKey, SigningKeypair, open_token, seal_token};
++use grdr_crypto::{AeadKey, SigningKeypair};
+ use grdr_model::error::CODE_INVALID_INPUT;
+ use grdr_proto::common::ErrorClass;
+ use grdr_schema::limits::LimitsConfig;
+@@ -14,16 +14,18 @@ use serde_json::json;
+ use uuid::Uuid;
+ 
+ use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+-use crate::store::kv::{DurableKv, Expect, Versioned, etag_mismatch};
++use crate::store::AppState;
++use crate::store::kv::{DurableKv, Expect, etag_mismatch};
+ 
++use super::webhook_records::{EndpointRecord, NS_ENDPOINTS, corrupt, endpoint_key};
+ use super::webhook_signing::{
+     generate_signing_material, not_found_endpoint, sign_webhook_header, to_public_endpoint,
+ };
+ use super::webhook_ssrf::{SignedWebhookHeaders, validate_webhook_url};
+ 
+-const NS_ENDPOINTS: &str = "rest.webhook_endpoints";
++pub(super) const ENDPOINT_ID_PREFIX: &str = "wh_";
+ const TEST_TOPIC: &str = "webhook.test";
+-const SEAL_DOMAIN: &str = "grdr.webhook.signing.v1";
++const KEY_DOMAIN: &str = "grdr.webhook.signing.key.v1";
+ const DEFAULT_TOPICS: [&str; 2] = ["finding.opened", "approval.requested"];
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+@@ -44,6 +46,29 @@ pub enum WebhookEndpointState {
+     Paused,
+ }
+ 
++impl WebhookEndpointState {
++    fn after_answer(self, http_status: Option<u16>) -> Self {
++        match (self, http_status) {
++            (_, Some(410)) => Self::DisabledGone,
++            (Self::CircuitOpen, Some(200..=299)) => Self::Active,
++            (state, _) => state,
++        }
++    }
++
++    fn after_circuit_opened(self) -> Self {
++        match self {
++            Self::Active => Self::CircuitOpen,
++            other => other,
++        }
++    }
++
++    /// Whether the outbox may deliver to an endpoint in this state. An open circuit still
++    /// delivers: the outbox's own breaker decides when to probe it.
++    pub(super) fn delivers(self) -> bool {
++        matches!(self, Self::Active | Self::CircuitOpen)
++    }
++}
++
+ #[derive(Clone)]
+ pub struct SigningMaterial {
+     pub alg: WebhookSigningAlg,
+@@ -68,28 +93,6 @@ pub struct StoredWebhookEndpoint {
+     pub updated_at: String,
+ }
+ 
+-#[derive(Debug, Clone, Serialize, Deserialize)]
+-struct SealedMaterial {
+-    alg: WebhookSigningAlg,
+-    key_id: String,
+-    expires_at_unix: Option<i64>,
+-    sealed_secret: String,
+-}
+-
+-#[derive(Debug, Clone, Serialize, Deserialize)]
+-struct EndpointRecord {
+-    id: String,
+-    tenant_id: String,
+-    url: String,
+-    topics: Vec<String>,
+-    signing_algorithm: WebhookSigningAlg,
+-    state: WebhookEndpointState,
+-    primary: SealedMaterial,
+-    previous: Option<SealedMaterial>,
+-    created_at: String,
+-    updated_at: String,
+-}
+-
+ #[derive(Debug, Clone, Serialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct PublicWebhookEndpoint {
+@@ -129,12 +132,14 @@ pub struct UpdateWebhookEndpointRequest {
+ }
+ 
+ /// Webhook endpoints and the change feed, in the durable store. Signing secrets are sealed with a
+-/// key derived from the server signing key before they are written.
++/// key derived from the server signing key before they are written, and each endpoint is bound
++/// to the delivery outbox so it receives the events of its topics.
+ #[derive(Clone)]
+ pub struct WebhookStore {
+     pub(super) kv: DurableKv,
+     pub(super) limits: Arc<LimitsConfig>,
+-    seal_key: AeadKey,
++    pub(super) seal_key: AeadKey,
++    pub(super) state: AppState,
+ }
+ 
+ impl std::fmt::Debug for SigningMaterial {
+@@ -159,147 +164,16 @@ fn check_expected_version(expected: Option<u64>, stored: u64) -> Result<(), ApiE
+     }
+ }
+ 
+-fn corrupt(message: &str) -> ApiError {
+-    ApiError::from_coded(grdr_model::CodedError::new(
+-        grdr_model::error::CODE_STORE_CORRUPT,
+-        message,
+-        "Inspect relational database state.",
+-    ))
+-}
+-
+-fn endpoint_key(tenant_id: &str, id: &str) -> String {
+-    format!("{tenant_id}/{id}")
+-}
+-
+ impl WebhookStore {
+-    pub fn new(kv: DurableKv, limits: Arc<LimitsConfig>, seal_key: AeadKey) -> Self {
++    pub fn new(state: &AppState) -> Self {
+         Self {
+-            kv,
+-            limits,
+-            seal_key,
++            kv: state.kv.clone(),
++            limits: Arc::clone(&state.limits),
++            seal_key: state.signing_key.derive_aead_key(KEY_DOMAIN),
++            state: state.clone(),
+         }
+     }
+ 
+-    fn seal(
+-        &self,
+-        tenant_id: &str,
+-        id: &str,
+-        mat: &SigningMaterial,
+-    ) -> Result<SealedMaterial, ApiError> {
+-        let secret = match (&mat.ed25519, &mat.hmac_secret) {
+-            (Some(kp), _) => kp.seed_b64().into_bytes(),
+-            (None, Some(hmac)) => hmac.clone(),
+-            (None, None) => return Err(corrupt("Webhook signing material is empty.")),
+-        };
+-        let aad = endpoint_key(tenant_id, id);
+-        let sealed_secret = seal_token(&self.seal_key, SEAL_DOMAIN, aad.as_bytes(), &secret)
+-            .map_err(|e| corrupt(&format!("Sealing webhook secret failed: {e}")))?;
+-        Ok(SealedMaterial {
+-            alg: mat.alg,
+-            key_id: mat.key_id.clone(),
+-            expires_at_unix: mat.expires_at_unix,
+-            sealed_secret,
+-        })
+-    }
+-
+-    fn open(
+-        &self,
+-        tenant_id: &str,
+-        id: &str,
+-        sealed: &SealedMaterial,
+-    ) -> Result<SigningMaterial, ApiError> {
+-        let aad = endpoint_key(tenant_id, id);
+-        let secret = open_token(
+-            &self.seal_key,
+-            SEAL_DOMAIN,
+-            aad.as_bytes(),
+-            &sealed.sealed_secret,
+-        )
+-        .map_err(|_| corrupt("Webhook signing secret could not be opened."))?;
+-        let (ed25519, hmac_secret) = match sealed.alg {
+-            WebhookSigningAlg::Ed25519 => {
+-                let seed = String::from_utf8(secret)
+-                    .map_err(|_| corrupt("Webhook signing seed is not valid text."))?;
+-                let kp = SigningKeypair::from_seed_b64(&seed)
+-                    .map_err(|e| corrupt(&format!("Webhook signing seed is invalid: {e}")))?;
+-                (Some(kp), None)
+-            }
+-            WebhookSigningAlg::HmacSha256 => (None, Some(secret)),
+-        };
+-        Ok(SigningMaterial {
+-            alg: sealed.alg,
+-            ed25519,
+-            hmac_secret,
+-            key_id: sealed.key_id.clone(),
+-            expires_at_unix: sealed.expires_at_unix,
+-        })
+-    }
+-
+-    fn hydrate(
+-        &self,
+-        versioned: Versioned<EndpointRecord>,
+-    ) -> Result<StoredWebhookEndpoint, ApiError> {
+-        let rec = versioned.value;
+-        let primary = self.open(&rec.tenant_id, &rec.id, &rec.primary)?;
+-        let previous = rec
+-            .previous
+-            .as_ref()
+-            .map(|p| self.open(&rec.tenant_id, &rec.id, p))
+-            .transpose()?;
+-        Ok(StoredWebhookEndpoint {
+-            id: rec.id,
+-            version: versioned.version,
+-            tenant_id: rec.tenant_id,
+-            url: rec.url,
+-            topics: rec.topics,
+-            signing_algorithm: rec.signing_algorithm,
+-            state: rec.state,
+-            primary,
+-            previous,
+-            created_at: rec.created_at,
+-            updated_at: rec.updated_at,
+-        })
+-    }
+-
+-    fn dehydrate(&self, ep: &StoredWebhookEndpoint) -> Result<EndpointRecord, ApiError> {
+-        Ok(EndpointRecord {
+-            id: ep.id.clone(),
+-            tenant_id: ep.tenant_id.clone(),
+-            url: ep.url.clone(),
+-            topics: ep.topics.clone(),
+-            signing_algorithm: ep.signing_algorithm,
+-            state: ep.state,
+-            primary: self.seal(&ep.tenant_id, &ep.id, &ep.primary)?,
+-            previous: ep
+-                .previous
+-                .as_ref()
+-                .map(|p| self.seal(&ep.tenant_id, &ep.id, p))
+-                .transpose()?,
+-            created_at: ep.created_at.clone(),
+-            updated_at: ep.updated_at.clone(),
+-        })
+-    }
+-
+-    fn load(&self, tenant_id: &str, id: &str) -> Result<StoredWebhookEndpoint, ApiError> {
+-        let found = self
+-            .kv
+-            .get::<EndpointRecord>(NS_ENDPOINTS, &endpoint_key(tenant_id, id))?
+-            .ok_or_else(|| not_found_endpoint(id))?;
+-        self.hydrate(found)
+-    }
+-
+-    fn store(&self, ep: &mut StoredWebhookEndpoint) -> Result<(), ApiError> {
+-        ep.updated_at = Timestamp::now().to_string();
+-        let record = self.dehydrate(ep)?;
+-        ep.version = self.kv.put(
+-            NS_ENDPOINTS,
+-            &endpoint_key(&ep.tenant_id, &ep.id),
+-            Expect::Version(ep.version),
+-            &record,
+-        )?;
+-        Ok(())
+-    }
+-
+     pub async fn list_endpoints(
+         &self,
+         tenant_id: &str,
+@@ -334,7 +208,7 @@ impl WebhookStore {
+             req.topics
+         };
+         let mut ep = StoredWebhookEndpoint {
+-            id: format!("wh_{}", Uuid::now_v7().simple()),
++            id: format!("{ENDPOINT_ID_PREFIX}{}", Uuid::now_v7().simple()),
+             version: 0,
+             tenant_id: tenant_id.to_owned(),
+             url: req.url,
+@@ -369,6 +243,7 @@ impl WebhookStore {
+             Expect::Absent,
+             &record,
+         )?;
++        self.rebind(&ep);
+         Ok((to_public_endpoint(&ep), created_secret))
+     }
+ 
+@@ -406,6 +281,7 @@ impl WebhookStore {
+             ep.topics = topics;
+         }
+         self.store(&mut ep)?;
++        self.rebind(&ep);
+         Ok(to_public_endpoint(&ep))
+     }
+ 
+@@ -418,6 +294,7 @@ impl WebhookStore {
+         let _gate = self.kv.lock().await;
+         let ep = self.load(tenant_id, id)?;
+         check_expected_version(expected_version, ep.version)?;
++        self.unbind_delivery(&ep).map_err(ApiError::from_coded)?;
+         self.kv.delete(NS_ENDPOINTS, &endpoint_key(tenant_id, id))?;
+         Ok(())
+     }
+@@ -438,6 +315,7 @@ impl WebhookStore {
+         ep.previous = Some(old);
+         ep.primary = next_primary;
+         self.store(&mut ep)?;
++        self.rebind(&ep);
+         Ok((to_public_endpoint(&ep), next_secret))
+     }
+ 
+@@ -478,22 +356,52 @@ impl WebhookStore {
+         ))
+     }
+ 
+-    /// Records the outcome of a delivery attempt on the endpoint: a 2xx re-activates it and a
+-    /// 410 Gone disables it for good.
++    /// Records how a receiver answered a delivery: a 2xx closes an open circuit and a 410 Gone
++    /// disables the endpoint for good.
+     pub async fn record_delivery_status(
+         &self,
+         tenant_id: &str,
+         endpoint_id: &str,
+         http_status: Option<u16>,
+     ) -> Result<WebhookEndpointState, ApiError> {
++        self.transition(tenant_id, endpoint_id, |state| {
++            state.after_answer(http_status)
++        })
++        .await?
++        .ok_or_else(|| not_found_endpoint(endpoint_id))
++    }
++
++    /// Marks an endpoint whose deliveries keep failing. Returns `None` for an endpoint that no
++    /// longer exists.
++    pub(super) async fn record_circuit_opened(
++        &self,
++        tenant_id: &str,
++        endpoint_id: &str,
++    ) -> Result<Option<WebhookEndpointState>, ApiError> {
++        self.transition(
++            tenant_id,
++            endpoint_id,
++            WebhookEndpointState::after_circuit_opened,
++        )
++        .await
++    }
++
++    async fn transition(
++        &self,
++        tenant_id: &str,
++        endpoint_id: &str,
++        next: impl FnOnce(WebhookEndpointState) -> WebhookEndpointState,
++    ) -> Result<Option<WebhookEndpointState>, ApiError> {
+         let _gate = self.kv.lock().await;
+-        let mut ep = self.load(tenant_id, endpoint_id)?;
+-        match http_status {
+-            Some(code) if (200..300).contains(&code) => ep.state = WebhookEndpointState::Active,
+-            Some(410) => ep.state = WebhookEndpointState::DisabledGone,
+-            _ => {}
++        let Some(mut ep) = self.find(tenant_id, endpoint_id)? else {
++            return Ok(None);
++        };
++        let after = next(ep.state);
++        if after != ep.state {
++            ep.state = after;
++            self.store(&mut ep)?;
++            self.rebind(&ep);
+         }
+-        self.store(&mut ep)?;
+-        Ok(ep.state)
++        Ok(Some(ep.state))
+     }
+ }
+diff --git a/programs/grdr-server/src/routes.rs b/programs/grdr-server/src/routes.rs
+index 41eec67d85c1bd6150c18696c15983b6adbfe998..dffbebe341bceb718e7992a2afbce8fd08835f66 100644
+--- a/programs/grdr-server/src/routes.rs
++++ b/programs/grdr-server/src/routes.rs
+@@ -28,7 +28,6 @@ use grdr_wire::device_request::{
+ };
+ use grdr_wire::enrolment_file::ENROLMENT_VERIFY_PATH;
+ 
+-const WEBHOOK_SEAL_DOMAIN: &str = "grdr.webhook.signing.key.v1";
+ pub const CONSOLE_OVERVIEW_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetOverview";
+ 
+ #[cfg(test)]
+@@ -396,11 +395,7 @@ pub(crate) fn try_build_console_router_with_federation(
+     let gitops_store = gitops::GitopsStore::new(&state);
+     let idempotency_cache =
+         rest::idempotency::IdempotencyCache::new(state.kv.clone(), state.limits.clone());
+-    let webhook_store = rest::WebhookStore::new(
+-        state.kv.clone(),
+-        state.limits.clone(),
+-        state.signing_key.derive_aead_key(WEBHOOK_SEAL_DOMAIN),
+-    );
++    let webhook_store = rest::WebhookStore::new(&state);
+     let mcp_proposals = mcp_server::McpProposalStore::new(state.kv.clone(), state.limits.clone());
+     let rpc_contract = rpc::RpcContract::new(&state);
+     let launch = security.console_launch.clone();
+diff --git a/programs/grdr-server/src/startup_services.rs b/programs/grdr-server/src/startup_services.rs
+index 247a6fc893d93a20002d4b21b2e2b5ae5c0cd6f9..a7982f00615cf6b09214473c8b36096a573019be 100644
+--- a/programs/grdr-server/src/startup_services.rs
++++ b/programs/grdr-server/src/startup_services.rs
+@@ -272,6 +272,9 @@ pub(crate) async fn prepare_runtime_services(
+         .build_pollers(outbox.clone(), integrations.poller_sources)
+         .map_err(failed("Failed starting the pollers"))?;
+     info!(count, "Poller sources loaded");
++    state
++        .start_webhook_delivery()
++        .map_err(failed("Failed binding webhook endpoints to delivery"))?;
+     state
+         .start_event_feed()
+         .await

@@ -1,0 +1,548 @@
+# worktree: E:/guardrails-wt/issue-566
+# branch: feat/566-attribute-sensor-events-to-session-user
+# base: 13e31ab5d4c93990264ecdcaa0c5c07f30e054c5
+# apply: git checkout 13e31ab5d4c93990264ecdcaa0c5c07f30e054c5 && git apply --index guardrails-wt-issue-566.patch
+diff --git a/crates/grdr-broker/tests/provider_security_tests.rs b/crates/grdr-broker/tests/provider_security_tests.rs
+index 8c6a1af9761bc298a1af70ba0549ae5db9810f35..38d8ad144edd6969c1c9c569ae9521aee454c538 100644
+--- a/crates/grdr-broker/tests/provider_security_tests.rs
++++ b/crates/grdr-broker/tests/provider_security_tests.rs
+@@ -498,6 +498,7 @@ fn ipc_verdict_provider_validates_framing_bounds_and_provider_id() {
+                 grant_id: None,
+                 reason: "ok".into(),
+                 next_step: String::new(),
++                response_action: None,
+                 receipt_digest: String::new(),
+                 decided_at: Timestamp::UNIX_EPOCH,
+                 key_id: None,
+diff --git a/crates/grdr-export/src/ocsf_tests.rs b/crates/grdr-export/src/ocsf_tests.rs
+index 13ed4ef400019a218564d11273e59e3075cfa211..79ab28c604c67865f41f8569badde55d24699ae4 100644
+--- a/crates/grdr-export/src/ocsf_tests.rs
++++ b/crates/grdr-export/src/ocsf_tests.rs
+@@ -91,6 +91,7 @@ fn receipt(class: ActionClass, verdict: Verdict, target: &str) -> DecisionReceip
+         grant_id: None,
+         reason: "blocked by rule".into(),
+         next_step: "tell the user".into(),
++        response_action: None,
+         receipt_digest: "deadbeef".into(),
+         decided_at: Timestamp::UNIX_EPOCH,
+         key_id: Some("key-1".into()),
+diff --git a/crates/grdr-model/src/activity/tests.rs b/crates/grdr-model/src/activity/tests.rs
+index 4b9468476b6f96cc53569b1df1552ee222ad2375..307770d765c038826b9ffe333b2fe6622db325d2 100644
+--- a/crates/grdr-model/src/activity/tests.rs
++++ b/crates/grdr-model/src/activity/tests.rs
+@@ -191,6 +191,7 @@ pub(super) fn receipt(
+         grant_id: None,
+         reason: format!("matched {CANARY}"),
+         next_step: String::new(),
++        response_action: None,
+         receipt_digest: String::new(),
+         decided_at: Timestamp::from_millisecond(NOW_MS - 3_000_000 + i as i64 * 100).unwrap(),
+         key_id: None,
+diff --git a/crates/grdr-model/src/signing.rs b/crates/grdr-model/src/signing.rs
+index cbaf9a4b21b427ce3a4d7e89e38ca5571803118c..9698e2e0e4e8d50484ee703a7d1e44a710d35430 100644
+--- a/crates/grdr-model/src/signing.rs
++++ b/crates/grdr-model/src/signing.rs
+@@ -623,6 +623,8 @@ mod tests {
+             key_id: None,
+             signature: None,
+             signature_verified: None,
++            claimed_session_id: None,
++            root_session_id: None,
+         };
+         kp.sign_receipt(&mut receipt).unwrap();
+         assert_eq!(verify_receipt(&receipt, &keys), SignatureStatus::Verified);
+diff --git a/crates/grdr-ports/src/lib.rs b/crates/grdr-ports/src/lib.rs
+index 69acc4780dabcd165a02aa512d5f79dc74e62fab..482a1de29c7adbc6a6065dee02ef01eb06b1ede0 100644
+--- a/crates/grdr-ports/src/lib.rs
++++ b/crates/grdr-ports/src/lib.rs
+@@ -103,7 +103,6 @@ pub use jobs::{
+     JobState, JobStepRecord, JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
+     cancellation_refusal,
+ };
+-pub use sensor::{SensorEvent, SensorProcessMetadata};
+ pub use judge_cache::{
+     JudgeCacheClaim, JudgeCacheEntry, JudgeCacheKey, JudgeCacheLookup, JudgeCacheStatus,
+     JudgeVerdictCacheRepo, RawJudgeCacheRow, SQLITE_JUDGE_CACHE_CLAIM_SQL,
+@@ -113,6 +112,7 @@ pub use judge_cache::{
+     judge_cache_limits, validate_judge_cache_key, validate_judge_cache_max_entries,
+     validate_judge_pending_lease_ms, validate_judge_reason_code, validate_storable_judge_verdict,
+ };
++pub use sensor::{SensorEvent, SensorProcessMetadata};
+ mod token_use;
+ 
+ pub use keys::{
+diff --git a/crates/grdr-sensor-host/README.md b/crates/grdr-sensor-host/README.md
+index 3169dd0a432fb6441a8f3fe0924ce92aae818902..9ca72b1958c34a36481c3495dd335e8c1b7baa71 100644
+--- a/crates/grdr-sensor-host/README.md
++++ b/crates/grdr-sensor-host/README.md
+@@ -19,7 +19,7 @@ The host operates under `SensorMode`:
+ 
+ A report below full coverage names its condition (`sensor-reduced` or `sensor-unavailable`) and a `SensorReasonCode`. Both come from the health registry in [`schema/health.toml`](../../schema/health.toml) through `grdr-schema`, so each has the language tokens the CLI and console show.
+ 
+-Callers create a `SensorHost`, invoke `poll(max)` to retrieve `grdr_model::ActionAttempt` telemetry events, inspect `reports()` for `SensorReport` coverage status, and receive findings through `FindingsSink`.
++Callers create a `SensorHost`, invoke `poll_observations(max)` to retrieve `grdr_ports::SensorEvent` values (each an `ActionAttempt` with the process identity, working folder and executable hash its sensor recorded; `poll(max)` returns the attempts alone), inspect `reports()` for `SensorReport` coverage status, and receive findings through `FindingsSink`.
+ 
+ ## Verification
+ 
+diff --git a/crates/grdr-sensor-host/src/lib.rs b/crates/grdr-sensor-host/src/lib.rs
+index 6eb0fa8a5497c66285660a46d1e98414877ecb28..f0c0e13762d8541b7e1c83cba4d9a8fd62f53bd1 100644
+--- a/crates/grdr-sensor-host/src/lib.rs
++++ b/crates/grdr-sensor-host/src/lib.rs
+@@ -40,6 +40,8 @@ pub use config::{
+ pub use coverage::{
+     SensorCoverage, SensorReason, SensorReasonCode, SensorReport, degraded_reason, unrecorded_gaps,
+ };
++pub use grdr_sensor_macos::{ProcessTreeKey, terminate_es_tree_members};
++pub use grdr_sensor_windows::{JobObjectPlan, WinJobObjectHandle};
+ 
+ #[cfg(target_os = "macos")]
+ type OsSensor = grdr_sensor_macos::MacOsSensor<grdr_sensor_macos::MacOsTier1EventSource>;
+diff --git a/crates/grdr-sensor-host/src/linux.rs b/crates/grdr-sensor-host/src/linux.rs
+index adc65eed7b33dd8ab67cd1bc4cb9d8acd734dec3..759e4f087ff19cdfccc4e941a887675a6ed286c6 100644
+--- a/crates/grdr-sensor-host/src/linux.rs
++++ b/crates/grdr-sensor-host/src/linux.rs
+@@ -118,7 +118,12 @@ impl ProcNode {
+         self.pods.refresh(None);
+         let mut events = self.sensor.poll_observations(max_events)?;
+         let room = max_events.saturating_sub(events.len());
+-        events.extend(self.pods.drain(room).into_iter().map(SensorEvent::from_attempt));
++        events.extend(
++            self.pods
++                .drain(room)
++                .into_iter()
++                .map(SensorEvent::from_attempt),
++        );
+         Ok(events)
+     }
+ }
+@@ -220,9 +225,15 @@ impl KernelNode {
+         let polled = poll_ring_sensor(&mut self.sensor, self.drain_max, max_events, sink);
+         self.sample_ring_drops();
+         let mut events = polled?;
+-        self.pods.attach(events.iter_mut().map(|event| &mut event.attempt));
++        self.pods
++            .attach(events.iter_mut().map(|event| &mut event.attempt));
+         let room = self.drain_max.saturating_sub(events.len());
+-        events.extend(self.pods.drain(room).into_iter().map(SensorEvent::from_attempt));
++        events.extend(
++            self.pods
++                .drain(room)
++                .into_iter()
++                .map(SensorEvent::from_attempt),
++        );
+         Ok(events)
+     }
+ 
+diff --git a/programs/grdr-acp/tests/acp_adapter.rs b/programs/grdr-acp/tests/acp_adapter.rs
+index 57d55590b06fb66850cabc52d3e05dbcd63873a1..bef361cf2d3bf239a044910ff68fc3a57528635a 100644
+--- a/programs/grdr-acp/tests/acp_adapter.rs
++++ b/programs/grdr-acp/tests/acp_adapter.rs
+@@ -1444,6 +1444,7 @@ impl DecisionClient for RecordingVerdictClient {
+                 grant_id: None,
+                 reason,
+                 next_step: "proceed".into(),
++                response_action: None,
+                 receipt_digest: digest,
+                 decided_at: now,
+                 key_id: None,
+diff --git a/programs/grdr-daemon/README.md b/programs/grdr-daemon/README.md
+index 564336fda65c363f5560e16f5a7d176423f66c51..914dae239441a2140a7ac9138b17547f6aa3037c 100644
+--- a/programs/grdr-daemon/README.md
++++ b/programs/grdr-daemon/README.md
+@@ -52,6 +52,7 @@ Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endp
+ - Checks every helper once a second, even while requests to that helper are waiting or the built-in OS sensor is working through a burst of events: the check goes ahead of queued requests, so a busy helper that still answers is never restarted. A helper that stops answering is restarted within a few seconds with the condition `child-unresponsive`, and decisions queued behind it fall back to the floor instead of waiting (`GRDR-DAEM-0013` busy, `GRDR-DAEM-0014` channel failed). A request a helper leaves unanswered fails with the cause: `child-unresponsive` when the helper stopped answering, `engine-reply-timeout-or-eof` when it closed its pipe or ran past the read budget before the daemon saw it end, or `engine-exited:<exit status>` once the daemon has seen it end. A helper that ended on its own always shows `<helper>-exited:<exit status>` (`engine-exited`, `uplink-exited` or `updater-exited`) as its health condition.
+ - Follows a change of the server's certificate key on an enrolled device that pins its server: it adds the key hashes a signed check-in reply publishes to the pins of its enrolment record (`server-tls-pins.json` in the state directory), restarts the uplink with them and reports which published keys it accepts in each check-in, so the server switches only once the device accepts the new key. A record pin that the server published earlier and no longer publishes is the server's old key, and the device stops accepting it; record pins the server never published, such as a proxy's, and local `--spki-pin` overrides stay. A reply never turns pinning on for a device whose record has no pins, and enrolling again discards what the earlier enrolment learned.
+ - Reconciles hook expectations and OS sensor observations through `grdr-session-join` (`LineageGraph` backed by `session-spill.db`, falling back to `RefuseSpill` if unavailable) during sensor polling, emitting deduplicated `Finding` records for `hook_dark`, `hook_silent`, `undeclared_activity`, and `effect_mismatch`.
++- Attributes each OS sensor event to the agent session that started the process. A hook's session registers the hooking process, its Linux cgroup, Windows job object or macOS process tree, and an event from any of them carries that session, the account of the process (UID or SID, else the session owner; an event with no account is unattributed and never owned by the daemon's own account), the working folder and the SHA-256 of the executable from the sensor record. Session rules, Grants, per-owner Receipts and per-user views then apply to it. A Block verdict on a sensor event stops the session's job object, cgroup subtree or process tree, or moves the file into the quarantine folder, once per target, and the Receipt shows the response action. `GRDR_SENSOR_RESPONSE` selects `off`, `quarantine` or `both` (the default stops the subtree) and `GRDR_SENSOR_QUARANTINE_DIR` moves the quarantine folder (default `quarantine` in the data directory).
+ - Loads signed `providers.d/` manifests (companion `.sig` DSSE/Ed25519 envelope pinned to `KeyPurpose::ConnectorPlugin`) into `HookBrokerEngine` (`default-features = false`, keeping `grdr-core` out of the daemon). Rejects unsigned or untrusted manifests with `GRDR-BRK-0008` and a `CoverageGap` finding, and invokes peer-authenticated `unix:///` or `\\.\pipe\` providers after non-blocking engine verdicts to tighten `Allow` decisions within the configured deadline budget.
+ - Sends policy changes to the engine in order and never drops one, however long it waited, so the engine always runs the newest policy. Decisions waiting for the engine never crowd out a policy change: a policy change, or a Grant added or removed outside a decision, reports success only once the engine has it. A change the engine has not confirmed (trust keys were not synced, the bundle was refused as busy, the engine stopped while receiving it, or the engine's state after loading the change was not exported and saved) fails with `GRDR-DAEM-0017`: the daemon keeps the change, sends the bundle again (with trusted keys if a check-in updated them) in the background with bounded back-off, restarts the engine if repeated attempts fail, and reports the health condition `engine-policy-behind` until the engine has it and its state is saved. A change made while no engine runs (between a crash and its restart, or after the engine was stopped for failing) succeeds: the next engine loads the current policy while it starts, before it decides anything. Decisions the engine answers under an older policy are refused (`GRDR-DAEM-0004`) and logged with both epochs. A decision that spends a Grant is answered once its verdict and Receipt are saved, even when the engine has not yet confirmed the spend; the daemon offers the engine only Grants it still holds and sends the spend again until the engine has it. Queue size and time budgets come from `[endpoint.ipc]` in [`contracts/limits.toml`](../../contracts/limits.toml).
+ 
+diff --git a/programs/grdr-daemon/src/decision.rs b/programs/grdr-daemon/src/decision.rs
+index 8b8f494d9ea8606c99cbb801e880af57a2547024..d1f360fc89a62c74cb3b304156145e69d0fb0017 100644
+--- a/programs/grdr-daemon/src/decision.rs
++++ b/programs/grdr-daemon/src/decision.rs
+@@ -90,14 +90,21 @@ impl DaemonState {
+         let Ok(now) = now_wall_checked() else {
+             return;
+         };
+-        if let Ok(mut guard) = self.inner.lock() {
+-            guard.session_memberships.register_hook_session(
+-                session_id,
+-                caller,
+-                caller.process_key.map(|key| key.pid),
+-                now.as_second(),
+-            );
++        let Ok(mut guard) = self.inner.lock() else {
++            return;
++        };
++        let mut processes: Vec<_> = caller.process_key.into_iter().collect();
++        if let Some(key) = caller.process_key
++            && !guard.session_memberships.has_session(session_id)
++        {
++            processes.extend(crate::session_lineage::agent_anchor_keys(&guard, key));
+         }
++        guard.session_memberships.register_hook_session(
++            session_id,
++            caller,
++            &processes,
++            now.as_second(),
++        );
+     }
+ 
+     pub fn decide_request(
+diff --git a/programs/grdr-daemon/src/node_fronts.rs b/programs/grdr-daemon/src/node_fronts.rs
+index f4e195338ebc94f9c8c513d24a291d8119bf3732..6017cbf19de0a130885f79fb98fcacd13c56db06 100644
+--- a/programs/grdr-daemon/src/node_fronts.rs
++++ b/programs/grdr-daemon/src/node_fronts.rs
+@@ -52,6 +52,7 @@ mod tests {
+     fn open_request_maps_to_sensor_file_read_decide_frame() {
+         let frame = decide_open_frame(OpenDecisionRequest {
+             request_id: "req-1",
++            pid: 4242,
+             session_id: "sess-cg-77",
+             target: "/home/dev/.claude.json",
+             summary: "fanotify open permission",
+diff --git a/programs/grdr-daemon/src/provider_ipc.rs b/programs/grdr-daemon/src/provider_ipc.rs
+index ca57d3ef7b312f7f425b9edb8d2428e55e45287e..f81238c13a63f1d5ab2fe60192c62ea9d639bdd9 100644
+--- a/programs/grdr-daemon/src/provider_ipc.rs
++++ b/programs/grdr-daemon/src/provider_ipc.rs
+@@ -244,6 +244,7 @@ fn receipt_from_wire(
+         grant_id: None,
+         reason,
+         next_step: String::new(),
++        response_action: None,
+         receipt_digest: String::new(),
+         decided_at: attempt.timestamp,
+         key_id: None,
+diff --git a/programs/grdr-daemon/src/sensor_attribution_tests.rs b/programs/grdr-daemon/src/sensor_attribution_tests.rs
+index 9789a38d7fcccfb68bfc07d76f057f6af585db92..bc3a4cd51f718a4d31445c3d267568c77b6cb95b 100644
+--- a/programs/grdr-daemon/src/sensor_attribution_tests.rs
++++ b/programs/grdr-daemon/src/sensor_attribution_tests.rs
+@@ -16,8 +16,7 @@ use grdr_model::{
+     SignatureStatus, TrustedKeyInfo,
+ };
+ use grdr_ports::{SensorEvent, SensorProcessMetadata};
+-use grdr_sensor_macos::ProcessTreeKey;
+-use grdr_sensor_windows::{JobObjectPlan, WinJobObjectHandle};
++use grdr_sensor_host::{JobObjectPlan, ProcessTreeKey, WinJobObjectHandle};
+ use grdr_store_local::daemon_codecs::decode_receipt_list_json;
+ use grdr_wire::floor_bin::{FloorMatchKind, FloorRuleRecord};
+ use grdr_wire::messages::{DecideRequestFrame, LocalCommandKind, LocalRequestFrame, WireVerdict};
+@@ -159,11 +158,13 @@ fn child_of_hooked_session_carries_session_user_principal_cwd_and_sha256() {
+         uid: Some(9042),
+         windows_sid: Some("S-1-5-21-100-200-300-9042".to_owned()),
+         containment: Containment::Standard,
++        ..CallerPrincipal::unidentified()
+     };
+     let user_b = CallerPrincipal {
+         uid: Some(9099),
+         windows_sid: Some("S-1-5-21-100-200-300-9099".to_owned()),
+         containment: Containment::Standard,
++        ..CallerPrincipal::unidentified()
+     };
+     let hash_hex = "ab".repeat(32);
+ 
+@@ -274,6 +275,7 @@ fn containment_attribution_maps_linux_cgroup_windows_job_and_macos_es_tree() {
+         uid: Some(5010),
+         windows_sid: Some("S-1-5-21-55-66-77-5010".to_owned()),
+         containment: Containment::Standard,
++        ..CallerPrincipal::unidentified()
+     };
+     let job_name = format!("grdr-test-{}", uuid::Uuid::now_v7().simple());
+     let job_handle = Arc::new(create_test_job_handle(&job_name));
+@@ -369,6 +371,7 @@ fn block_verdict_runs_containment_response_once_per_target_and_signs_receipt() {
+         uid: Some(6001),
+         windows_sid: Some("S-1-5-21-10-20-30-6001".to_owned()),
+         containment: Containment::Standard,
++        ..CallerPrincipal::unidentified()
+     };
+     let job_name = format!("grdr-block-{}", uuid::Uuid::now_v7().simple());
+     let job_handle = Arc::new(create_test_job_handle(&job_name));
+@@ -486,6 +489,7 @@ fn real_os_quarantine_moves_blocked_artefact_and_real_win_job_terminates() {
+         uid: Some(7701),
+         windows_sid: Some("S-1-5-21-70-80-90-7701".to_owned()),
+         containment: Containment::Standard,
++        ..CallerPrincipal::unidentified()
+     };
+ 
+     // Real Windows Job Object terminate check (cross-platform no-op on non-Windows).
+diff --git a/programs/grdr-daemon/src/sensor_response.rs b/programs/grdr-daemon/src/sensor_response.rs
+index c5b857057d650875482f154a85bf6435698d0954..62262cce1797db8d20ee1dfbaaa7ff9bcbd5b7e0 100644
+--- a/programs/grdr-daemon/src/sensor_response.rs
++++ b/programs/grdr-daemon/src/sensor_response.rs
+@@ -15,8 +15,7 @@ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
+ 
+ use grdr_model::{ReceiptResponseAction, receipt_target_fingerprint};
+-use grdr_sensor_macos::{ProcessTreeKey, terminate_es_tree_members};
+-use grdr_sensor_windows::WinJobObjectHandle;
++use grdr_sensor_host::{ProcessTreeKey, WinJobObjectHandle, terminate_es_tree_members};
+ use grdr_wire::messages::DecideRequestFrame;
+ 
+ use crate::types::DaemonData;
+diff --git a/programs/grdr-daemon/src/session_lineage.rs b/programs/grdr-daemon/src/session_lineage.rs
+index a0a2acc2f1aa81e7e30df9818b107fc03b933864..65c7a6d223700e357eac206aeb0aa7242c09b744 100644
+--- a/programs/grdr-daemon/src/session_lineage.rs
++++ b/programs/grdr-daemon/src/session_lineage.rs
+@@ -405,6 +405,18 @@ pub(crate) fn resolve_caller_session(
+     )
+ }
+ 
++/// The agent processes above `key` in its process tree, outermost first.
++pub(crate) fn agent_anchor_keys(guard: &DaemonData, key: ProcessKey) -> Vec<ProcessKey> {
++    inspect_process_tree(guard, key)
++        .1
++        .into_iter()
++        .map(|anchor| ProcessKey {
++            pid: anchor.pid,
++            started_at_ticks: anchor.started_at_ticks,
++        })
++        .collect()
++}
++
+ fn inspect_process_tree(
+     guard: &DaemonData,
+     key: ProcessKey,
+diff --git a/programs/grdr-daemon/src/session_membership.rs b/programs/grdr-daemon/src/session_membership.rs
+index 2424310fd6f9e7d412e9409ff275f495499a85dd..9dbd3ccf30d9f6d013a9a7b6b622ea4409c66734 100644
+--- a/programs/grdr-daemon/src/session_membership.rs
++++ b/programs/grdr-daemon/src/session_membership.rs
+@@ -10,10 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
+ use std::path::PathBuf;
+ use std::sync::Arc;
+ 
+-use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, PeerReader};
++use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, PeerReader, ProcessKey};
+ use grdr_ports::SensorProcessMetadata;
+-use grdr_sensor_macos::ProcessTreeKey;
+-use grdr_sensor_windows::WinJobObjectHandle;
++use grdr_sensor_host::{ProcessTreeKey, WinJobObjectHandle};
+ 
+ use crate::types::CallerPrincipal;
+ 
+@@ -75,21 +74,26 @@ impl SessionMemberships {
+             || (cfg!(windows) && pid <= 4)
+     }
+ 
++    pub(crate) fn has_session(&self, session_id: &str) -> bool {
++        self.sessions.contains_key(session_id)
++    }
++
++    /// Registers a hook's session for `owner` and binds the processes whose descendants belong to
++    /// it: the hook's own process and the agent processes above it.
+     pub(crate) fn register_hook_session(
+         &mut self,
+         session_id: &str,
+         owner: &CallerPrincipal,
+-        peer_pid: Option<u32>,
++        processes: &[ProcessKey],
+         now_s: i64,
+     ) -> bool {
++        let owner = &CallerPrincipal::from_stored(owner.to_stored());
+         if !self.upsert_session(session_id, owner, now_s) {
+             return false;
+         }
+-        if let Some(pid) = peer_pid
+-            && !Self::is_ignorable_system_pid(pid)
+-        {
+-            let start_time = live_pid_start_time(pid);
+-            self.bind_pid_internal(pid, start_time, session_id);
++        for process in processes {
++            let start_time = (process.started_at_ticks != 0).then_some(process.started_at_ticks);
++            self.bind_pid_internal(process.pid, start_time, session_id);
+         }
+         true
+     }
+@@ -474,12 +478,3 @@ pub(crate) fn account_compatible(owner: &CallerPrincipal, meta: &SensorProcessMe
+     }
+     true
+ }
+-
+-fn live_pid_start_time(pid: u32) -> Option<u64> {
+-    let chain = OsPeerReader.read_parent_chain(pid, 1).ok()?;
+-    chain
+-        .nodes
+-        .first()
+-        .map(|node| node.started_at_ticks)
+-        .filter(|ticks| *ticks != 0)
+-}
+diff --git a/programs/grdr-server/src/detect/tests.rs b/programs/grdr-server/src/detect/tests.rs
+index 2e23aba8500112d96e676eecf72fb374c8f952cc..c442fe7d17680a0fdce18071d8355d6d4dac02e3 100644
+--- a/programs/grdr-server/src/detect/tests.rs
++++ b/programs/grdr-server/src/detect/tests.rs
+@@ -97,6 +97,7 @@ fn receipt_for(
+         grant_id: None,
+         reason: "ok".into(),
+         next_step: String::new(),
++        response_action: None,
+         receipt_digest: "digest".into(),
+         decided_at: Timestamp::now(),
+         key_id: None,
+diff --git a/programs/grdr-server/src/mcp_server/tests.rs b/programs/grdr-server/src/mcp_server/tests.rs
+index 4a7d75bbd9515e4b1d30b195fd789cb675603598..bed6b81ef41b799fb240ae5e44451aeed35a913e 100644
+--- a/programs/grdr-server/src/mcp_server/tests.rs
++++ b/programs/grdr-server/src/mcp_server/tests.rs
+@@ -1248,6 +1248,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
+                 grant_id: None,
+                 reason: String::new(),
+                 next_step: String::new(),
++                response_action: None,
+                 receipt_digest: String::new(),
+                 decided_at: now,
+                 key_id: None,
+diff --git a/programs/grdr-server/src/rpc/activity_access_tests.rs b/programs/grdr-server/src/rpc/activity_access_tests.rs
+index 0ab013586fef80116996913e9d5e6f022a199cae..8ab09c085887d905a1d03b0885c60fd27f066fda 100644
+--- a/programs/grdr-server/src/rpc/activity_access_tests.rs
++++ b/programs/grdr-server/src/rpc/activity_access_tests.rs
+@@ -570,6 +570,7 @@ async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
+                 grant_id: None,
+                 reason: String::new(),
+                 next_step: String::new(),
++                response_action: None,
+                 receipt_digest: String::new(),
+                 decided_at: at,
+                 key_id: None,
+@@ -850,6 +851,7 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
+             grant_id: None,
+             reason: String::new(),
+             next_step: String::new(),
++            response_action: None,
+             receipt_digest: String::new(),
+             decided_at: now,
+             key_id: None,
+@@ -1110,6 +1112,7 @@ fn far_receipt(i: usize, at: Timestamp) -> DecisionReceipt {
+         grant_id: None,
+         reason: String::new(),
+         next_step: String::new(),
++        response_action: None,
+         receipt_digest: String::new(),
+         decided_at: at,
+         key_id: None,
+@@ -1230,6 +1233,7 @@ async fn audit_exports_and_rest_never_leak_other_organisations_or_admit_foreign_
+             grant_id: None,
+             reason: "other org secret reason".into(),
+             next_step: String::new(),
++            response_action: None,
+             receipt_digest: String::new(),
+             decided_at: now,
+             key_id: None,
+@@ -1351,6 +1355,7 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
+             grant_id: None,
+             reason: String::new(),
+             next_step: String::new(),
++            response_action: None,
+             receipt_digest: String::new(),
+             decided_at: now,
+             key_id: None,
+diff --git a/programs/grdr-server/src/rpc/activity_reads_tests.rs b/programs/grdr-server/src/rpc/activity_reads_tests.rs
+index 6efdd17098a7727939c0caaff74ced5feb947d63..a1f18d36a4b956d1c9d332338fb6f2e4ff1bae37 100644
+--- a/programs/grdr-server/src/rpc/activity_reads_tests.rs
++++ b/programs/grdr-server/src/rpc/activity_reads_tests.rs
+@@ -113,6 +113,7 @@ pub(super) async fn seed(state: &AppState) {
+                 grant_id: None,
+                 reason: format!("matched {CANARY}"),
+                 next_step: String::new(),
++                response_action: None,
+                 receipt_digest: String::new(),
+                 decided_at: at,
+                 key_id: None,
+diff --git a/programs/grdr-server/src/rpc_contract_tests.rs b/programs/grdr-server/src/rpc_contract_tests.rs
+index 7f67b3cb2e8c51e95ced210b63694cee92b7dddc..23e67f1e3e8d7485c789adb53e6b2fdd8cef2528 100644
+--- a/programs/grdr-server/src/rpc_contract_tests.rs
++++ b/programs/grdr-server/src/rpc_contract_tests.rs
+@@ -928,6 +928,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
+             grant_id: None,
+             reason: "secret path read".into(),
+             next_step: "Approve or deny".into(),
++            response_action: None,
+             receipt_digest: "dig-alpha-neg-1".into(),
+             decided_at: now,
+             key_id: None,
+@@ -1913,6 +1914,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
+         grant_id: None,
+         reason: "Observed".into(),
+         next_step: "None".into(),
++        response_action: None,
+         receipt_digest: "dig-alpha-batch-1".into(),
+         decided_at: jiff::Timestamp::now(),
+         key_id: None,
+@@ -1987,6 +1989,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
+         grant_id: None,
+         reason: "Cross-org probe".into(),
+         next_step: "Blocked".into(),
++        response_action: None,
+         receipt_digest: "dig-forged-beta-sess".into(),
+         decided_at: jiff::Timestamp::now(),
+         key_id: None,
+diff --git a/programs/grdr-server/src/store/export_download_tests.rs b/programs/grdr-server/src/store/export_download_tests.rs
+index 5bad5eeedb984438a980b52c87c502c710f8f4b9..9e8b0f1a45b66d03ec0ba75a9146ba63a5608000 100644
+--- a/programs/grdr-server/src/store/export_download_tests.rs
++++ b/programs/grdr-server/src/store/export_download_tests.rs
+@@ -77,6 +77,7 @@ fn receipt(tag: &str, receipt_id: &str, class: ActionClass) -> DecisionReceipt {
+         grant_id: None,
+         reason: SECRET_NOTE.into(),
+         next_step: "ask an admin".into(),
++        response_action: None,
+         receipt_digest: "digest".into(),
+         decided_at: Timestamp::UNIX_EPOCH,
+         key_id: None,
+diff --git a/programs/grdr-server/src/store/session_evidence.rs b/programs/grdr-server/src/store/session_evidence.rs
+index 159549c03c009f0a37cbef412d993c6403bd45d8..e02102ac48c478f5055143df51fef359ad629995 100644
+--- a/programs/grdr-server/src/store/session_evidence.rs
++++ b/programs/grdr-server/src/store/session_evidence.rs
+@@ -157,6 +157,7 @@ mod tests {
+             grant_id: None,
+             reason: "ok".to_owned(),
+             next_step: String::new(),
++            response_action: None,
+             receipt_digest: "digest".to_owned(),
+             decided_at: Timestamp::UNIX_EPOCH,
+             key_id: None,
+diff --git a/programs/grdr-server/src/store/surfaces_comply_tests.rs b/programs/grdr-server/src/store/surfaces_comply_tests.rs
+index 01705eccfdace7cca6bcca76e7daa48db5a0209b..927b42e91b7741412ee8512469ab3343963f5c59 100644
+--- a/programs/grdr-server/src/store/surfaces_comply_tests.rs
++++ b/programs/grdr-server/src/store/surfaces_comply_tests.rs
+@@ -1430,6 +1430,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
+             grant_id: None,
+             reason: "Watch observation".into(),
+             next_step: "Inspect".into(),
++            response_action: None,
+             receipt_digest: "dig-rev-other".into(),
+             decided_at: now,
+             key_id: None,
+@@ -1912,6 +1913,7 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
+                 grant_id: None,
+                 reason: "Allowed read".into(),
+                 next_step: "Proceed".into(),
++                response_action: None,
+                 receipt_digest: format!("dig-{rcp_id}"),
+                 decided_at: now,
+                 key_id: None,
+@@ -2702,6 +2704,7 @@ async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
+             grant_id: None,
+             reason: "keep".into(),
+             next_step: String::new(),
++            response_action: None,
+             receipt_digest: "dig-pseudo".into(),
+             decided_at: past_review,
+             key_id: None,
+@@ -2741,6 +2744,7 @@ async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
+                 grant_id: None,
+                 reason: "flood".into(),
+                 next_step: String::new(),
++                response_action: None,
+                 receipt_digest: format!("dig-pflood-{i}"),
+                 decided_at: now,
+                 key_id: None,
+diff --git a/programs/grdr-server/src/store/surfaces_suppressions_tests.rs b/programs/grdr-server/src/store/surfaces_suppressions_tests.rs
+index 692388bf83eddfc1f253ef44543c946bb6692d2c..4bb67a1aca8b6ec8aa5b40e9fca40186d178782a 100644
+--- a/programs/grdr-server/src/store/surfaces_suppressions_tests.rs
++++ b/programs/grdr-server/src/store/surfaces_suppressions_tests.rs
+@@ -103,6 +103,7 @@ fn denied_read(device: &str, n: u32) -> DecisionReceipt {
+         grant_id: None,
+         reason: "credential read".into(),
+         next_step: String::new(),
++        response_action: None,
+         receipt_digest: "digest".into(),
+         decided_at: Timestamp::now(),
+         key_id: None,

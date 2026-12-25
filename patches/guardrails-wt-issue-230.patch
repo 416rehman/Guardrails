@@ -1,0 +1,3803 @@
+# worktree: E:/guardrails-wt/issue-230
+# branch: feat/230-osquery-extension
+# base: 5a14c00627a305763441a56191b7b0f165c2198a
+# apply: git checkout 5a14c00627a305763441a56191b7b0f165c2198a && git apply --index guardrails-wt-issue-230.patch
+diff --git a/Cargo.lock b/Cargo.lock
+index 8be446f23bfe048cd820fb09de6f868330a1a46b..d479d9f13a437d3839bec5e821e883d85a327fcb 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4229,6 +4229,23 @@ dependencies = [
+  "windows-sys 0.101.0",
+ ]
+ 
++[[package]]
++name = "grdr-osquery"
++version = "0.1.0"
++dependencies = [
++ "clap",
++ "grdr-ipc-os",
++ "grdr-os-clock",
++ "grdr-peer-os",
++ "grdr-strings",
++ "grdr-wire",
++ "jiff 1.1.0",
++ "serde",
++ "serde_json",
++ "thiserror 2.0.21",
++ "toml",
++]
++
+ [[package]]
+ name = "grdr-peer-os"
+ version = "0.1.0"
+diff --git a/contracts/architecture.toml b/contracts/architecture.toml
+index abd0702a9d4f9d3772bcc0c5fb123ff614c3aa2c..c32a2eb70251d26e064b14f64c55c90efd6639b9 100644
+--- a/contracts/architecture.toml
++++ b/contracts/architecture.toml
+@@ -61,6 +61,7 @@ schema = "grdr.architecture.v1"
+   "grdr-interface-gen",
+   "grdr-keys-pkcs11",
+   "grdr-mcp",
++  "grdr-osquery",
+   "grdr-proxy",
+   "grdr-run",
+   "grdr-server",
+diff --git a/contracts/codes/registry.toml b/contracts/codes/registry.toml
+index 83e14bcc4c8f3e83f1234b982c18c7bdd677fd6a..26e68b129c3e6211b85c5204addac0c79756c281 100644
+--- a/contracts/codes/registry.toml
++++ b/contracts/codes/registry.toml
+@@ -566,6 +566,12 @@ GRDR-NATS-0004 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/con
+ GRDR-OPERATOR-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/store/operator_realm_ledger_ops.rs" }
+ GRDR-OPERATOR-0002 = { owner = "grdr-server", file = "programs/grdr-server/src/store/surfaces_operator_ops.rs" }
+ GRDR-OPERATOR-0003 = { owner = "grdr-server", file = "programs/grdr-server/src/store/support_access_audit.rs" }
++GRDR-OSQ-0001 = { owner = "grdr-osquery", file = "programs/grdr-osquery/src/error.rs" }
++GRDR-OSQ-0002 = { owner = "grdr-osquery", file = "programs/grdr-osquery/src/error.rs" }
++GRDR-OSQ-0003 = { owner = "grdr-osquery", file = "programs/grdr-osquery/src/error.rs" }
++GRDR-OSQ-0004 = { owner = "grdr-osquery", file = "programs/grdr-osquery/src/error.rs" }
++GRDR-OSQ-0005 = { owner = "grdr-osquery", file = "programs/grdr-osquery/src/error.rs" }
++GRDR-OSQ-0006 = { owner = "grdr-osquery", file = "programs/grdr-osquery/src/error.rs" }
+ GRDR-OUTBOX-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/outbox_secrets.rs" }
+ GRDR-PEER-0001 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
+ GRDR-PEER-0002 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
+diff --git a/contracts/surfaces.toml b/contracts/surfaces.toml
+index 4f0ed6f5bfea4bfcb51b50dafe0e5347b53ecb3c..3962c176f0caa902af6c1a680e8f724a43cd4ff2 100644
+--- a/contracts/surfaces.toml
++++ b/contracts/surfaces.toml
+@@ -146,6 +146,12 @@ stability = "experimental"
+ publish = false
+ notes = "Status indicator tray client binary."
+ 
++[crates.grdr-osquery]
++layer = 4
++stability = "experimental"
++publish = false
++notes = "Read-only osquery extension serving agent, tool server and session tables from the daemon."
++
+ [protocols.wire]
+ version = "1"
+ stability = "experimental"
+diff --git a/docs/crates/README.md b/docs/crates/README.md
+index 00181e9c14f927ea0e562e558aa1a442c515cc37..65dbd749af311d5ab491e63b044e0ae59f2b1a13 100644
+--- a/docs/crates/README.md
++++ b/docs/crates/README.md
+@@ -8,7 +8,7 @@ Every crate under `crates/` declares `[package.metadata.grdr]` (`layer`, `privil
+ | `1` | `grdr-compat`, `grdr-core`, `grdr-crypto`, `grdr-discover`, `grdr-fastpath`, `grdr-intel`, `grdr-llm-proto`, `grdr-mcp-proto`, `grdr-model`, `grdr-review`, `grdr-session-join` | Pure policy evaluation, sole Ed25519/SHA-256/ChaCha20-Poly1305 cryptography boundary (`grdr-crypto`), agent discovery and YAML parsing (`grdr-discover`), rule-free session/process correlation (`grdr-session-join`), fastpath floor, domain models. |
+ | `2` | `grdr-messages`, `grdr-ports`, `grdr-ports-testkit`, `grdr-strings`, `grdr-wire` | Hexagonal port traits (`TenantCtx`, `BlobPort`, `BusPort`, `EventsPort`), conformance testkit, IPC framing, ICU4X localization tokens. |
+ | `3` | `grdr-agents`, `grdr-blob`, `grdr-broker`, `grdr-bus-log`, `grdr-bus-nats`, `grdr-comply`, `grdr-export`, `grdr-identity`, `grdr-integrations`, `grdr-ipc-os`, `grdr-jobs`, `grdr-lake`, `grdr-os-clock`, `grdr-os-service`, `grdr-peer-os`, `grdr-rel-postgres`, `grdr-rel-sqlite`, `grdr-saas`, `grdr-sandbox-engine`, `grdr-sensor-linux`, `grdr-sensor-macos`, `grdr-sensor-windows`, `grdr-store-local`, `grdr-ui-model`, `grdr-update` | Storage/bus/blob/relational adapters (`grdr-bus-log`, `grdr-bus-nats`, `grdr-rel-*`), multi-cell SaaS operations (`grdr-saas`), sensors, sandbox engine, UI projection model, TUF updater. |
+-| `4` | `grdr`, `grdr-acp`, `grdr-approve`, `grdr-daemon`, `grdr-engine`, `grdr-hook`, `grdr-infer`, `grdr-interface-gen`, `grdr-mcp`, `grdr-proxy`, `grdr-run`, `grdr-server`, `grdr-tray`, `grdr-updater`, `grdr-uplink` | Endpoint supervisor, CLI, split Console/Operator server host, hook shim, MCP proxy, approval prompt, tray indicator, and updater binaries. |
++| `4` | `grdr`, `grdr-acp`, `grdr-approve`, `grdr-daemon`, `grdr-engine`, `grdr-hook`, `grdr-infer`, `grdr-interface-gen`, `grdr-mcp`, `grdr-osquery`, `grdr-proxy`, `grdr-run`, `grdr-server`, `grdr-tray`, `grdr-updater`, `grdr-uplink` | Endpoint supervisor, CLI, split Console/Operator server host, hook shim, MCP proxy, approval prompt, tray indicator, and updater binaries. |
+ | `tool` | `grdr-conformance`, `grdr-policy-ref`, `grdr-schema-lint` | Workspace conformance runner, policy reference generator, and Cedar schema validation tools. |
+ 
+ See [Workspace Crate Layers](../product/reference/_generated/crate-layers.md) for the live contract index generated from `contracts/architecture.toml`.
+diff --git a/docs/product/reference/_generated/crate-layers.md b/docs/product/reference/_generated/crate-layers.md
+index c7485d80c605a37df2f518b85bb2b48bd8631ee2..c246890f929988eddae032047e85b2571d094dbe 100644
+--- a/docs/product/reference/_generated/crate-layers.md
++++ b/docs/product/reference/_generated/crate-layers.md
+@@ -17,7 +17,7 @@ title: Workspace Crate Layers
+ 
+ # Workspace Crate Layers (`contracts/architecture.toml`)
+ 
+-Generated automatically from `contracts/architecture.toml` (74 registered crates).
++Generated automatically from `contracts/architecture.toml` (75 registered crates).
+ 
+ | Layer | Crate |
+ | --- | --- |
+@@ -83,6 +83,7 @@ Generated automatically from `contracts/architecture.toml` (74 registered crates
+ | `4` | `grdr-interface-gen` |
+ | `4` | `grdr-keys-pkcs11` |
+ | `4` | `grdr-mcp` |
++| `4` | `grdr-osquery` |
+ | `4` | `grdr-proxy` |
+ | `4` | `grdr-run` |
+ | `4` | `grdr-server` |
+diff --git a/docs/product/reference/_generated/error-codes.md b/docs/product/reference/_generated/error-codes.md
+index 2ac8772c70cdb57d983523dd4a73a17b90b34551..de51ed906dc1ddd63ca70187f53e7ac1af041207 100644
+--- a/docs/product/reference/_generated/error-codes.md
++++ b/docs/product/reference/_generated/error-codes.md
+@@ -19,7 +19,7 @@ title: Registered Error Codes
+ 
+ # Registered Error Codes (`contracts/codes/registry.toml`)
+ 
+-Generated automatically from `contracts/codes/registry.toml` (823 registered codes).
++Generated automatically from `contracts/codes/registry.toml` (830 registered codes).
+ 
+ | Code | Owner Crate | Source File |
+ | --- | --- | --- |
+@@ -586,6 +586,12 @@ Generated automatically from `contracts/codes/registry.toml` (823 registered cod
+ | `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger_ops.rs` |
+ | `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
+ | `GRDR-OPERATOR-0003` | `grdr-server` | `programs/grdr-server/src/store/support_access_audit.rs` |
++| `GRDR-OSQ-0001` | `grdr-osquery` | `programs/grdr-osquery/src/error.rs` |
++| `GRDR-OSQ-0002` | `grdr-osquery` | `programs/grdr-osquery/src/error.rs` |
++| `GRDR-OSQ-0003` | `grdr-osquery` | `programs/grdr-osquery/src/error.rs` |
++| `GRDR-OSQ-0004` | `grdr-osquery` | `programs/grdr-osquery/src/error.rs` |
++| `GRDR-OSQ-0005` | `grdr-osquery` | `programs/grdr-osquery/src/error.rs` |
++| `GRDR-OSQ-0006` | `grdr-osquery` | `programs/grdr-osquery/src/error.rs` |
+ | `GRDR-OUTBOX-0001` | `grdr-server` | `programs/grdr-server/src/outbox_secrets.rs` |
+ | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
+ | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
+diff --git a/docs/product/reference/_generated/surfaces-and-support.md b/docs/product/reference/_generated/surfaces-and-support.md
+index c17159a001c7845cdb257b40f468f1c27aaeb3f0..ed9d24b87a20dd5373b44437689a024c48082308 100644
+--- a/docs/product/reference/_generated/surfaces-and-support.md
++++ b/docs/product/reference/_generated/surfaces-and-support.md
+@@ -30,7 +30,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
+ - PostgreSQL major tier 1: 18
+ - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
+ 
+-## Registered Surfaces (54)
++## Registered Surfaces (55)
+ 
+ | ID / Kind | Stability | Path |
+ | --- | --- | --- |
+@@ -58,6 +58,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
+ | `grdr-ui-model` | `experimental` | `Desktop/tray view-models and intents over MessageRef tokens.` |
+ | `grdr-approve` | `experimental` | `OS-native out-of-band and local step-up approval prompt binary.` |
+ | `grdr-tray` | `experimental` | `Status indicator tray client binary.` |
++| `grdr-osquery` | `experimental` | `Read-only osquery extension serving agent, tool server and session tables from the daemon.` |
+ | `protocol:wire` | `experimental` | `crates/grdr-wire (1)` |
+ | `protocol:cedar_schema` | `experimental` | `contracts/cedar/v1alpha2.cedarschema (grdr.cedar.v1alpha2)` |
+ | `protocol:limits` | `experimental` | `contracts/limits.toml (grdr.limits.v1alpha1)` |
+diff --git a/programs/README.md b/programs/README.md
+index 61959fce464f68be29cdbfcd2cffa870c50637fd..ae08c830e759a993426ccf2fff09e1a88e4e7550 100644
+--- a/programs/README.md
++++ b/programs/README.md
+@@ -17,6 +17,7 @@ The programs you build and run. Libraries are in [`crates/`](../crates/). Build
+ | [`grdr-proxy`](grdr-proxy/) | A local network proxy for model, MCP and web traffic |
+ | [`grdr-acp`](grdr-acp/) | An adapter for open agent-control protocols |
+ | [`grdr-infer`](grdr-infer/) | An offline text risk scorer |
++| [`grdr-osquery`](grdr-osquery/) | A read-only osquery extension: agents, tool servers and sessions as tables |
+ | [`grdr-approve`](grdr-approve/), [`grdr-tray`](grdr-tray/) | The approval prompt and the tray status helper. Both still use sample data |
+ 
+ ## On the server
+diff --git a/programs/grdr-daemon/src/local_queries.rs b/programs/grdr-daemon/src/local_queries.rs
+index a2ee2e97b623607a54e7e098f4b7734121248099..9c9704b166a75e39ba471b2027f111a59469d172 100644
+--- a/programs/grdr-daemon/src/local_queries.rs
++++ b/programs/grdr-daemon/src/local_queries.rs
+@@ -82,6 +82,10 @@ pub(crate) fn handle_local_status(
+             let grants =
+                 crate::status_projection::collect_status_grants(&g, privileged_caller, caller, now);
+             let rules = crate::status_projection::collect_status_rules(&g);
++            let sessions = crate::session_projection::collect_status_sessions(
++                &g.recent_receipts,
++                privileged_caller,
++            );
+             let mut device_key = g.device_keystore.report();
+             device_key.fallback_reason = device_key.fallback_reason.map(|r| scrub_p8_text(&r));
+             let key_custody_tier = device_key.custody_tier.as_str();
+@@ -109,6 +113,7 @@ pub(crate) fn handle_local_status(
+                 "caller_privileged": privileged_caller,
+                 "grants": grants,
+                 "rules": rules,
++                "sessions": sessions,
+                 "sensors": g.sensors,
+                 "device_key": device_key,
+                 "key_custody_tier": key_custody_tier,
+diff --git a/programs/grdr-daemon/src/main.rs b/programs/grdr-daemon/src/main.rs
+index b4b7fc2dbe52abd9c1fbeb87ede23b9e177115c5..4edec04d284ecba1df60f96b42eb51e08f3576d8 100644
+--- a/programs/grdr-daemon/src/main.rs
++++ b/programs/grdr-daemon/src/main.rs
+@@ -85,6 +85,7 @@ mod session_claims;
+ mod session_host;
+ mod session_lineage;
+ mod session_owners;
++mod session_projection;
+ mod snapshot_custody;
+ mod state;
+ mod state_health;
+diff --git a/programs/grdr-daemon/src/session_projection.rs b/programs/grdr-daemon/src/session_projection.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8998fd5765b528c8b78bbfee01b862cebeaab2b
+--- /dev/null
++++ b/programs/grdr-daemon/src/session_projection.rs
+@@ -0,0 +1,222 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The agent sessions the `Status` reply lists for a privileged caller: the sessions with a
++//! decision among the daemon's recent receipts, newest first. The list is as long as the
++//! receipt window (`receipt_audit::MAX_RECENT_RECEIPTS`) and carries no target or reason.
++
++use std::collections::BTreeMap;
++
++use grdr_model::{DecisionReceipt, Verdict};
++use serde::Serialize;
++
++#[derive(Debug, Serialize, PartialEq, Eq)]
++pub(crate) struct StatusSessionEntry {
++    pub(crate) session_id: String,
++    pub(crate) agent_name: String,
++    pub(crate) first_seen_unix_s: i64,
++    pub(crate) last_seen_unix_s: i64,
++    pub(crate) decisions: u64,
++    pub(crate) denied: u64,
++    pub(crate) step_ups: u64,
++}
++
++pub(crate) fn collect_status_sessions(
++    receipts: &[DecisionReceipt],
++    privileged_caller: bool,
++) -> Vec<StatusSessionEntry> {
++    if !privileged_caller {
++        return Vec::new();
++    }
++    let mut sessions: BTreeMap<&str, StatusSessionEntry> = BTreeMap::new();
++    for receipt in receipts {
++        let at = receipt.decided_at.as_second();
++        let entry = sessions
++            .entry(receipt.session_id.as_str())
++            .or_insert_with(|| StatusSessionEntry {
++                session_id: receipt.session_id.clone(),
++                agent_name: receipt.agent_name.clone(),
++                first_seen_unix_s: at,
++                last_seen_unix_s: at,
++                decisions: 0,
++                denied: 0,
++                step_ups: 0,
++            });
++        entry.decisions = entry.decisions.saturating_add(1);
++        match receipt.verdict {
++            Verdict::Deny => entry.denied = entry.denied.saturating_add(1),
++            Verdict::StepUp => entry.step_ups = entry.step_ups.saturating_add(1),
++            Verdict::Allow | Verdict::Modify | Verdict::Defer => {}
++        }
++        entry.first_seen_unix_s = entry.first_seen_unix_s.min(at);
++        if at >= entry.last_seen_unix_s {
++            entry.last_seen_unix_s = at;
++            entry.agent_name.clone_from(&receipt.agent_name);
++        }
++    }
++    let mut listed: Vec<StatusSessionEntry> = sessions.into_values().collect();
++    listed.sort_by(|a, b| {
++        b.last_seen_unix_s
++            .cmp(&a.last_seen_unix_s)
++            .then_with(|| a.session_id.cmp(&b.session_id))
++    });
++    listed
++}
++
++#[cfg(test)]
++mod tests {
++    #![allow(clippy::expect_used, clippy::indexing_slicing)]
++
++    use grdr_model::{ActionClass, ControlPoint, InstallProfile};
++    use grdr_wire::messages::{
++        DecideRequestFrame, LocalCommandKind, LocalRequestFrame, WireActionClass, WireControlPoint,
++        WireVerdict,
++    };
++    use jiff::Timestamp;
++
++    use super::*;
++    use crate::decision_outcome::EngineOutcome;
++    use crate::dir_guard::{default_principal, private_ephemeral_base_dir};
++    use crate::local_dispatch::dispatch_local_command;
++    use crate::receipt_audit::{now_wall_checked, record_decision_audit};
++    use crate::state::DaemonState;
++
++    fn receipt(session: &str, agent: &str, verdict: Verdict, at_s: i64) -> DecisionReceipt {
++        DecisionReceipt {
++            receipt_id: format!("rcp-{session}-{at_s}"),
++            attempt_id: format!("att-{session}-{at_s}"),
++            session_id: session.to_owned(),
++            device_id: "dev".to_owned(),
++            agent_name: agent.to_owned(),
++            action_class: ActionClass::Exec,
++            control_point: ControlPoint::Hook,
++            target: "secret-target".to_owned(),
++            verdict,
++            would_be: None,
++            rule_id: None,
++            pack_id: None,
++            mode_applied: None,
++            grant_id: None,
++            reason: "secret-reason".to_owned(),
++            next_step: String::new(),
++            receipt_digest: String::new(),
++            decided_at: Timestamp::from_second(at_s).expect("timestamp"),
++            key_id: None,
++            signature: None,
++            signature_verified: None,
++            claimed_session_id: None,
++            root_session_id: None,
++        }
++    }
++
++    #[test]
++    fn sessions_are_counted_per_session_and_listed_newest_first() {
++        let receipts = [
++            receipt("a", "claude-code", Verdict::Allow, 100),
++            receipt("b", "codex", Verdict::Deny, 150),
++            receipt("a", "claude-code", Verdict::StepUp, 200),
++            receipt("a", "claude-code", Verdict::Deny, 120),
++        ];
++        let listed = collect_status_sessions(&receipts, true);
++        assert_eq!(listed.len(), 2);
++        assert_eq!(
++            listed[0],
++            StatusSessionEntry {
++                session_id: "a".to_owned(),
++                agent_name: "claude-code".to_owned(),
++                first_seen_unix_s: 100,
++                last_seen_unix_s: 200,
++                decisions: 3,
++                denied: 1,
++                step_ups: 1,
++            }
++        );
++        assert_eq!(listed[1].session_id, "b");
++        assert_eq!((listed[1].decisions, listed[1].denied), (1, 1));
++    }
++
++    #[test]
++    fn an_unprivileged_caller_is_given_no_sessions() {
++        let receipts = [receipt("a", "claude-code", Verdict::Allow, 100)];
++        assert!(collect_status_sessions(&receipts, false).is_empty());
++    }
++
++    #[test]
++    fn the_entry_holds_neither_target_nor_reason() {
++        let receipts = [receipt("a", "claude-code", Verdict::Deny, 100)];
++        let json =
++            serde_json::to_string(&collect_status_sessions(&receipts, true)).expect("serialise");
++        assert!(!json.contains("secret"), "{json}");
++    }
++
++    fn status_sessions(state: &DaemonState, privileged: bool) -> serde_json::Value {
++        let reply = dispatch_local_command(
++            &LocalRequestFrame {
++                request_id: "status".to_owned(),
++                kind: LocalCommandKind::Status as i32,
++                argument: String::new(),
++                payload: Vec::new(),
++                limit: 0,
++            },
++            state,
++            privileged,
++            &default_principal(),
++        );
++        assert!(reply.ok, "{}", reply.message);
++        let doc: serde_json::Value = serde_json::from_slice(&reply.payload).expect("status JSON");
++        doc.get("sessions").cloned().expect("sessions field")
++    }
++
++    #[test]
++    fn status_lists_recorded_sessions_for_a_privileged_caller_only() {
++        let base = private_ephemeral_base_dir().join(format!(
++            ".grdr-status-sessions-{}",
++            uuid::Uuid::now_v7().simple()
++        ));
++        let state = DaemonState::initialize_unprivileged_for_test(
++            base.join("data"),
++            base.join("state"),
++            InstallProfile::User,
++        )
++        .expect("daemon state");
++        {
++            let mut guard = state.inner.lock().expect("lock");
++            record_decision_audit(
++                &mut guard,
++                "att-1",
++                &DecideRequestFrame {
++                    request_id: "req-1".to_owned(),
++                    session_id: "sess-status".to_owned(),
++                    agent: "claude-code".to_owned(),
++                    control_point: WireControlPoint::Hook as i32,
++                    action_class: WireActionClass::Exec as i32,
++                    target: "ls".to_owned(),
++                    command_line: "ls".to_owned(),
++                    ..DecideRequestFrame::default()
++                },
++                EngineOutcome {
++                    verdict: WireVerdict::Allow,
++                    rule_id: String::new(),
++                    reason: "allowed".to_owned(),
++                    labels: Vec::new(),
++                    floor_fallback: false,
++                    degraded_reason: String::new(),
++                    consumed_grant_ids: Vec::new(),
++                    authored_records: Vec::new(),
++                    approval: None,
++                    approval_denied: false,
++                },
++                now_wall_checked().expect("clock"),
++                default_principal(),
++                crate::types::DecisionOrigin::Interactive,
++            )
++            .expect("receipt");
++        }
++        let privileged = status_sessions(&state, true);
++        assert_eq!(privileged.as_array().map(Vec::len), Some(1), "{privileged}");
++        assert_eq!(privileged[0]["session_id"], "sess-status");
++        assert_eq!(privileged[0]["decisions"], 1);
++        assert_eq!(status_sessions(&state, false), serde_json::json!([]));
++    }
++}
+diff --git a/programs/grdr-osquery/AGENTS.md b/programs/grdr-osquery/AGENTS.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..389b56fb40fed5f7d26bfc67263d3e4ea24e16ba
+--- /dev/null
++++ b/programs/grdr-osquery/AGENTS.md
+@@ -0,0 +1,35 @@
++# grdr-osquery
++
++layer: 4   privilege: none   renders: none
++surface: public   squad: endpoint   trust core: no
++stability: experimental (from contracts/surfaces.toml)
++design: docs/design/25-integrations-imports-exports.md IMP-8; notes: none
++
++## Purpose
++A read-only osquery extension. It registers the tables declared in `extension.toml` with osqueryd and fills them from the local daemon's `Status` reply. It never writes, holds no credential and reaches no network.
++
++## Invariants
++- Read-only: the only daemon command it sends is `Status` (`daemon.rs`), and a table call accepts only the `generate` and `columns` actions; anything else is refused (`end_to_end_tests::a_write_is_refused_and_nothing_is_read_from_the_daemon_for_it`).
++- Tables are data: a table or column is a line of `extension.toml`, validated at start (`tables.rs`). No table name is in code.
++- A daemon that cannot answer fails the query with `GRDR-OSQ-0003`; it never returns an empty table.
++- The Thrift reader runs on a byte budget from `max_frame_bytes` and skips unknown fields without recursion (`thrift_tests`).
++- Its own socket is `0600` on Unix and owner-only on Windows, so only the account that runs it can call it.
++- Checked or saturating arithmetic: `#![deny(clippy::arithmetic_side_effects)]`; no `unsafe`.
++
++## Allowed dependencies
++Layers 0 to 3 only; no other program.
++
++## How to test
++- `cargo test --locked -p grdr-osquery`
++- Oracle: `osquery.thrift` (osquery's extension interface), spoken by a stand-in osqueryd and a stand-in daemon in `src/end_to_end_tests.rs`.
++- Fuzz and differential targets: none yet; the Thrift reader is the input to fuzz.
++
++## Data classes
++Reads: the daemon's status (structural, plus file paths for administrators). Writes: none. Logs: error codes and messages only.
++
++## Limits
++Reuses the local IPC bounds of `contracts/limits.toml` (`max_frame_bytes`, `connect_timeout_ms`, `read_timeout_ms`, `child_credit_skip_max`). osquery's own timeout and interval come from its flags.
++
++## Do not
++- Add a command beyond `Status`, or a table action that changes state.
++- Return an empty table when the daemon could not answer.
+diff --git a/programs/grdr-osquery/CLAUDE.md b/programs/grdr-osquery/CLAUDE.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..43c994c2d3617f947bcb5adf1933e21dabe46bb5
+--- /dev/null
++++ b/programs/grdr-osquery/CLAUDE.md
+@@ -0,0 +1 @@
++@AGENTS.md
+diff --git a/programs/grdr-osquery/Cargo.toml b/programs/grdr-osquery/Cargo.toml
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd52dbdab2211a62b1fc7fda999b7f5a9fe5ba7f
+--- /dev/null
++++ b/programs/grdr-osquery/Cargo.toml
+@@ -0,0 +1,27 @@
++[package]
++name = "grdr-osquery"
++version = "0.1.0"
++edition = "2024"
++license = "Apache-2.0"
++
++[package.metadata.grdr]
++layer = 4
++privilege = "none"
++surface = "public"
++renders = "none"
++
++[dependencies]
++clap = { workspace = true }
++grdr-ipc-os = { workspace = true }
++grdr-os-clock = { workspace = true }
++grdr-peer-os = { workspace = true }
++grdr-strings = { workspace = true }
++grdr-wire = { workspace = true }
++jiff = { workspace = true }
++serde = { workspace = true }
++serde_json = { workspace = true }
++thiserror = { workspace = true }
++toml = { workspace = true }
++
++[lints]
++workspace = true
+diff --git a/programs/grdr-osquery/README.md b/programs/grdr-osquery/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..702521b500e743348668c9fbe86f4ab3eeca0bfb
+--- /dev/null
++++ b/programs/grdr-osquery/README.md
+@@ -0,0 +1,48 @@
++# grdr-osquery
++
++Shows the AI agents, tool servers and agent sessions Guardrails knows about on a machine as three osquery tables, so the queries and dashboards you already run across your fleet cover agent activity. It only reads: no table can change anything, and the extension holds no credential.
++
++## Set up
++
++1. Copy `grdr-osquery` onto each machine where Guardrails and osqueryd run. osqueryd only starts extensions whose file name ends in `.ext` on Linux and macOS, so save it as `grdr-osquery.ext` there. On Windows `grdr-osquery.exe` works as it is.
++2. List its full path in osqueryd's extensions file (`/etc/osquery/extensions.load` by default), and start osqueryd with `--extensions_autoload` pointing at that file. osqueryd checks the file is owned by root (or Administrator) or by the account osqueryd runs as, and is not writable by anyone else.
++3. Restart osqueryd. `SELECT * FROM osquery_extensions;` lists `grdr-osquery`.
++
++The extension finds the local Guardrails install on its own. Run it as the account osqueryd runs as. The daemon shows file paths, tool servers and sessions only to administrators (root or SYSTEM), so any other account gets `ai_agents` without paths and empty `mcp_servers` and `agent_sessions`.
++
++## The tables
++
++Run `grdr-osquery --tables` for the columns of each table and what they hold.
++
++| Table | One row per |
++| --- | --- |
++| `ai_agents` | AI agent found on the machine, with its assurance level, whether the Guardrails hook is installed and how many tool servers it uses |
++| `mcp_servers` | tool (MCP) server configured for an agent |
++| `agent_sessions` | agent session with a recent decision, with its decision, block and approval counts |
++
++```sql
++SELECT name, kind, assurance_level FROM ai_agents WHERE hook_installed = 0;
++
++SELECT a.name, s.session_id, s.denied
++FROM agent_sessions s JOIN ai_agents a ON a.name = s.agent_name
++WHERE s.denied > 0;
++```
++
++`agent_sessions` covers the daemon's most recent decisions, not a full history. Use the Guardrails console for the history.
++
++## When a query fails
++
++A table query that cannot reach the daemon fails with a `GRDR-OSQ-0003` message in the osquery log instead of returning no rows, so an empty result always means there is nothing to list. Start the daemon, or check the account the extension runs as.
++
++## Options
++
++osqueryd passes `--socket`, `--timeout`, `--interval` and `--verbose` itself. You can also give:
++
++- `--profile user|protected`: the install to read, when it cannot be detected.
++- `--daemon-endpoint <path>`: a daemon socket to read instead of the install's own (user profile only).
++- `--tables`: print the tables and exit.
++
++## Related
++
++- [`grdr-daemon`](../grdr-daemon/): the service whose status this reads.
++- [`grdr`](../grdr/): `grdr status` shows the same inventory on one machine.
+diff --git a/programs/grdr-osquery/extension.toml b/programs/grdr-osquery/extension.toml
+new file mode 100644
+index 0000000000000000000000000000000000000000..cbddd413beec5c0c13639bd519e274819d12ce18
+--- /dev/null
++++ b/programs/grdr-osquery/extension.toml
+@@ -0,0 +1,164 @@
++# What this osquery extension serves. Every table is read from the local daemon's `Status`
++# reply: `source` is the dotted path of a list in that reply, and each column reads `field`
++# from one element of the list.
++
++[osquery]
++socket_unix = "/var/osquery/osquery.em"
++socket_windows = '\\.\pipe\osquery.em'
++min_sdk_version = "0.0.0"
++default_timeout_s = 3
++default_interval_s = 3
++
++[[table]]
++name = "ai_agents"
++source = "discovery.agents"
++description = "AI agents found on this machine."
++
++[[table.column]]
++name = "agent_id"
++type = "TEXT"
++field = "id"
++description = "Stable identifier of the agent."
++
++[[table.column]]
++name = "name"
++type = "TEXT"
++field = "name"
++description = "Display name of the agent."
++
++[[table.column]]
++name = "kind"
++type = "TEXT"
++field = "kind"
++description = "Kind of agent, as the catalogue classes it."
++
++[[table.column]]
++name = "config_path"
++type = "TEXT"
++field = "config_path"
++description = "Configuration file the agent was found through."
++
++[[table.column]]
++name = "hook_installed"
++type = "INTEGER"
++field = "hook_installed"
++description = "1 when the agent calls the Guardrails hook before each action."
++
++[[table.column]]
++name = "mcp_count"
++type = "BIGINT"
++field = "mcp_count"
++description = "Number of tool servers the agent is configured with."
++
++[[table.column]]
++name = "assurance_level"
++type = "TEXT"
++field = "assurance_level"
++description = "Assurance level (AL0 to AL4) Guardrails holds for the agent."
++
++[[table.column]]
++name = "sponsor"
++type = "TEXT"
++field = "sponsor"
++description = "Person or team that sponsors the agent, when one is recorded."
++
++[[table.column]]
++name = "detected_at"
++type = "BIGINT"
++field = "detected_at"
++format = "rfc3339_unix"
++description = "Unix time the agent was first seen."
++
++[[table]]
++name = "mcp_servers"
++source = "discovery.mcp_servers"
++description = "Tool (MCP) servers configured for the agents on this machine."
++
++[[table.column]]
++name = "name"
++type = "TEXT"
++field = "name"
++description = "Name the server is configured under."
++
++[[table.column]]
++name = "transport"
++type = "TEXT"
++field = "transport"
++description = "How the agent reaches the server, such as stdio or http."
++
++[[table.column]]
++name = "command"
++type = "TEXT"
++field = "command"
++description = "Command or address the server runs from."
++
++[[table.column]]
++name = "source_agent"
++type = "TEXT"
++field = "source_agent"
++description = "Agent whose configuration declares the server."
++
++[[table.column]]
++name = "source_agents"
++type = "TEXT"
++field = "source_agents"
++description = "Every agent that declares the server, comma separated."
++
++[[table.column]]
++name = "config_path"
++type = "TEXT"
++field = "config_path"
++description = "Configuration file the server was found in."
++
++[[table.column]]
++name = "pinned"
++type = "INTEGER"
++field = "pinned"
++description = "1 when the server is pinned to a reviewed definition."
++
++[[table]]
++name = "agent_sessions"
++source = "sessions"
++description = "Agent sessions with a recent decision, newest first."
++
++[[table.column]]
++name = "session_id"
++type = "TEXT"
++field = "session_id"
++description = "Identifier of the session."
++
++[[table.column]]
++name = "agent_name"
++type = "TEXT"
++field = "agent_name"
++description = "Agent that ran the session."
++
++[[table.column]]
++name = "first_seen"
++type = "BIGINT"
++field = "first_seen_unix_s"
++description = "Unix time of the session's earliest recent decision."
++
++[[table.column]]
++name = "last_seen"
++type = "BIGINT"
++field = "last_seen_unix_s"
++description = "Unix time of the session's latest decision."
++
++[[table.column]]
++name = "decisions"
++type = "BIGINT"
++field = "decisions"
++description = "Recent decisions made in the session."
++
++[[table.column]]
++name = "denied"
++type = "BIGINT"
++field = "denied"
++description = "Recent decisions that blocked an action."
++
++[[table.column]]
++name = "step_ups"
++type = "BIGINT"
++field = "step_ups"
++description = "Recent decisions that asked for approval."
+diff --git a/programs/grdr-osquery/src/daemon.rs b/programs/grdr-osquery/src/daemon.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9663a6781e3c47be576794fa70cd69fca7d25cfd
+--- /dev/null
++++ b/programs/grdr-osquery/src/daemon.rs
+@@ -0,0 +1,349 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The extension's only view of Guardrails: the local daemon's `Status` reply, read over the
++//! peer-verified local channel. This module sends no other command, so the extension cannot
++//! change daemon state.
++
++use std::path::{Path, PathBuf};
++use std::time::Duration;
++
++use grdr_ipc_os::LocalEndpointAddress;
++use grdr_ipc_os::proto_io::ProtoIpcStream;
++use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
++use grdr_os_clock::{Clock, SystemClock};
++use grdr_peer_os::fs_open::check_no_ancestor_symlinks;
++use grdr_wire::endpoint::{EndpointOverrides, PlatformKind, resolve_endpoint};
++#[cfg(unix)]
++use grdr_wire::endpoint::{PathExpectation, check_path};
++use grdr_wire::fill_random_bytes;
++use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload, embedded_max_frame_bytes};
++use grdr_wire::limits::embedded_limits;
++use grdr_wire::messages::{
++    ChannelProfileKind, EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame,
++    LocalResponseFrame,
++};
++use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, open};
++use jiff::Timestamp;
++use serde_json::Value;
++
++use crate::error::OsqueryError;
++
++const STATUS_COMMAND: LocalCommandKind = LocalCommandKind::Status;
++
++/// Where the tables get their data from.
++pub trait InventorySource: Send + Sync {
++    fn status(&self) -> Result<Value, OsqueryError>;
++}
++
++pub struct DaemonClient {
++    profile: Profile,
++    endpoint_override: Option<String>,
++}
++
++impl DaemonClient {
++    pub fn new(profile: Option<Profile>, endpoint_override: Option<String>) -> Self {
++        Self {
++            profile: profile.unwrap_or_else(detect_profile),
++            endpoint_override,
++        }
++    }
++}
++
++impl InventorySource for DaemonClient {
++    fn status(&self) -> Result<Value, OsqueryError> {
++        let reply = send_status_request(self.profile, self.endpoint_override.as_deref())?;
++        if !reply.ok {
++            return Err(OsqueryError::Daemon(format!(
++                "{}: {}",
++                reply.error_code, reply.message
++            )));
++        }
++        serde_json::from_slice(&reply.payload)
++            .map_err(|err| OsqueryError::Daemon(format!("the status reply is not JSON: {err}")))
++    }
++}
++
++fn daemon_error(context: &str, err: impl std::fmt::Display) -> OsqueryError {
++    OsqueryError::Daemon(format!("{context}: {err}"))
++}
++
++fn current_platform() -> PlatformKind {
++    if cfg!(target_os = "windows") {
++        PlatformKind::Windows
++    } else if cfg!(target_os = "macos") {
++        PlatformKind::MacOs
++    } else {
++        PlatformKind::Linux
++    }
++}
++
++/// The protected install when its data directory exists and is trusted, the user install
++/// otherwise.
++fn detect_profile() -> Profile {
++    let protected_dir =
++        grdr_wire::data_dirs::data_dirs(Profile::Protected).map(|dirs| dirs.data_dir);
++    match protected_dir {
++        Some(dir) if trusted_protected_dir(&dir) => Profile::Protected,
++        _ => Profile::User,
++    }
++}
++
++fn trusted_protected_dir(path: &Path) -> bool {
++    if check_no_ancestor_symlinks(path).is_err() {
++        return false;
++    }
++    let Ok(meta) = std::fs::symlink_metadata(path) else {
++        return false;
++    };
++    if meta.file_type().is_symlink() || !meta.is_dir() {
++        return false;
++    }
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::MetadataExt;
++        meta.uid() == 0 && (meta.mode() & 0o022) == 0
++    }
++    #[cfg(not(unix))]
++    {
++        true
++    }
++}
++
++fn resolve_local_endpoint(
++    profile: Profile,
++    endpoint_override: Option<&str>,
++) -> Result<LocalEndpointAddress, OsqueryError> {
++    if profile == Profile::Protected && endpoint_override.is_some() {
++        return Err(OsqueryError::Usage(
++            "the protected profile does not accept a daemon endpoint override".to_owned(),
++        ));
++    }
++    let mut overrides = EndpointOverrides {
++        home_dir: std::env::var_os("HOME").map(PathBuf::from),
++        xdg_runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
++        local_app_data: std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
++        #[cfg(windows)]
++        windows_user_sid: (profile != Profile::Protected)
++            .then(|| grdr_peer_os::win_peer::current_process_sid().ok())
++            .flatten(),
++        ..EndpointOverrides::default()
++    };
++    if let Some(raw) = endpoint_override {
++        if cfg!(windows) {
++            overrides.env_override_pipe_name = Some(raw.to_owned());
++        } else {
++            overrides.env_override_unix_path = Some(PathBuf::from(raw));
++        }
++    }
++    let resolved = resolve_endpoint(
++        EndpointServiceKind::Local,
++        profile,
++        &overrides,
++        current_platform(),
++    )
++    .map_err(|err| daemon_error("resolve the daemon endpoint", err))?;
++    if cfg!(windows) {
++        resolved
++            .pipe_name
++            .map(|pipe_name| LocalEndpointAddress::WindowsPipe { pipe_name })
++            .ok_or_else(|| OsqueryError::Daemon("no daemon pipe resolved".to_owned()))
++    } else {
++        resolved
++            .unix_path
++            .map(|path| LocalEndpointAddress::UnixSocket { path })
++            .ok_or_else(|| OsqueryError::Daemon("no daemon socket resolved".to_owned()))
++    }
++}
++
++fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, OsqueryError> {
++    #[cfg(windows)]
++    let expected_windows_sids = if profile == Profile::Protected {
++        grdr_wire::windows_identity::protected_daemon_expected_sids()
++            .map_err(|err| daemon_error("resolve the daemon identity", err))?
++    } else {
++        vec![
++            grdr_peer_os::win_peer::current_process_sid()
++                .map_err(|err| daemon_error("resolve the account SID", err))?,
++        ]
++    };
++    #[cfg(not(windows))]
++    let expected_windows_sids = Vec::new();
++
++    #[cfg(unix)]
++    let current_uid = grdr_peer_os::unix_peer::current_effective_ids()
++        .map(|ids| ids.0)
++        .ok_or_else(|| OsqueryError::Daemon("the account id is unavailable".to_owned()))?;
++    #[cfg(not(unix))]
++    let current_uid = 0;
++
++    let protected = profile == Profile::Protected;
++    Ok(ClientIdentityPolicy {
++        profile,
++        allowed_server_uids: if protected {
++            vec![0]
++        } else {
++            vec![current_uid, 0]
++        },
++        expected_windows_sids,
++        minimum_integrity_rid: if protected { 0x3000 } else { 0x2000 },
++        require_start_time_before_connect: true,
++        require_kernel_peer_token: true,
++    })
++}
++
++#[cfg(unix)]
++fn unix_path_expectation(profile: Profile) -> Result<PathExpectation, OsqueryError> {
++    let (uid, gid) = grdr_peer_os::unix_peer::current_effective_ids()
++        .ok_or_else(|| OsqueryError::Daemon("the account id is unavailable".to_owned()))?;
++    let protected = profile == Profile::Protected;
++    Ok(PathExpectation {
++        profile,
++        trusted_owner_uids: if protected { vec![0] } else { vec![uid, 0] },
++        trusted_group_gids: if protected { vec![0] } else { vec![0, gid] },
++        allow_world_writable_socket_leaf: false,
++    })
++}
++
++fn send_status_request(
++    profile: Profile,
++    endpoint_override: Option<&str>,
++) -> Result<LocalResponseFrame, OsqueryError> {
++    let addr = resolve_local_endpoint(profile, endpoint_override)?;
++    let policy = client_identity_policy(profile)?;
++    let limits = embedded_limits().map_err(|err| daemon_error("load the IPC limits", err))?;
++    let max_frame_bytes = embedded_max_frame_bytes().unwrap_or(limits.max_frame_bytes);
++    let clock = SystemClock::new();
++    let read_timeout = Duration::from_millis(limits.read_timeout_ms);
++    let deadline =
++        IpcDeadline::from_millis_capped(limits.connect_timeout_ms, limits.read_timeout_ms);
++    let stamp_time = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
++
++    #[cfg(unix)]
++    let before_connect = match &addr {
++        LocalEndpointAddress::UnixSocket { path } => {
++            let expectation = unix_path_expectation(profile)?;
++            let facts = grdr_peer_os::unix_peer::inspect_unix_path_live(path)
++                .map_err(|err| daemon_error("inspect the daemon socket", err))?;
++            let mut early = facts.clone();
++            grdr_peer_os::unix_peer::refresh_unix_path_post_connect(&mut early, path)
++                .map_err(|err| daemon_error("inspect the daemon socket", err))?;
++            check_path(&early, &expectation)
++                .map_err(|err| daemon_error("the daemon socket is unsafe", err))?;
++            Some((facts, expectation))
++        }
++        LocalEndpointAddress::WindowsPipe { .. } => None,
++    };
++
++    #[cfg(windows)]
++    let scm_names = grdr_wire::windows_identity::declared_scm_probe_names()
++        .map_err(|err| daemon_error("list the daemon service names", err))?;
++    #[cfg(windows)]
++    let scm_refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
++    #[cfg(windows)]
++    let scm_before = grdr_peer_os::win_peer::probe_scm_services(&scm_refs);
++
++    let link = SystemConnector::default()
++        .connect(&addr, deadline, &stamp_time)
++        .map_err(|err| daemon_error("the daemon is unreachable", err))?;
++
++    #[cfg(unix)]
++    if let (LocalEndpointAddress::UnixSocket { path }, Some((mut facts, expectation))) =
++        (&addr, before_connect)
++    {
++        grdr_peer_os::unix_peer::refresh_unix_path_post_connect(&mut facts, path)
++            .map_err(|err| daemon_error("inspect the daemon socket", err))?;
++        check_path(&facts, &expectation)
++            .map_err(|err| daemon_error("the daemon socket changed while connecting", err))?;
++    }
++
++    #[cfg(windows)]
++    let (claims, connected_ticks) = {
++        let connected_at = grdr_peer_os::win_peer::current_filetime_100ns();
++        let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
++            link.borrowed_handle(),
++            profile,
++            &scm_refs,
++            &scm_before,
++        )
++        .map_err(|err| daemon_error("verify the daemon pipe", err))?;
++        (OsPeerClaims::Windows(claims), connected_at)
++    };
++    #[cfg(unix)]
++    let (claims, connected_ticks, _hold) = {
++        let stamp = grdr_peer_os::unix_peer::UnixConnectStamp {
++            boot_uptime_ms: clock
++                .boot_uptime()
++                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
++            wall_unix_us: clock
++                .now_wall()
++                .ok()
++                .and_then(|t| u64::try_from(t.as_microsecond()).ok())
++                .unwrap_or(0),
++        };
++        let hold = grdr_peer_os::unix_peer::read_unix_socket_peer(link.borrowed_fd(), stamp)
++            .map_err(|err| daemon_error("verify the daemon socket peer", err))?;
++        let claims = hold.claims.clone();
++        (OsPeerClaims::Unix(claims), stamp.for_platform(), hold)
++    };
++
++    let mut nonce = [0u8; 32];
++    fill_random_bytes(&mut nonce).map_err(|err| daemon_error("draw a nonce", err))?;
++    let hello = HelloFrame {
++        protocol_version: IPC_WIRE_VERSION,
++        service: EndpointServiceKind::Local as i32,
++        profile: match profile {
++            Profile::Protected => ChannelProfileKind::Protected as i32,
++            Profile::User => ChannelProfileKind::User as i32,
++            Profile::Inherited => ChannelProfileKind::Inherited as i32,
++        },
++        client_nonce: nonce.to_vec(),
++        pid: std::process::id(),
++        capabilities: vec!["local.v1".to_owned()],
++    };
++    let (mut channel, _ready) = open(
++        ProtoIpcStream::with_timeouts(link, read_timeout, read_timeout),
++        &claims,
++        connected_ticks,
++        &policy,
++        hello,
++        max_frame_bytes,
++    )
++    .map_err(|err| daemon_error("the daemon failed peer verification", err))?;
++
++    channel
++        .send_frame(WireFrame::with_payload(
++            1,
++            1,
++            WirePayload::LocalRequest(LocalRequestFrame {
++                request_id: format!("osquery-{}", std::process::id()),
++                kind: STATUS_COMMAND as i32,
++                argument: String::new(),
++                payload: Vec::new(),
++                limit: 0,
++            }),
++        ))
++        .map_err(|err| daemon_error("send the status request", err))?;
++
++    let credit_skips = usize::try_from(limits.child_credit_skip_max).unwrap_or(usize::MAX);
++    for _ in 0..=credit_skips {
++        let frame = channel
++            .recv_frame()
++            .map_err(|err| daemon_error("read the status reply", err))?;
++        match frame.payload {
++            Some(WirePayload::CreditGrant(_)) => {}
++            Some(WirePayload::LocalResponse(reply)) => return Ok(reply),
++            Some(WirePayload::Error(err)) => {
++                return Err(OsqueryError::Daemon(format!(
++                    "{}: {}",
++                    err.code, err.message
++                )));
++            }
++            _ => return Err(OsqueryError::Daemon("unexpected daemon frame".to_owned())),
++        }
++    }
++    Err(OsqueryError::Daemon(
++        "the daemon sent only credit frames".to_owned(),
++    ))
++}
+diff --git a/programs/grdr-osquery/src/daemon_tests.rs b/programs/grdr-osquery/src/daemon_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cb74902208f58178026c6dc795febf8246903657
+--- /dev/null
++++ b/programs/grdr-osquery/src/daemon_tests.rs
+@@ -0,0 +1,276 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![allow(clippy::expect_used, clippy::indexing_slicing)]
++
++//! `DaemonClient` against a stand-in daemon on the real local channel: the peer checks pass,
++//! the only command it sends is `Status`, and a refusal reaches the caller as an error.
++
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::thread::JoinHandle;
++use std::time::Duration;
++
++use grdr_ipc_os::proto_io::ProtoIpcStream;
++use grdr_wire::frame::{WireFrame, WirePayload};
++use grdr_wire::messages::{
++    EndpointServiceKind, HandoverStage, LocalCommandKind, LocalRequestFrame, LocalResponseFrame,
++};
++use grdr_wire::peer_auth::{Profile, ServerIdentityPolicy};
++use serde_json::json;
++
++use crate::daemon::{DaemonClient, InventorySource};
++use crate::error::OsqueryError;
++
++const ACCEPT_WAIT: Duration = Duration::from_secs(10);
++const FRAME_CAP: usize = 1_048_576;
++
++static SEQUENCE: AtomicU64 = AtomicU64::new(0);
++
++struct StubDaemon {
++    endpoint: String,
++    served: JoinHandle<Result<Vec<i32>, String>>,
++    cleanup: Option<std::path::PathBuf>,
++}
++
++fn reply_for(request: &LocalRequestFrame, ok: bool, payload: &[u8]) -> WireFrame {
++    WireFrame::with_payload(
++        1,
++        2,
++        WirePayload::LocalResponse(LocalResponseFrame {
++            request_id: request.request_id.clone(),
++            ok,
++            error_code: if ok {
++                String::new()
++            } else {
++                "GRDR-DAEM-0004".to_owned()
++            },
++            message: if ok {
++                String::new()
++            } else {
++                "refused".to_owned()
++            },
++            payload: payload.to_vec(),
++            health: None,
++        }),
++    )
++}
++
++fn server_policy(profile_sid: Vec<String>, uids: Vec<u32>) -> ServerIdentityPolicy {
++    ServerIdentityPolicy {
++        profile: Profile::User,
++        allowed_client_uids: uids,
++        allowed_windows_sids: profile_sid,
++        minimum_integrity_rid: if cfg!(windows) { 0x2000 } else { 0 },
++        reject_app_container: cfg!(windows),
++        require_start_time_before_connect: true,
++        require_open_as_self_pipe_check: cfg!(windows),
++        require_kernel_peer_token: !cfg!(windows),
++    }
++}
++
++#[cfg(windows)]
++fn spawn(calls: usize, ok: bool, payload: Vec<u8>) -> StubDaemon {
++    use grdr_ipc_os::windows_pipe_server::{WindowsNamedPipeAcceptor, WindowsServerPipeStream};
++    use grdr_wire::peer_auth::{Evidence, OsPeerClaims, Refusal, accept_deferred_windows};
++
++    let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
++    let sid = grdr_peer_os::win_peer::current_process_sid().expect("account SID");
++    let sddl = format!("O:{sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");
++    let endpoint = format!(r"\\.\pipe\grdr-user-osqstub-{}-{seq}", std::process::id());
++    let mut acceptor = WindowsNamedPipeAcceptor::bind(&endpoint, &sddl).expect("bind");
++    let served = std::thread::spawn(move || -> Result<Vec<i32>, String> {
++        let mut kinds = Vec::new();
++        for _ in 0..calls {
++            let link = acceptor.accept(ACCEPT_WAIT).map_err(|e| e.to_string())?;
++            let connected_at = link.connected_at_100ns();
++            let (pre_claims, hold) =
++                grdr_peer_os::win_peer::read_windows_pipe_client_pre(link.borrowed_handle())
++                    .map_err(|e| e.to_string())?;
++            let policy = server_policy(vec![pre_claims.peer_sid.clone()], vec![]);
++            let pending = accept_deferred_windows(ProtoIpcStream::new(link), connected_at, &policy)
++                .map_err(|e| e.to_string())?;
++            let (pid, peer_sid) = (pre_claims.pid, pre_claims.peer_sid);
++            let (mut chan, _) = pending
++                .first_frame_with_claims(
++                    EndpointServiceKind::Local,
++                    "sha256:test",
++                    1,
++                    HandoverStage::Normal,
++                    FRAME_CAP,
++                    Some(move |s: &mut ProtoIpcStream<WindowsServerPipeStream>| {
++                        let verified =
++                            grdr_peer_os::win_peer::verify_windows_pipe_client_post_read(
++                                s.get_ref().borrowed_handle(),
++                                &hold,
++                                pid,
++                                &peer_sid,
++                            )
++                            .map_err(|err| {
++                                Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
++                                    detail: err.to_string(),
++                                })
++                            })?;
++                        Ok(OsPeerClaims::Windows(verified))
++                    }),
++                )
++                .map_err(|e| e.to_string())?;
++            let frame = chan.recv_frame().map_err(|e| e.to_string())?;
++            let Some(WirePayload::LocalRequest(request)) = frame.payload else {
++                return Err("expected a local request".to_owned());
++            };
++            kinds.push(request.kind);
++            chan.send_frame(reply_for(&request, ok, &payload))
++                .map_err(|e| e.to_string())?;
++        }
++        Ok(kinds)
++    });
++    StubDaemon {
++        endpoint,
++        served,
++        cleanup: None,
++    }
++}
++
++#[cfg(unix)]
++fn spawn(calls: usize, ok: bool, payload: Vec<u8>) -> StubDaemon {
++    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
++
++    use grdr_ipc_os::LocalEndpointAddress;
++    use grdr_ipc_os::transport::{Acceptor, FixedTimestampSource, IpcDeadline};
++    use grdr_ipc_os::unix_domain::UnixDomainAcceptor;
++    use grdr_os_clock::{Clock, SystemClock};
++    use grdr_wire::peer_auth::{OsPeerClaims, accept};
++
++    let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
++    let base = ["XDG_RUNTIME_DIR", "HOME"]
++        .into_iter()
++        .find_map(|key| std::env::var_os(key).filter(|v| !v.is_empty()))
++        .map(std::path::PathBuf::from)
++        .expect("a runtime directory");
++    let dir = base.join(format!(".grdr-osq-d-{}-{seq}", std::process::id()));
++    std::fs::DirBuilder::new()
++        .recursive(true)
++        .mode(0o700)
++        .create(&dir)
++        .expect("socket directory");
++    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("mode");
++    let socket = dir.join("l.sock");
++    let endpoint = socket.to_string_lossy().into_owned();
++    let mut acceptor = UnixDomainAcceptor::bind_with_mode(
++        LocalEndpointAddress::UnixSocket { path: socket },
++        0o600,
++    )
++    .expect("bind");
++    let served = std::thread::spawn(move || -> Result<Vec<i32>, String> {
++        let clock = SystemClock::new();
++        let mut kinds = Vec::new();
++        for _ in 0..calls {
++            let now = clock.now_wall().map_err(|e| e.to_string())?;
++            let link = acceptor
++                .accept(
++                    IpcDeadline::from_millis_capped(10_000, 10_000),
++                    &FixedTimestampSource::new(now),
++                )
++                .map_err(|e| e.to_string())?;
++            let (uid, _) = grdr_peer_os::unix_peer::current_effective_ids()
++                .ok_or_else(|| "uid unavailable".to_owned())?;
++            let stamp = grdr_peer_os::unix_peer::UnixConnectStamp {
++                boot_uptime_ms: clock
++                    .boot_uptime()
++                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
++                wall_unix_us: u64::try_from(now.as_microsecond()).unwrap_or(0),
++            };
++            let hold = grdr_peer_os::unix_peer::read_unix_socket_peer(link.borrowed_fd(), stamp)
++                .map_err(|e| e.to_string())?;
++            let pending = accept(
++                ProtoIpcStream::new(link),
++                &OsPeerClaims::Unix(hold.claims.clone()),
++                stamp.for_platform(),
++                &server_policy(vec![], vec![uid, 0]),
++            )
++            .map_err(|e| e.to_string())?;
++            let (mut chan, _) = pending
++                .first_frame(
++                    EndpointServiceKind::Local,
++                    "sha256:test",
++                    1,
++                    HandoverStage::Normal,
++                    FRAME_CAP,
++                )
++                .map_err(|e| e.to_string())?;
++            let frame = chan.recv_frame().map_err(|e| e.to_string())?;
++            let Some(WirePayload::LocalRequest(request)) = frame.payload else {
++                return Err("expected a local request".to_owned());
++            };
++            kinds.push(request.kind);
++            chan.send_frame(reply_for(&request, ok, &payload))
++                .map_err(|e| e.to_string())?;
++        }
++        Ok(kinds)
++    });
++    StubDaemon {
++        endpoint,
++        served,
++        cleanup: Some(dir),
++    }
++}
++
++impl StubDaemon {
++    fn client(&self) -> DaemonClient {
++        DaemonClient::new(Some(Profile::User), Some(self.endpoint.clone()))
++    }
++
++    fn finish(self) -> Vec<i32> {
++        let kinds = self
++            .served
++            .join()
++            .expect("stub daemon thread")
++            .expect("stub daemon");
++        if let Some(dir) = self.cleanup {
++            let _ = std::fs::remove_dir_all(dir);
++        }
++        kinds
++    }
++}
++
++#[test]
++fn the_extension_reads_the_status_reply_and_sends_no_other_command() {
++    let status = json!({"discovery": {"agents": [{"id": "a1"}]}, "sessions": []});
++    let daemon = spawn(2, true, serde_json::to_vec(&status).expect("json"));
++    let client = daemon.client();
++    assert_eq!(client.status().expect("first read"), status);
++    assert_eq!(client.status().expect("second read"), status);
++    assert_eq!(
++        daemon.finish(),
++        vec![LocalCommandKind::Status as i32; 2],
++        "every request must be a Status"
++    );
++}
++
++#[test]
++fn a_refusal_from_the_daemon_is_an_error_carrying_its_code() {
++    let daemon = spawn(1, false, Vec::new());
++    let err = daemon.client().status().expect_err("refused");
++    assert!(
++        matches!(&err, OsqueryError::Daemon(text) if text.contains("GRDR-DAEM-0004")),
++        "{err}"
++    );
++    daemon.finish();
++}
++
++#[test]
++fn a_reply_that_is_not_json_is_an_error() {
++    let daemon = spawn(1, true, b"not json".to_vec());
++    assert!(daemon.client().status().is_err());
++    daemon.finish();
++}
++
++#[test]
++fn a_missing_daemon_is_an_error_not_an_empty_inventory() {
++    let missing = if cfg!(windows) {
++        format!(r"\\.\pipe\grdr-user-osqmissing-{}", std::process::id())
++    } else {
++        "/nonexistent/grdr/l.sock".to_owned()
++    };
++    let client = DaemonClient::new(Some(Profile::User), Some(missing));
++    assert!(client.status().is_err());
++}
+diff --git a/programs/grdr-osquery/src/end_to_end_tests.rs b/programs/grdr-osquery/src/end_to_end_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ebf6af2fc0f741695923ef860e673ddb2e127d7f
+--- /dev/null
++++ b/programs/grdr-osquery/src/end_to_end_tests.rs
+@@ -0,0 +1,461 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![allow(clippy::expect_used, clippy::indexing_slicing)]
++
++//! The extension against a stand-in osqueryd (registers, pings, calls the tables) and a
++//! stand-in daemon, over the real sockets.
++
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::{Arc, Mutex};
++use std::thread::JoinHandle;
++use std::time::{Duration, Instant};
++
++use serde_json::{Value, json};
++
++use crate::daemon::InventorySource;
++use crate::error::OsqueryError;
++use crate::protocol::{Reply, Row, Status, StatusCode, encode_reply};
++use crate::service::{Options, run};
++use crate::thrift::{MessageHeader, MessageType, Reader, Ttype, Writer};
++use crate::transport::{Listener, Stream, connect};
++
++const BUDGET: usize = 1 << 20;
++const UUID: i64 = 7;
++const WAIT: Duration = Duration::from_secs(10);
++
++static SEQUENCE: AtomicU64 = AtomicU64::new(0);
++
++#[derive(Default)]
++struct Seen {
++    registered: Vec<(String, Vec<Row>)>,
++    pings: usize,
++    deregistered: Option<i64>,
++}
++
++struct StubDaemon(Result<Value, String>);
++
++impl InventorySource for StubDaemon {
++    fn status(&self) -> Result<Value, OsqueryError> {
++        self.0.clone().map_err(OsqueryError::Daemon)
++    }
++}
++
++struct Harness {
++    seen: Arc<Mutex<Seen>>,
++    extension_endpoint: String,
++    stop_manager: Arc<AtomicBool>,
++    manager: JoinHandle<()>,
++    extension: JoinHandle<Result<(), OsqueryError>>,
++}
++
++fn unique_endpoint() -> (String, Option<std::path::PathBuf>) {
++    let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
++    let tag = format!("grdr-osq-{}-{seq}", std::process::id());
++    if cfg!(windows) {
++        return (format!(r"\\.\pipe\{tag}"), None);
++    }
++    let base = ["XDG_RUNTIME_DIR", "HOME"]
++        .into_iter()
++        .find_map(|key| std::env::var_os(key).filter(|v| !v.is_empty()))
++        .map(std::path::PathBuf::from)
++        .expect("a runtime directory");
++    let dir = base.join(format!(".{tag}"));
++    std::fs::create_dir_all(&dir).expect("socket directory");
++    (dir.join("em").to_string_lossy().into_owned(), Some(dir))
++}
++
++fn reply_bytes(method: &str, sequence: i32, status: Status) -> Vec<u8> {
++    encode_reply(method, sequence, &Reply::Status(status)).expect("reply")
++}
++
++fn serve_manager_connection(mut stream: Box<dyn Stream>, seen: &Mutex<Seen>) {
++    let header = Reader::new(&mut stream, BUDGET)
++        .message_header()
++        .expect("header")
++        .expect("a message");
++    let mut reader = Reader::new(&mut stream, BUDGET);
++    let mut deregistered = None;
++    let mut registered = Vec::new();
++    while let Some((id, ty)) = reader.field_header().expect("field") {
++        match (header.name.as_str(), id, ty) {
++            ("registerExtension", 2, Ttype::Map) => {
++                let (_, _, registries) = reader.map_header().expect("registry map");
++                for _ in 0..registries {
++                    assert_eq!(reader.string().expect("registry"), "table");
++                    let (_, _, tables) = reader.map_header().expect("table map");
++                    for _ in 0..tables {
++                        let name = reader.string().expect("table");
++                        let (_, count) = reader.list_header().expect("columns");
++                        let columns = (0..count)
++                            .map(|_| reader.string_map().expect("column"))
++                            .collect();
++                        registered.push((name, columns));
++                    }
++                }
++            }
++            ("deregisterExtension", 1, Ttype::I64) => {
++                deregistered = Some(reader.i64().expect("uuid"))
++            }
++            _ => reader.skip(ty).expect("skip"),
++        }
++    }
++    let mut seen = seen.lock().expect("lock");
++    match header.name.as_str() {
++        "registerExtension" => seen.registered = registered,
++        "ping" => seen.pings += 1,
++        "deregisterExtension" => seen.deregistered = deregistered,
++        other => panic!("the extension called {other}"),
++    }
++    drop(seen);
++    let bytes = reply_bytes(&header.name, header.sequence, Status::ok(UUID));
++    std::io::Write::write_all(&mut stream, &bytes).expect("reply written");
++}
++
++fn call_bytes(registry: &str, item: &str, action: Option<&str>) -> Vec<u8> {
++    let mut out = Writer::message(&MessageHeader {
++        name: "call".to_owned(),
++        kind: MessageType::Call,
++        sequence: 5,
++    })
++    .expect("header");
++    out.field(Ttype::String, 1);
++    out.string(registry).expect("string");
++    out.field(Ttype::String, 2);
++    out.string(item).expect("string");
++    out.field(Ttype::Map, 3);
++    let request: Row = action
++        .map(|action| ("action".to_owned(), action.to_owned()))
++        .into_iter()
++        .collect();
++    out.string_map(&request).expect("map");
++    out.stop();
++    out.finish()
++}
++
++fn plain_call(method: &str) -> Vec<u8> {
++    let mut out = Writer::message(&MessageHeader {
++        name: method.to_owned(),
++        kind: MessageType::Call,
++        sequence: 6,
++    })
++    .expect("header");
++    out.stop();
++    out.finish()
++}
++
++fn read_status(reader: &mut Reader<&mut Box<dyn Stream>>) -> Status {
++    let mut status = Status::failed(String::new(), 0);
++    while let Some((id, ty)) = reader.field_header().expect("status field") {
++        match (id, ty) {
++            (1, Ttype::I32) => {
++                status.code = match reader.i32().expect("code") {
++                    0 => StatusCode::Success,
++                    1 => StatusCode::Failed,
++                    _ => StatusCode::Fatal,
++                }
++            }
++            (2, Ttype::String) => status.message = reader.string().expect("message"),
++            (3, Ttype::I64) => status.uuid = reader.i64().expect("uuid"),
++            _ => reader.skip(ty).expect("skip"),
++        }
++    }
++    status
++}
++
++fn exchange(endpoint: &str, request: &[u8]) -> (MessageHeader, Option<(Status, Vec<Row>)>) {
++    let mut stream = connect(endpoint).expect("connect to the extension");
++    std::io::Write::write_all(&mut stream, request).expect("send");
++    let mut reader = Reader::new(&mut stream, BUDGET);
++    let header = reader.message_header().expect("header").expect("a reply");
++    if header.kind != MessageType::Reply {
++        return (header, None);
++    }
++    let mut outcome = None;
++    while let Some((id, ty)) = reader.field_header().expect("result field") {
++        if (id, ty) == (0, Ttype::Struct) {
++            let mut status = Status::failed(String::new(), 0);
++            let mut rows = Vec::new();
++            while let Some((id, ty)) = reader.field_header().expect("response field") {
++                match (id, ty) {
++                    (1, Ttype::Struct) => status = read_status(&mut reader),
++                    (2, Ttype::List) => {
++                        let (_, count) = reader.list_header().expect("rows");
++                        rows = (0..count)
++                            .map(|_| reader.string_map().expect("row"))
++                            .collect();
++                    }
++                    _ => reader.skip(ty).expect("skip"),
++                }
++            }
++            outcome = Some((status, rows));
++        } else {
++            reader.skip(ty).expect("skip");
++        }
++    }
++    (header, outcome)
++}
++
++impl Harness {
++    fn start(daemon: StubDaemon) -> (Self, Option<std::path::PathBuf>) {
++        let (manager_endpoint, dir) = unique_endpoint();
++        let seen = Arc::new(Mutex::new(Seen::default()));
++        let stop_manager = Arc::new(AtomicBool::new(false));
++        let mut listener = Listener::bind(&manager_endpoint).expect("bind the stand-in manager");
++        let manager = {
++            let (seen, stop) = (Arc::clone(&seen), Arc::clone(&stop_manager));
++            std::thread::spawn(move || {
++                while !stop.load(Ordering::SeqCst) {
++                    if let Some(stream) =
++                        listener.accept(Duration::from_millis(50)).expect("accept")
++                    {
++                        serve_manager_connection(stream, &seen);
++                    }
++                }
++            })
++        };
++        let options = Options {
++            socket: manager_endpoint.clone(),
++            timeout: WAIT,
++            interval: Duration::from_millis(100),
++            verbose: false,
++        };
++        let extension = std::thread::spawn(move || run(&options, daemon));
++        let harness = Self {
++            seen,
++            extension_endpoint: format!("{manager_endpoint}.{UUID}"),
++            stop_manager,
++            manager,
++            extension,
++        };
++        harness.wait_until_serving();
++        (harness, dir)
++    }
++
++    fn wait_until_serving(&self) {
++        let started = Instant::now();
++        while started.elapsed() < WAIT {
++            if let Ok(mut stream) = connect(&self.extension_endpoint) {
++                std::io::Write::write_all(&mut stream, &plain_call("ping")).expect("probe");
++                if Reader::new(&mut stream, BUDGET).message_header().is_ok() {
++                    return;
++                }
++            }
++            std::thread::sleep(Duration::from_millis(20));
++        }
++        panic!("the extension never served");
++    }
++
++    fn call(&self, registry: &str, item: &str, action: Option<&str>) -> (Status, Vec<Row>) {
++        let (_, outcome) = exchange(
++            &self.extension_endpoint,
++            &call_bytes(registry, item, action),
++        );
++        outcome.expect("a response")
++    }
++
++    fn finish(self) -> Seen {
++        let (header, _) = exchange(&self.extension_endpoint, &plain_call("shutdown"));
++        assert_eq!(header.kind, MessageType::Reply);
++        self.extension
++            .join()
++            .expect("extension thread")
++            .expect("the extension stops cleanly");
++        self.stop_manager.store(true, Ordering::SeqCst);
++        self.manager.join().expect("manager thread");
++        Arc::try_unwrap(self.seen)
++            .ok()
++            .expect("sole owner")
++            .into_inner()
++            .expect("lock")
++    }
++}
++
++fn inventory() -> Value {
++    json!({
++        "discovery": {
++            "agents": [{
++                "id": "agent-1", "name": "Claude Code", "kind": "claude-code",
++                "config_path": "/home/u/.claude/settings.json", "hook_installed": true,
++                "mcp_count": 2, "assurance_level": "AL2", "sponsor": null,
++                "detected_at": "2026-01-02T03:04:05Z"
++            }],
++            "mcp_servers": [{
++                "name": "files", "transport": "stdio", "command": "npx",
++                "source_agent": "claude-code", "source_agents": ["claude-code", "codex"],
++                "config_path": "/home/u/.mcp.json", "pinned": false
++            }]
++        },
++        "sessions": [{
++            "session_id": "s1", "agent_name": "claude-code", "first_seen_unix_s": 100,
++            "last_seen_unix_s": 200, "decisions": 3, "denied": 1, "step_ups": 0
++        }]
++    })
++}
++
++fn row(pairs: &[(&str, &str)]) -> Row {
++    pairs
++        .iter()
++        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
++        .collect()
++}
++
++fn cleanup(dir: Option<std::path::PathBuf>) {
++    if let Some(dir) = dir {
++        let _ = std::fs::remove_dir_all(dir);
++    }
++}
++
++#[test]
++fn each_table_returns_the_inventory_the_daemon_reports() {
++    let (harness, dir) = Harness::start(StubDaemon(Ok(inventory())));
++    let (status, agents) = harness.call("table", "ai_agents", Some("generate"));
++    assert_eq!(status.code, StatusCode::Success);
++    assert_eq!(
++        agents,
++        vec![row(&[
++            ("agent_id", "agent-1"),
++            ("name", "Claude Code"),
++            ("kind", "claude-code"),
++            ("config_path", "/home/u/.claude/settings.json"),
++            ("hook_installed", "1"),
++            ("mcp_count", "2"),
++            ("assurance_level", "AL2"),
++            ("detected_at", "1767323045"),
++        ])]
++    );
++    let (_, servers) = harness.call("table", "mcp_servers", Some("generate"));
++    assert_eq!(
++        servers,
++        vec![row(&[
++            ("name", "files"),
++            ("transport", "stdio"),
++            ("command", "npx"),
++            ("source_agent", "claude-code"),
++            ("source_agents", "claude-code,codex"),
++            ("config_path", "/home/u/.mcp.json"),
++            ("pinned", "0"),
++        ])]
++    );
++    let (_, sessions) = harness.call("table", "agent_sessions", Some("generate"));
++    assert_eq!(
++        sessions,
++        vec![row(&[
++            ("session_id", "s1"),
++            ("agent_name", "claude-code"),
++            ("first_seen", "100"),
++            ("last_seen", "200"),
++            ("decisions", "3"),
++            ("denied", "1"),
++            ("step_ups", "0"),
++        ])]
++    );
++    harness.finish();
++    cleanup(dir);
++}
++
++#[test]
++fn registration_announces_every_table_and_the_extension_pings_and_leaves() {
++    let (harness, dir) = Harness::start(StubDaemon(Ok(inventory())));
++    std::thread::sleep(Duration::from_millis(350));
++    let seen = harness.finish();
++    let names: Vec<&str> = seen
++        .registered
++        .iter()
++        .map(|(name, _)| name.as_str())
++        .collect();
++    assert_eq!(names, ["ai_agents", "mcp_servers", "agent_sessions"]);
++    let (_, columns) = &seen.registered[2];
++    assert_eq!(
++        columns[0],
++        row(&[
++            ("id", "column"),
++            ("name", "session_id"),
++            ("type", "TEXT"),
++            ("op", "0")
++        ])
++    );
++    assert!(seen.pings >= 1, "the extension never pinged osquery");
++    assert_eq!(seen.deregistered, Some(UUID));
++    cleanup(dir);
++}
++
++#[test]
++fn a_write_is_refused_and_nothing_is_read_from_the_daemon_for_it() {
++    let (harness, dir) = Harness::start(StubDaemon(Err("must not be asked".to_owned())));
++    for action in ["update", "insert", "delete", "put", ""] {
++        let (status, rows) = harness.call("table", "ai_agents", Some(action));
++        assert_eq!(status.code, StatusCode::Failed, "{action}");
++        assert!(status.message.contains("read-only"), "{}", status.message);
++        assert!(rows.is_empty());
++    }
++    let (status, _) = harness.call("table", "ai_agents", None);
++    assert_eq!(status.code, StatusCode::Failed);
++    harness.finish();
++    cleanup(dir);
++}
++
++#[test]
++fn the_columns_action_describes_the_table_without_asking_the_daemon() {
++    let (harness, dir) = Harness::start(StubDaemon(Err("must not be asked".to_owned())));
++    let (status, columns) = harness.call("table", "mcp_servers", Some("columns"));
++    assert_eq!(status.code, StatusCode::Success);
++    assert_eq!(columns.len(), 7);
++    assert!(
++        columns
++            .iter()
++            .all(|c| c.get("id").map(String::as_str) == Some("column"))
++    );
++    harness.finish();
++    cleanup(dir);
++}
++
++#[test]
++fn an_unknown_table_or_registry_is_a_failed_status() {
++    let (harness, dir) = Harness::start(StubDaemon(Ok(inventory())));
++    for (registry, item) in [("table", "processes"), ("config", "ai_agents")] {
++        let (status, rows) = harness.call(registry, item, Some("generate"));
++        assert_eq!(status.code, StatusCode::Failed, "{registry}/{item}");
++        assert!(rows.is_empty());
++    }
++    harness.finish();
++    cleanup(dir);
++}
++
++#[test]
++fn a_daemon_that_cannot_answer_fails_the_query_instead_of_returning_no_rows() {
++    let (harness, dir) = Harness::start(StubDaemon(Err("GRDR-DAEM-0002: down".to_owned())));
++    let (status, rows) = harness.call("table", "agent_sessions", Some("generate"));
++    assert_eq!(status.code, StatusCode::Failed);
++    assert!(
++        status.message.contains("GRDR-DAEM-0002"),
++        "{}",
++        status.message
++    );
++    assert!(rows.is_empty());
++    harness.finish();
++    cleanup(dir);
++}
++
++#[test]
++fn a_status_without_sessions_or_tool_servers_gives_empty_tables() {
++    let (harness, dir) = Harness::start(StubDaemon(Ok(json!({"discovery": {"agents": []}}))));
++    for table in ["ai_agents", "mcp_servers", "agent_sessions"] {
++        let (status, rows) = harness.call("table", table, Some("generate"));
++        assert_eq!(status.code, StatusCode::Success, "{table}");
++        assert!(rows.is_empty(), "{table}");
++    }
++    harness.finish();
++    cleanup(dir);
++}
++
++#[test]
++fn an_unknown_method_gets_an_exception_and_the_extension_keeps_serving() {
++    let (harness, dir) = Harness::start(StubDaemon(Ok(inventory())));
++    let (header, outcome) = exchange(&harness.extension_endpoint, &plain_call("somethingNew"));
++    assert_eq!(header.kind, MessageType::Exception);
++    assert!(outcome.is_none());
++    let (status, _) = harness.call("table", "ai_agents", Some("generate"));
++    assert_eq!(status.code, StatusCode::Success);
++    harness.finish();
++    cleanup(dir);
++}
+diff --git a/programs/grdr-osquery/src/error.rs b/programs/grdr-osquery/src/error.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2afd91efc6274dc8957f79b3982267ac59000164
+--- /dev/null
++++ b/programs/grdr-osquery/src/error.rs
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++use thiserror::Error;
++
++#[derive(Debug, Error)]
++pub enum OsqueryError {
++    #[error("GRDR-OSQ-0001: malformed osquery message: {0}")]
++    Protocol(String),
++    #[error("GRDR-OSQ-0002: osquery socket failed: {0}")]
++    Transport(String),
++    #[error("GRDR-OSQ-0003: the local daemon could not answer: {0}")]
++    Daemon(String),
++    #[error("GRDR-OSQ-0004: osquery refused the extension: {0}")]
++    Registration(String),
++    #[error("GRDR-OSQ-0005: table declarations are invalid: {0}")]
++    Tables(String),
++    #[error("GRDR-OSQ-0006: invalid usage: {0}")]
++    Usage(String),
++}
++
++impl OsqueryError {
++    pub fn protocol(detail: impl Into<String>) -> Self {
++        Self::Protocol(detail.into())
++    }
++
++    pub fn transport(err: &std::io::Error) -> Self {
++        Self::Transport(err.to_string())
++    }
++}
+diff --git a/programs/grdr-osquery/src/extension.rs b/programs/grdr-osquery/src/extension.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f131ad5cbaa735d290115e63c750fb23ddc096cc
+--- /dev/null
++++ b/programs/grdr-osquery/src/extension.rs
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The extension as an osquery service: it answers `ping` and `shutdown`, and `call` for the
++//! declared tables. Every table is read-only: the only actions it accepts are `generate` and
++//! `columns`, and neither writes anything.
++
++use std::io::Write;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::time::Duration;
++
++use grdr_wire::limits::embedded_limits;
++
++use crate::daemon::InventorySource;
++use crate::error::OsqueryError;
++use crate::protocol::{
++    CallArgs, REGISTRY_TABLE, Reply, Request, Response, Status, encode_reply,
++    encode_unknown_method, read_request,
++};
++use crate::tables::Catalogue;
++use crate::thrift::Reader;
++use crate::transport::{Listener, Stream};
++
++const ACTION_KEY: &str = "action";
++
++pub(crate) struct Extension<S> {
++    catalogue: Catalogue,
++    source: S,
++    uuid: i64,
++    stop: AtomicBool,
++}
++
++enum Action {
++    Generate,
++    Columns,
++}
++
++impl Action {
++    fn parse(name: &str) -> Option<Self> {
++        match name {
++            "generate" => Some(Self::Generate),
++            "columns" => Some(Self::Columns),
++            _ => None,
++        }
++    }
++}
++
++impl<S: InventorySource> Extension<S> {
++    pub(crate) fn new(catalogue: Catalogue, source: S, uuid: i64) -> Self {
++        Self {
++            catalogue,
++            source,
++            uuid,
++            stop: AtomicBool::new(false),
++        }
++    }
++
++    pub(crate) fn uuid(&self) -> i64 {
++        self.uuid
++    }
++
++    pub(crate) fn is_stopping(&self) -> bool {
++        self.stop.load(Ordering::SeqCst)
++    }
++
++    pub(crate) fn request_stop(&self) {
++        self.stop.store(true, Ordering::SeqCst);
++    }
++
++    fn call(&self, args: &CallArgs) -> Response {
++        match self.run_call(args) {
++            Ok(rows) => Response {
++                status: Status::ok(self.uuid),
++                rows,
++            },
++            Err(refusal) => Response {
++                status: Status::failed(refusal, self.uuid),
++                rows: Vec::new(),
++            },
++        }
++    }
++
++    fn run_call(&self, args: &CallArgs) -> Result<Vec<crate::protocol::Row>, String> {
++        if args.registry != REGISTRY_TABLE {
++            return Err(format!("no {} registry", args.registry));
++        }
++        let table = self
++            .catalogue
++            .table(&args.item)
++            .ok_or_else(|| format!("no table {}", args.item))?;
++        let name = args.request.get(ACTION_KEY).map_or("", String::as_str);
++        match Action::parse(name) {
++            Some(Action::Columns) => Ok(table.routes()),
++            Some(Action::Generate) => {
++                let status = self.source.status().map_err(|err| err.to_string())?;
++                table.rows(&status).map_err(|err| err.to_string())
++            }
++            None => Err(format!(
++                "table {} is read-only: action {name:?}",
++                table.name
++            )),
++        }
++    }
++
++    /// Answers connections until `shutdown` arrives or the process asks to stop.
++    pub(crate) fn serve(&self, mut listener: Listener, poll: Duration) -> Result<(), OsqueryError> {
++        while !self.is_stopping() {
++            let Some(stream) = listener.accept(poll)? else {
++                continue;
++            };
++            if let Err(err) = self.serve_connection(stream) {
++                eprintln!("{err}");
++            }
++        }
++        Ok(())
++    }
++
++    fn serve_connection(&self, mut stream: Box<dyn Stream>) -> Result<(), OsqueryError> {
++        let budget = embedded_limits()
++            .map_err(|err| OsqueryError::Transport(err.to_string()))?
++            .max_frame_bytes;
++        while !self.is_stopping() {
++            let next = read_request(&mut Reader::new(&mut stream, budget));
++            let Some((header, request)) = next? else {
++                return Ok(());
++            };
++            let bytes = match &request {
++                Request::Unknown => encode_unknown_method(&header.name, header.sequence)?,
++                Request::Ping => encode_reply(
++                    &header.name,
++                    header.sequence,
++                    &Reply::Status(Status::ok(self.uuid)),
++                )?,
++                Request::Shutdown => {
++                    self.request_stop();
++                    encode_reply(&header.name, header.sequence, &Reply::Void)?
++                }
++                Request::Call(args) => encode_reply(
++                    &header.name,
++                    header.sequence,
++                    &Reply::Response(self.call(args)),
++                )?,
++            };
++            stream
++                .write_all(&bytes)
++                .and_then(|()| stream.flush())
++                .map_err(|err| OsqueryError::transport(&err))?;
++        }
++        Ok(())
++    }
++}
+diff --git a/programs/grdr-osquery/src/lib.rs b/programs/grdr-osquery/src/lib.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f408ec63fd4425160db0165dbb6104b31cdaba4
+--- /dev/null
++++ b/programs/grdr-osquery/src/lib.rs
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! A read-only osquery extension. It registers the tables declared in `extension.toml`
++//! with osqueryd and fills them from the local daemon's `Status` reply.
++
++pub mod daemon;
++pub mod error;
++mod extension;
++mod manager;
++mod protocol;
++pub mod service;
++mod tables;
++mod thrift;
++mod transport;
++
++#[cfg(test)]
++mod daemon_tests;
++#[cfg(test)]
++mod end_to_end_tests;
++#[cfg(test)]
++mod thrift_tests;
+diff --git a/programs/grdr-osquery/src/main.rs b/programs/grdr-osquery/src/main.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..48ba293d7f53ef4fb5fbc5f5fa3098361a7898be
+--- /dev/null
++++ b/programs/grdr-osquery/src/main.rs
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++use std::process::ExitCode;
++use std::time::Duration;
++
++use clap::{Parser, ValueEnum};
++use grdr_osquery::daemon::DaemonClient;
++use grdr_osquery::error::OsqueryError;
++use grdr_osquery::service::{Options, catalogue_text, osquery_defaults, run};
++use grdr_wire::peer_auth::Profile;
++
++#[derive(Clone, Copy, Debug, ValueEnum)]
++enum CliProfile {
++    User,
++    Protected,
++}
++
++/// Lists the AI agents, tool servers and sessions Guardrails knows about as osquery tables.
++/// osqueryd starts this program itself when it is listed in its extensions file; the socket,
++/// timeout, interval and verbose options are the ones osqueryd passes.
++#[derive(Debug, Parser)]
++#[command(name = "grdr-osquery", version)]
++struct Cli {
++    /// osqueryd's extension socket, or named pipe on Windows.
++    #[arg(long)]
++    socket: Option<String>,
++    /// Seconds to wait for osqueryd to accept the registration.
++    #[arg(long)]
++    timeout: Option<u64>,
++    /// Seconds between checks that osqueryd is still running.
++    #[arg(long)]
++    interval: Option<u64>,
++    #[arg(long)]
++    verbose: bool,
++    /// The Guardrails install to read: detected when left out.
++    #[arg(long, value_enum)]
++    profile: Option<CliProfile>,
++    /// A daemon endpoint to use instead of the install's own (user profile only).
++    #[arg(long)]
++    daemon_endpoint: Option<String>,
++    /// Print the tables and columns this extension serves, then exit.
++    #[arg(long)]
++    tables: bool,
++}
++
++fn main() -> ExitCode {
++    let cli = Cli::parse();
++    match execute(cli) {
++        Ok(()) => ExitCode::SUCCESS,
++        Err(err) => {
++            eprintln!("{err}");
++            ExitCode::FAILURE
++        }
++    }
++}
++
++fn execute(cli: Cli) -> Result<(), OsqueryError> {
++    if cli.tables {
++        print!("{}", catalogue_text()?);
++        return Ok(());
++    }
++    let (socket, timeout, interval) = osquery_defaults()?;
++    let options = Options {
++        socket: cli.socket.unwrap_or(socket),
++        timeout: cli.timeout.map_or(timeout, Duration::from_secs),
++        interval: cli.interval.map_or(interval, Duration::from_secs),
++        verbose: cli.verbose,
++    };
++    if options.interval.is_zero() {
++        return Err(OsqueryError::Usage(
++            "--interval must be at least one second".to_owned(),
++        ));
++    }
++    let profile = cli.profile.map(|choice| match choice {
++        CliProfile::User => Profile::User,
++        CliProfile::Protected => Profile::Protected,
++    });
++    run(&options, DaemonClient::new(profile, cli.daemon_endpoint))
++}
+diff --git a/programs/grdr-osquery/src/manager.rs b/programs/grdr-osquery/src/manager.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea36ae0ce93a4f8826dbf0bd17f93ec0bee5f9b5
+--- /dev/null
++++ b/programs/grdr-osquery/src/manager.rs
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The extension's calls to the osquery manager: register the tables, ask that it is still
++//! there, and leave.
++
++use std::io::Write;
++
++use grdr_wire::limits::embedded_limits;
++
++use crate::error::OsqueryError;
++use crate::protocol::{
++    ExtensionInfo, Status, StatusCode, TableRoute, encode_deregister, encode_ping, encode_register,
++    read_status_reply,
++};
++use crate::tables::Catalogue;
++use crate::thrift::Reader;
++use crate::transport::connect;
++
++const METHOD_PING: &str = "ping";
++const METHOD_REGISTER: &str = "registerExtension";
++const METHOD_DEREGISTER: &str = "deregisterExtension";
++const SEQUENCE: i32 = 0;
++
++pub(crate) struct Manager {
++    endpoint: String,
++}
++
++impl Manager {
++    pub(crate) fn new(endpoint: String) -> Self {
++        Self { endpoint }
++    }
++
++    /// Registers every declared table and returns the id osquery gives the extension.
++    pub(crate) fn register(&self, catalogue: &Catalogue) -> Result<i64, OsqueryError> {
++        let routes: Vec<_> = catalogue
++            .tables()
++            .iter()
++            .map(|table| (table.name.as_str(), table.routes()))
++            .collect();
++        let tables: Vec<TableRoute<'_>> = routes
++            .iter()
++            .map(|(name, columns)| TableRoute { name, columns })
++            .collect();
++        let version = catalogue.osquery.min_sdk_version.as_str();
++        let info = ExtensionInfo {
++            name: env!("CARGO_PKG_NAME"),
++            version: env!("CARGO_PKG_VERSION"),
++            sdk_version: version,
++            min_sdk_version: version,
++        };
++        let request = encode_register(SEQUENCE, &info, &tables)?;
++        let status = self.call(&request, METHOD_REGISTER)?;
++        Ok(status.uuid)
++    }
++
++    pub(crate) fn ping(&self) -> Result<(), OsqueryError> {
++        self.call(&encode_ping(SEQUENCE)?, METHOD_PING).map(|_| ())
++    }
++
++    pub(crate) fn deregister(&self, uuid: i64) -> Result<(), OsqueryError> {
++        self.call(&encode_deregister(SEQUENCE, uuid)?, METHOD_DEREGISTER)
++            .map(|_| ())
++    }
++
++    fn call(&self, request: &[u8], method: &str) -> Result<Status, OsqueryError> {
++        let budget = embedded_limits()
++            .map_err(|err| OsqueryError::Transport(err.to_string()))?
++            .max_frame_bytes;
++        let mut stream = connect(&self.endpoint)?;
++        stream
++            .write_all(request)
++            .and_then(|()| stream.flush())
++            .map_err(|err| OsqueryError::transport(&err))?;
++        let status = read_status_reply(&mut Reader::new(&mut stream, budget), method)?;
++        if status.code == StatusCode::Success {
++            Ok(status)
++        } else {
++            Err(OsqueryError::Registration(status.message))
++        }
++    }
++}
+diff --git a/programs/grdr-osquery/src/protocol.rs b/programs/grdr-osquery/src/protocol.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..279de089195256dd7a3ee7ae6f21765278f48c15
+--- /dev/null
++++ b/programs/grdr-osquery/src/protocol.rs
+@@ -0,0 +1,320 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The messages of osquery's extension interface (`osquery.thrift`): what an extension answers
++//! as a server and what it asks the osquery manager as a client.
++
++use std::collections::BTreeMap;
++use std::io::Read;
++
++use crate::error::OsqueryError;
++use crate::thrift::{MessageHeader, MessageType, Reader, Ttype, Writer};
++
++pub(crate) type Row = BTreeMap<String, String>;
++
++pub(crate) const REGISTRY_TABLE: &str = "table";
++const METHOD_PING: &str = "ping";
++const METHOD_CALL: &str = "call";
++const METHOD_SHUTDOWN: &str = "shutdown";
++const METHOD_REGISTER: &str = "registerExtension";
++const METHOD_DEREGISTER: &str = "deregisterExtension";
++const UNKNOWN_METHOD: i32 = 1;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum StatusCode {
++    Success,
++    Failed,
++    Fatal,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) struct Status {
++    pub(crate) code: StatusCode,
++    pub(crate) message: String,
++    pub(crate) uuid: i64,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) struct Response {
++    pub(crate) status: Status,
++    pub(crate) rows: Vec<Row>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) struct CallArgs {
++    pub(crate) registry: String,
++    pub(crate) item: String,
++    pub(crate) request: BTreeMap<String, String>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) enum Request {
++    Ping,
++    Call(CallArgs),
++    Shutdown,
++    Unknown,
++}
++
++pub(crate) enum Reply {
++    Status(Status),
++    Response(Response),
++    Void,
++}
++
++pub(crate) struct ExtensionInfo<'a> {
++    pub(crate) name: &'a str,
++    pub(crate) version: &'a str,
++    pub(crate) sdk_version: &'a str,
++    pub(crate) min_sdk_version: &'a str,
++}
++
++pub(crate) struct TableRoute<'a> {
++    pub(crate) name: &'a str,
++    pub(crate) columns: &'a [Row],
++}
++
++impl StatusCode {
++    const fn to_wire(self) -> i32 {
++        match self {
++            Self::Success => 0,
++            Self::Failed => 1,
++            Self::Fatal => 2,
++        }
++    }
++
++    fn from_wire(code: i32) -> Self {
++        match code {
++            0 => Self::Success,
++            1 => Self::Failed,
++            _ => Self::Fatal,
++        }
++    }
++}
++
++impl Status {
++    pub(crate) fn ok(uuid: i64) -> Self {
++        Self {
++            code: StatusCode::Success,
++            message: "OK".to_owned(),
++            uuid,
++        }
++    }
++
++    pub(crate) fn failed(message: impl Into<String>, uuid: i64) -> Self {
++        Self {
++            code: StatusCode::Failed,
++            message: message.into(),
++            uuid,
++        }
++    }
++}
++
++/// The next request an osquery manager sends this extension, or `None` once it hangs up.
++pub(crate) fn read_request<R: Read>(
++    reader: &mut Reader<R>,
++) -> Result<Option<(MessageHeader, Request)>, OsqueryError> {
++    let Some(header) = reader.message_header()? else {
++        return Ok(None);
++    };
++    if !matches!(header.kind, MessageType::Call | MessageType::Oneway) {
++        return Err(OsqueryError::protocol("expected a call"));
++    }
++    let request = match header.name.as_str() {
++        METHOD_PING => {
++            reader.skip(Ttype::Struct)?;
++            Request::Ping
++        }
++        METHOD_SHUTDOWN => {
++            reader.skip(Ttype::Struct)?;
++            Request::Shutdown
++        }
++        METHOD_CALL => Request::Call(read_call_args(reader)?),
++        _ => {
++            reader.skip(Ttype::Struct)?;
++            Request::Unknown
++        }
++    };
++    Ok(Some((header, request)))
++}
++
++fn read_call_args<R: Read>(reader: &mut Reader<R>) -> Result<CallArgs, OsqueryError> {
++    let mut args = CallArgs {
++        registry: String::new(),
++        item: String::new(),
++        request: BTreeMap::new(),
++    };
++    while let Some((id, ty)) = reader.field_header()? {
++        match (id, ty) {
++            (1, Ttype::String) => args.registry = reader.string()?,
++            (2, Ttype::String) => args.item = reader.string()?,
++            (3, Ttype::Map) => args.request = reader.string_map()?,
++            _ => reader.skip(ty)?,
++        }
++    }
++    Ok(args)
++}
++
++pub(crate) fn encode_reply(
++    method: &str,
++    sequence: i32,
++    reply: &Reply,
++) -> Result<Vec<u8>, OsqueryError> {
++    let mut out = Writer::message(&MessageHeader {
++        name: method.to_owned(),
++        kind: MessageType::Reply,
++        sequence,
++    })?;
++    match reply {
++        Reply::Status(status) => {
++            out.field(Ttype::Struct, 0);
++            write_status(&mut out, status)?;
++        }
++        Reply::Response(response) => {
++            out.field(Ttype::Struct, 0);
++            out.field(Ttype::Struct, 1);
++            write_status(&mut out, &response.status)?;
++            out.field(Ttype::List, 2);
++            out.list(Ttype::Map, response.rows.len())?;
++            for row in &response.rows {
++                out.string_map(row)?;
++            }
++            out.stop();
++        }
++        Reply::Void => {}
++    }
++    out.stop();
++    Ok(out.finish())
++}
++
++pub(crate) fn encode_unknown_method(method: &str, sequence: i32) -> Result<Vec<u8>, OsqueryError> {
++    let mut out = Writer::message(&MessageHeader {
++        name: method.to_owned(),
++        kind: MessageType::Exception,
++        sequence,
++    })?;
++    out.field(Ttype::String, 1);
++    out.string(&format!("unknown method {method}"))?;
++    out.field(Ttype::I32, 2);
++    out.i32(UNKNOWN_METHOD);
++    out.stop();
++    Ok(out.finish())
++}
++
++pub(crate) fn encode_ping(sequence: i32) -> Result<Vec<u8>, OsqueryError> {
++    encode_call(METHOD_PING, sequence, |_| Ok(()))
++}
++
++pub(crate) fn encode_deregister(sequence: i32, uuid: i64) -> Result<Vec<u8>, OsqueryError> {
++    encode_call(METHOD_DEREGISTER, sequence, |out| {
++        out.field(Ttype::I64, 1);
++        out.i64(uuid);
++        Ok(())
++    })
++}
++
++pub(crate) fn encode_register(
++    sequence: i32,
++    info: &ExtensionInfo<'_>,
++    tables: &[TableRoute<'_>],
++) -> Result<Vec<u8>, OsqueryError> {
++    encode_call(METHOD_REGISTER, sequence, |out| {
++        out.field(Ttype::Struct, 1);
++        for (id, value) in [
++            (1, info.name),
++            (2, info.version),
++            (3, info.sdk_version),
++            (4, info.min_sdk_version),
++        ] {
++            out.field(Ttype::String, id);
++            out.string(value)?;
++        }
++        out.stop();
++        out.field(Ttype::Map, 2);
++        out.map(Ttype::String, Ttype::Map, 1)?;
++        out.string(REGISTRY_TABLE)?;
++        out.map(Ttype::String, Ttype::List, tables.len())?;
++        for table in tables {
++            out.string(table.name)?;
++            out.list(Ttype::Map, table.columns.len())?;
++            for column in table.columns {
++                out.string_map(column)?;
++            }
++        }
++        Ok(())
++    })
++}
++
++fn encode_call(
++    method: &str,
++    sequence: i32,
++    arguments: impl FnOnce(&mut Writer) -> Result<(), OsqueryError>,
++) -> Result<Vec<u8>, OsqueryError> {
++    let mut out = Writer::message(&MessageHeader {
++        name: method.to_owned(),
++        kind: MessageType::Call,
++        sequence,
++    })?;
++    arguments(&mut out)?;
++    out.stop();
++    Ok(out.finish())
++}
++
++/// The status in the reply to `method`, from an osquery manager.
++pub(crate) fn read_status_reply<R: Read>(
++    reader: &mut Reader<R>,
++    method: &str,
++) -> Result<Status, OsqueryError> {
++    let header = reader
++        .message_header()?
++        .ok_or_else(|| OsqueryError::protocol("the manager closed without replying"))?;
++    if header.kind == MessageType::Exception {
++        return Err(OsqueryError::Registration(read_exception(reader)?));
++    }
++    if header.kind != MessageType::Reply || header.name != method {
++        return Err(OsqueryError::protocol("unexpected reply"));
++    }
++    let mut status = None;
++    while let Some((id, ty)) = reader.field_header()? {
++        match (id, ty) {
++            (0, Ttype::Struct) => status = Some(read_status(reader)?),
++            _ => reader.skip(ty)?,
++        }
++    }
++    status.ok_or_else(|| OsqueryError::protocol("reply holds no status"))
++}
++
++fn read_exception<R: Read>(reader: &mut Reader<R>) -> Result<String, OsqueryError> {
++    let mut message = String::new();
++    while let Some((id, ty)) = reader.field_header()? {
++        match (id, ty) {
++            (1, Ttype::String) => message = reader.string()?,
++            _ => reader.skip(ty)?,
++        }
++    }
++    Ok(message)
++}
++
++fn read_status<R: Read>(reader: &mut Reader<R>) -> Result<Status, OsqueryError> {
++    let mut status = Status::failed(String::new(), 0);
++    while let Some((id, ty)) = reader.field_header()? {
++        match (id, ty) {
++            (1, Ttype::I32) => status.code = StatusCode::from_wire(reader.i32()?),
++            (2, Ttype::String) => status.message = reader.string()?,
++            (3, Ttype::I64) => status.uuid = reader.i64()?,
++            _ => reader.skip(ty)?,
++        }
++    }
++    Ok(status)
++}
++
++fn write_status(out: &mut Writer, status: &Status) -> Result<(), OsqueryError> {
++    out.field(Ttype::I32, 1);
++    out.i32(status.code.to_wire());
++    out.field(Ttype::String, 2);
++    out.string(&status.message)?;
++    out.field(Ttype::I64, 3);
++    out.i64(status.uuid);
++    out.stop();
++    Ok(())
++}
+diff --git a/programs/grdr-osquery/src/service.rs b/programs/grdr-osquery/src/service.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2b5403b242659dcac1f283542211a7eeeda0a418
+--- /dev/null
++++ b/programs/grdr-osquery/src/service.rs
+@@ -0,0 +1,106 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The extension's life beside osqueryd: register, serve, and stop when osquery asks or goes
++//! away.
++
++use std::sync::mpsc::{RecvTimeoutError, channel};
++use std::time::{Duration, Instant};
++
++use crate::daemon::InventorySource;
++use crate::error::OsqueryError;
++use crate::extension::Extension;
++use crate::manager::Manager;
++use crate::tables::Catalogue;
++use crate::transport::Listener;
++
++pub struct Options {
++    /// The osquery manager's socket, or named pipe on Windows.
++    pub socket: String,
++    /// How long to wait for the manager to accept the registration.
++    pub timeout: Duration,
++    /// How often the manager is asked whether it is still there.
++    pub interval: Duration,
++    pub verbose: bool,
++}
++
++pub fn catalogue_text() -> Result<String, OsqueryError> {
++    Ok(Catalogue::embedded()?.describe())
++}
++
++/// The osquery socket and timings osquery documents, for options the caller leaves out.
++pub fn osquery_defaults() -> Result<(String, Duration, Duration), OsqueryError> {
++    let defaults = Catalogue::embedded()?.osquery;
++    let socket = if cfg!(windows) {
++        defaults.socket_windows
++    } else {
++        defaults.socket_unix
++    };
++    Ok((
++        socket,
++        Duration::from_secs(defaults.default_timeout_s),
++        Duration::from_secs(defaults.default_interval_s),
++    ))
++}
++
++/// Registers the tables and serves them until osquery sends `shutdown` or stops answering.
++pub fn run<S: InventorySource>(options: &Options, source: S) -> Result<(), OsqueryError> {
++    let catalogue = Catalogue::embedded()?;
++    let manager = Manager::new(options.socket.clone());
++    let uuid = register_within(&manager, &catalogue, options.timeout, options.interval)?;
++    if options.verbose {
++        eprintln!("registered with osquery as extension {uuid}");
++    }
++    let extension = Extension::new(catalogue, source, uuid);
++    let outcome = serve_registered(&manager, &extension, options);
++    if let Err(err) = manager.deregister(uuid)
++        && options.verbose
++    {
++        eprintln!("{err}");
++    }
++    outcome
++}
++
++fn serve_registered<S: InventorySource>(
++    manager: &Manager,
++    extension: &Extension<S>,
++    options: &Options,
++) -> Result<(), OsqueryError> {
++    let listener = Listener::bind(&format!("{}.{}", options.socket, extension.uuid()))?;
++    let interval = options.interval;
++    std::thread::scope(|scope| {
++        let (done, finished) = channel::<()>();
++        let server = scope.spawn(move || {
++            let _done = done;
++            extension.serve(listener, interval)
++        });
++        while let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(interval) {
++            if let Err(err) = manager.ping() {
++                eprintln!("{err}");
++                extension.request_stop();
++            }
++        }
++        server.join().unwrap_or_else(|_| {
++            Err(OsqueryError::Transport(
++                "the server thread failed".to_owned(),
++            ))
++        })
++    })
++}
++
++fn register_within(
++    manager: &Manager,
++    catalogue: &Catalogue,
++    timeout: Duration,
++    interval: Duration,
++) -> Result<i64, OsqueryError> {
++    let started = Instant::now();
++    loop {
++        match manager.register(catalogue) {
++            Ok(uuid) => return Ok(uuid),
++            Err(err) if started.elapsed() >= timeout => return Err(err),
++            Err(_) => std::thread::sleep(interval),
++        }
++    }
++}
+diff --git a/programs/grdr-osquery/src/tables.rs b/programs/grdr-osquery/src/tables.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..127eba031b978af63f876ccf9f0eb62e3f6e534b
+--- /dev/null
++++ b/programs/grdr-osquery/src/tables.rs
+@@ -0,0 +1,358 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The tables this extension serves, declared in `extension.toml` and turned into osquery rows
++//! from the daemon's `Status` reply. A table or column is a line of data, not code.
++
++use std::collections::BTreeSet;
++use std::str::FromStr;
++
++use jiff::Timestamp;
++use serde::Deserialize;
++use serde_json::Value;
++
++use crate::error::OsqueryError;
++use crate::protocol::Row;
++
++const DECLARATIONS: &str = include_str!("../extension.toml");
++const COLUMN_ROUTE: &str = "column";
++const COLUMN_NO_OPTIONS: &str = "0";
++
++#[derive(Debug, Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Declarations {
++    osquery: OsqueryDefaults,
++    table: Vec<Table>,
++}
++
++#[derive(Debug, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub(crate) struct OsqueryDefaults {
++    pub(crate) socket_unix: String,
++    pub(crate) socket_windows: String,
++    pub(crate) min_sdk_version: String,
++    pub(crate) default_timeout_s: u64,
++    pub(crate) default_interval_s: u64,
++}
++
++#[derive(Debug, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub(crate) struct Table {
++    pub(crate) name: String,
++    source: String,
++    description: String,
++    #[serde(rename = "column")]
++    columns: Vec<Column>,
++}
++
++#[derive(Debug, Deserialize)]
++#[serde(deny_unknown_fields)]
++struct Column {
++    name: String,
++    #[serde(rename = "type")]
++    ty: ColumnType,
++    field: String,
++    #[serde(default)]
++    format: Format,
++    description: String,
++}
++
++#[derive(Clone, Copy, Debug, Deserialize)]
++#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
++enum ColumnType {
++    Text,
++    Integer,
++    Bigint,
++}
++
++#[derive(Clone, Copy, Debug, Default, Deserialize)]
++#[serde(rename_all = "snake_case")]
++enum Format {
++    #[default]
++    Plain,
++    Rfc3339Unix,
++}
++
++#[derive(Debug)]
++pub(crate) struct Catalogue {
++    pub(crate) osquery: OsqueryDefaults,
++    tables: Vec<Table>,
++}
++
++impl ColumnType {
++    const fn osquery_name(self) -> &'static str {
++        match self {
++            Self::Text => "TEXT",
++            Self::Integer => "INTEGER",
++            Self::Bigint => "BIGINT",
++        }
++    }
++}
++
++impl Catalogue {
++    pub(crate) fn embedded() -> Result<Self, OsqueryError> {
++        Self::parse(DECLARATIONS)
++    }
++
++    fn parse(text: &str) -> Result<Self, OsqueryError> {
++        let declarations: Declarations =
++            toml::from_str(text).map_err(|err| OsqueryError::Tables(err.to_string()))?;
++        let catalogue = Self {
++            osquery: declarations.osquery,
++            tables: declarations.table,
++        };
++        catalogue.validate()?;
++        Ok(catalogue)
++    }
++
++    pub(crate) fn tables(&self) -> &[Table] {
++        &self.tables
++    }
++
++    pub(crate) fn table(&self, name: &str) -> Option<&Table> {
++        self.tables.iter().find(|table| table.name == name)
++    }
++
++    /// The schema as text, for an operator to read before writing a query.
++    pub(crate) fn describe(&self) -> String {
++        let mut text = String::new();
++        for table in &self.tables {
++            text.push_str(&format!("{}: {}\n", table.name, table.description));
++            for column in &table.columns {
++                text.push_str(&format!(
++                    "  {} {}: {}\n",
++                    column.name,
++                    column.ty.osquery_name(),
++                    column.description
++                ));
++            }
++        }
++        text
++    }
++
++    fn validate(&self) -> Result<(), OsqueryError> {
++        if self.tables.is_empty() {
++            return Err(OsqueryError::Tables("no table is declared".to_owned()));
++        }
++        let mut names = BTreeSet::new();
++        for table in &self.tables {
++            check_identifier(&table.name)?;
++            check_path(&table.source)?;
++            if !names.insert(table.name.as_str()) || table.columns.is_empty() {
++                return Err(OsqueryError::Tables(format!(
++                    "table {} is repeated or has no column",
++                    table.name
++                )));
++            }
++            let mut columns = BTreeSet::new();
++            for column in &table.columns {
++                check_identifier(&column.name)?;
++                check_path(&column.field)?;
++                if !columns.insert(column.name.as_str()) {
++                    return Err(OsqueryError::Tables(format!(
++                        "column {} of {} is repeated",
++                        column.name, table.name
++                    )));
++                }
++            }
++        }
++        Ok(())
++    }
++}
++
++impl Table {
++    /// The column definitions osquery learns the table's schema from.
++    pub(crate) fn routes(&self) -> Vec<Row> {
++        self.columns
++            .iter()
++            .map(|column| {
++                Row::from([
++                    ("id".to_owned(), COLUMN_ROUTE.to_owned()),
++                    ("name".to_owned(), column.name.clone()),
++                    ("type".to_owned(), column.ty.osquery_name().to_owned()),
++                    ("op".to_owned(), COLUMN_NO_OPTIONS.to_owned()),
++                ])
++            })
++            .collect()
++    }
++
++    /// One row per element of the table's source list in `status`. A missing source is an empty
++    /// table; a column whose field is absent or null is left out, which osquery reads as NULL.
++    pub(crate) fn rows(&self, status: &Value) -> Result<Vec<Row>, OsqueryError> {
++        let Some(source) = lookup(status, &self.source) else {
++            return Ok(Vec::new());
++        };
++        let Some(items) = source.as_array() else {
++            return Err(self.shape_error("is not a list"));
++        };
++        items.iter().map(|item| self.row(item)).collect()
++    }
++
++    fn row(&self, item: &Value) -> Result<Row, OsqueryError> {
++        if !item.is_object() {
++            return Err(self.shape_error("holds an entry that is not an object"));
++        }
++        let mut row = Row::new();
++        for column in &self.columns {
++            let Some(value) = lookup(item, &column.field) else {
++                continue;
++            };
++            if let Some(cell) = cell(value, column.format)
++                .map_err(|reason| self.shape_error(&format!("column {}: {reason}", column.name)))?
++            {
++                row.insert(column.name.clone(), cell);
++            }
++        }
++        Ok(row)
++    }
++
++    fn shape_error(&self, detail: &str) -> OsqueryError {
++        OsqueryError::Daemon(format!("the status reply for {} {detail}", self.name))
++    }
++}
++
++fn lookup<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
++    path.split('.')
++        .try_fold(value, |current, key| current.get(key))
++}
++
++fn cell(value: &Value, format: Format) -> Result<Option<String>, String> {
++    Ok(match value {
++        Value::Null => None,
++        Value::Bool(flag) => Some(if *flag { "1" } else { "0" }.to_owned()),
++        Value::Number(number) => Some(number.to_string()),
++        Value::String(text) => Some(match format {
++            Format::Plain => text.clone(),
++            Format::Rfc3339Unix => Timestamp::from_str(text)
++                .map_err(|err| err.to_string())?
++                .as_second()
++                .to_string(),
++        }),
++        Value::Array(items) => {
++            let parts = items
++                .iter()
++                .map(|item| match item {
++                    Value::String(text) => Ok(text.clone()),
++                    Value::Number(number) => Ok(number.to_string()),
++                    _ => Err("a list holds more than text and numbers".to_owned()),
++                })
++                .collect::<Result<Vec<_>, _>>()?;
++            Some(parts.join(","))
++        }
++        Value::Object(_) => return Err("an object is not a value".to_owned()),
++    })
++}
++
++fn check_identifier(name: &str) -> Result<(), OsqueryError> {
++    let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
++        && name
++            .chars()
++            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
++    if valid {
++        Ok(())
++    } else {
++        Err(OsqueryError::Tables(format!(
++            "{name} is not a lower-case identifier"
++        )))
++    }
++}
++
++fn check_path(path: &str) -> Result<(), OsqueryError> {
++    if path.split('.').all(|key| !key.is_empty()) {
++        Ok(())
++    } else {
++        Err(OsqueryError::Tables(format!("{path} is not a dotted path")))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    #![allow(clippy::expect_used, clippy::indexing_slicing)]
++
++    use serde_json::json;
++
++    use super::*;
++
++    const HEADER: &str = r#"
++[osquery]
++socket_unix = "/s"
++socket_windows = 'p'
++min_sdk_version = "0.0.0"
++default_timeout_s = 3
++default_interval_s = 3
++"#;
++
++    fn with_table(table: &str) -> String {
++        format!("{HEADER}{table}")
++    }
++
++    const ONE_TABLE: &str = r#"
++[[table]]
++name = "things"
++source = "list"
++description = "d"
++
++[[table.column]]
++name = "id"
++type = "BIGINT"
++field = "n"
++description = "d"
++
++[[table.column]]
++name = "seen"
++type = "BIGINT"
++field = "at"
++format = "rfc3339_unix"
++description = "d"
++"#;
++
++    #[test]
++    fn the_embedded_declarations_are_valid_and_name_the_three_tables() {
++        let catalogue = Catalogue::embedded().expect("embedded declarations");
++        let names: Vec<&str> = catalogue.tables().iter().map(|t| t.name.as_str()).collect();
++        assert_eq!(names, ["ai_agents", "mcp_servers", "agent_sessions"]);
++        assert!(catalogue.describe().contains("agent_sessions"));
++    }
++
++    #[test]
++    fn rows_follow_the_declared_columns_and_leave_out_missing_values() {
++        let catalogue = Catalogue::parse(&with_table(ONE_TABLE)).expect("parse");
++        let table = catalogue.table("things").expect("table");
++        let status = json!({"list": [{"n": 5, "at": "1970-01-01T00:01:40Z"}, {"n": null}]});
++        let rows = table.rows(&status).expect("rows");
++        assert_eq!(rows[0].get("id").map(String::as_str), Some("5"));
++        assert_eq!(rows[0].get("seen").map(String::as_str), Some("100"));
++        assert!(rows[1].is_empty());
++        assert!(table.rows(&json!({})).expect("missing source").is_empty());
++    }
++
++    #[test]
++    fn a_source_that_is_not_a_list_or_a_malformed_time_is_an_error() {
++        let catalogue = Catalogue::parse(&with_table(ONE_TABLE)).expect("parse");
++        let table = catalogue.table("things").expect("table");
++        assert!(table.rows(&json!({"list": {"n": 1}})).is_err());
++        assert!(table.rows(&json!({"list": [1]})).is_err());
++        assert!(table.rows(&json!({"list": [{"at": "yesterday"}]})).is_err());
++        assert!(table.rows(&json!({"list": [{"n": {"deep": 1}}]})).is_err());
++    }
++
++    #[test]
++    fn invalid_declarations_are_refused() {
++        let repeated_table = format!("{ONE_TABLE}{ONE_TABLE}");
++        let repeated_column = ONE_TABLE.replace("name = \"seen\"", "name = \"id\"");
++        let bad_name = ONE_TABLE.replace("name = \"things\"", "name = \"Things\"");
++        let bad_path = ONE_TABLE.replace("field = \"n\"", "field = \"a..b\"");
++        let unknown_key = ONE_TABLE.replace("source = \"list\"", "source = \"list\"\nwhat = 1");
++        for broken in [
++            repeated_table,
++            repeated_column,
++            bad_name,
++            bad_path,
++            unknown_key,
++        ] {
++            assert!(Catalogue::parse(&with_table(&broken)).is_err(), "{broken}");
++        }
++        assert!(Catalogue::parse(HEADER).is_err());
++    }
++}
+diff --git a/programs/grdr-osquery/src/thrift.rs b/programs/grdr-osquery/src/thrift.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..59c2213b6eb4c5a981aea75f5edfc2c209243a6f
+--- /dev/null
++++ b/programs/grdr-osquery/src/thrift.rs
+@@ -0,0 +1,116 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The Thrift strict binary protocol, as far as osquery's extension interface needs it. The
++//! reader works on a byte budget, so a peer cannot make it allocate or loop past the message
++//! cap, and skips unknown fields without recursion.
++
++mod reader;
++mod writer;
++
++pub(crate) use reader::Reader;
++pub(crate) use writer::Writer;
++
++use crate::error::OsqueryError;
++
++const VERSION_1: u32 = 0x8001_0000;
++const VERSION_MASK: u32 = 0xffff_0000;
++const MESSAGE_TYPE_MASK: u32 = 0x0000_00ff;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Ttype {
++    Stop,
++    Bool,
++    Byte,
++    Double,
++    I16,
++    I32,
++    I64,
++    String,
++    Struct,
++    Map,
++    Set,
++    List,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum MessageType {
++    Call,
++    Reply,
++    Exception,
++    Oneway,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) struct MessageHeader {
++    pub(crate) name: String,
++    pub(crate) kind: MessageType,
++    pub(crate) sequence: i32,
++}
++
++impl Ttype {
++    fn from_wire(byte: u8) -> Result<Self, OsqueryError> {
++        Ok(match byte {
++            0 => Self::Stop,
++            2 => Self::Bool,
++            3 => Self::Byte,
++            4 => Self::Double,
++            6 => Self::I16,
++            8 => Self::I32,
++            10 => Self::I64,
++            11 => Self::String,
++            12 => Self::Struct,
++            13 => Self::Map,
++            14 => Self::Set,
++            15 => Self::List,
++            other => {
++                return Err(OsqueryError::protocol(format!(
++                    "unknown field type {other}"
++                )));
++            }
++        })
++    }
++
++    const fn to_wire(self) -> u8 {
++        match self {
++            Self::Stop => 0,
++            Self::Bool => 2,
++            Self::Byte => 3,
++            Self::Double => 4,
++            Self::I16 => 6,
++            Self::I32 => 8,
++            Self::I64 => 10,
++            Self::String => 11,
++            Self::Struct => 12,
++            Self::Map => 13,
++            Self::Set => 14,
++            Self::List => 15,
++        }
++    }
++}
++
++impl MessageType {
++    fn from_wire(bits: u32) -> Result<Self, OsqueryError> {
++        Ok(match bits {
++            1 => Self::Call,
++            2 => Self::Reply,
++            3 => Self::Exception,
++            4 => Self::Oneway,
++            other => {
++                return Err(OsqueryError::protocol(format!(
++                    "unknown message type {other}"
++                )));
++            }
++        })
++    }
++
++    const fn to_wire(self) -> u32 {
++        match self {
++            Self::Call => 1,
++            Self::Reply => 2,
++            Self::Exception => 3,
++            Self::Oneway => 4,
++        }
++    }
++}
+diff --git a/programs/grdr-osquery/src/thrift/reader.rs b/programs/grdr-osquery/src/thrift/reader.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..73612e620969aa4b5b39a804d9b3066eb9cbdb4a
+--- /dev/null
++++ b/programs/grdr-osquery/src/thrift/reader.rs
+@@ -0,0 +1,233 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++use std::collections::BTreeMap;
++use std::io::{ErrorKind, Read};
++
++use super::{MESSAGE_TYPE_MASK, MessageHeader, MessageType, Ttype, VERSION_1, VERSION_MASK};
++use crate::error::OsqueryError;
++
++/// Reads one message at a time from a byte stream. Every message may use at most `budget`
++/// bytes, counted as it is read.
++pub(crate) struct Reader<R> {
++    source: R,
++    budget: usize,
++    left: usize,
++}
++
++enum Pending {
++    Value(Ttype),
++    StructFields,
++    Repeat {
++        ty: Ttype,
++        count: usize,
++    },
++    Pairs {
++        key: Ttype,
++        value: Ttype,
++        count: usize,
++    },
++}
++
++impl<R: Read> Reader<R> {
++    pub(crate) fn new(source: R, budget: usize) -> Self {
++        Self {
++            source,
++            budget,
++            left: budget,
++        }
++    }
++
++    /// The header of the next message, or `None` when the peer closed or sent nothing in time.
++    pub(crate) fn message_header(&mut self) -> Result<Option<MessageHeader>, OsqueryError> {
++        self.left = self.budget;
++        let mut first = [0u8; 1];
++        loop {
++            match self.source.read(&mut first) {
++                Ok(0) => return Ok(None),
++                Ok(_) => break,
++                Err(err) if err.kind() == ErrorKind::Interrupted => {}
++                Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
++                    return Ok(None);
++                }
++                Err(err) => return Err(OsqueryError::transport(&err)),
++            }
++        }
++        self.charge(1)?;
++        let mut rest = [0u8; 3];
++        self.fill(&mut rest)?;
++        let word = u32::from_be_bytes([first[0], rest[0], rest[1], rest[2]]);
++        if word & VERSION_MASK != VERSION_1 {
++            return Err(OsqueryError::protocol(
++                "not a strict binary protocol message",
++            ));
++        }
++        let kind = MessageType::from_wire(word & MESSAGE_TYPE_MASK)?;
++        let name = self.string()?;
++        let sequence = self.i32()?;
++        Ok(Some(MessageHeader {
++            name,
++            kind,
++            sequence,
++        }))
++    }
++
++    /// The next field of the struct being read, or `None` at its end.
++    pub(crate) fn field_header(&mut self) -> Result<Option<(i16, Ttype)>, OsqueryError> {
++        let [byte] = self.array::<1>()?;
++        let ty = Ttype::from_wire(byte)?;
++        if ty == Ttype::Stop {
++            return Ok(None);
++        }
++        Ok(Some((self.i16()?, ty)))
++    }
++
++    pub(crate) fn list_header(&mut self) -> Result<(Ttype, usize), OsqueryError> {
++        let [byte] = self.array::<1>()?;
++        let count = self.count()?;
++        Ok((Ttype::from_wire(byte)?, count))
++    }
++
++    pub(crate) fn map_header(&mut self) -> Result<(Ttype, Ttype, usize), OsqueryError> {
++        let [key, value] = self.array::<2>()?;
++        let count = self.count()?;
++        Ok((Ttype::from_wire(key)?, Ttype::from_wire(value)?, count))
++    }
++
++    pub(crate) fn i16(&mut self) -> Result<i16, OsqueryError> {
++        Ok(i16::from_be_bytes(self.array()?))
++    }
++
++    pub(crate) fn i32(&mut self) -> Result<i32, OsqueryError> {
++        Ok(i32::from_be_bytes(self.array()?))
++    }
++
++    pub(crate) fn i64(&mut self) -> Result<i64, OsqueryError> {
++        Ok(i64::from_be_bytes(self.array()?))
++    }
++
++    pub(crate) fn string(&mut self) -> Result<String, OsqueryError> {
++        let len = self.count()?;
++        let mut bytes = vec![0u8; len];
++        self.fill(&mut bytes)?;
++        String::from_utf8(bytes).map_err(|_| OsqueryError::protocol("string is not UTF-8"))
++    }
++
++    pub(crate) fn string_map(&mut self) -> Result<BTreeMap<String, String>, OsqueryError> {
++        let (key, value, count) = self.map_header()?;
++        if count > 0 && (key, value) != (Ttype::String, Ttype::String) {
++            return Err(OsqueryError::protocol("expected a map of strings"));
++        }
++        let mut map = BTreeMap::new();
++        for _ in 0..count {
++            let name = self.string()?;
++            map.insert(name, self.string()?);
++        }
++        Ok(map)
++    }
++
++    /// Reads past a value of any type without recursing, so nesting costs heap, not stack.
++    pub(crate) fn skip(&mut self, ty: Ttype) -> Result<(), OsqueryError> {
++        let mut pending = vec![Pending::Value(ty)];
++        while let Some(step) = pending.pop() {
++            match step {
++                Pending::Value(ty) => self.skip_value(ty, &mut pending)?,
++                Pending::StructFields => {
++                    if let Some((_, ty)) = self.field_header()? {
++                        pending.push(Pending::StructFields);
++                        pending.push(Pending::Value(ty));
++                    }
++                }
++                Pending::Repeat { ty, count } => {
++                    if let Some(remaining) = count.checked_sub(1) {
++                        pending.push(Pending::Repeat {
++                            ty,
++                            count: remaining,
++                        });
++                        pending.push(Pending::Value(ty));
++                    }
++                }
++                Pending::Pairs { key, value, count } => {
++                    if let Some(remaining) = count.checked_sub(1) {
++                        pending.push(Pending::Pairs {
++                            key,
++                            value,
++                            count: remaining,
++                        });
++                        pending.push(Pending::Value(value));
++                        pending.push(Pending::Value(key));
++                    }
++                }
++            }
++        }
++        Ok(())
++    }
++
++    fn skip_value(&mut self, ty: Ttype, pending: &mut Vec<Pending>) -> Result<(), OsqueryError> {
++        match ty {
++            Ttype::Stop => return Err(OsqueryError::protocol("a stop marker holds no value")),
++            Ttype::Bool | Ttype::Byte => self.discard(1)?,
++            Ttype::I16 => self.discard(2)?,
++            Ttype::I32 => self.discard(4)?,
++            Ttype::I64 | Ttype::Double => self.discard(8)?,
++            Ttype::String => {
++                let len = self.count()?;
++                self.discard(len)?;
++            }
++            Ttype::Struct => pending.push(Pending::StructFields),
++            Ttype::List | Ttype::Set => {
++                let (ty, count) = self.list_header()?;
++                pending.push(Pending::Repeat { ty, count });
++            }
++            Ttype::Map => {
++                let (key, value, count) = self.map_header()?;
++                pending.push(Pending::Pairs { key, value, count });
++            }
++        }
++        Ok(())
++    }
++
++    /// A length or element count: never negative, and never more than the bytes left, because
++    /// every element or byte it counts occupies at least one.
++    fn count(&mut self) -> Result<usize, OsqueryError> {
++        let raw = self.i32()?;
++        usize::try_from(raw)
++            .ok()
++            .filter(|count| *count <= self.left)
++            .ok_or_else(|| OsqueryError::protocol("length exceeds the message"))
++    }
++
++    fn charge(&mut self, len: usize) -> Result<(), OsqueryError> {
++        self.left = self
++            .left
++            .checked_sub(len)
++            .ok_or_else(|| OsqueryError::protocol("message exceeds its size limit"))?;
++        Ok(())
++    }
++
++    fn fill(&mut self, buf: &mut [u8]) -> Result<(), OsqueryError> {
++        self.charge(buf.len())?;
++        self.source
++            .read_exact(buf)
++            .map_err(|err| OsqueryError::transport(&err))
++    }
++
++    fn array<const N: usize>(&mut self) -> Result<[u8; N], OsqueryError> {
++        let mut buf = [0u8; N];
++        self.fill(&mut buf)?;
++        Ok(buf)
++    }
++
++    fn discard(&mut self, len: usize) -> Result<(), OsqueryError> {
++        self.charge(len)?;
++        let wanted = u64::try_from(len).map_err(|_| OsqueryError::protocol("length too large"))?;
++        let copied = std::io::copy(&mut (&mut self.source).take(wanted), &mut std::io::sink())
++            .map_err(|err| OsqueryError::transport(&err))?;
++        if copied == wanted {
++            Ok(())
++        } else {
++            Err(OsqueryError::protocol("message ends early"))
++        }
++    }
++}
+diff --git a/programs/grdr-osquery/src/thrift/writer.rs b/programs/grdr-osquery/src/thrift/writer.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..53b58792df1b6659c2cc781df728ad4da23e3ab5
+--- /dev/null
++++ b/programs/grdr-osquery/src/thrift/writer.rs
+@@ -0,0 +1,89 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++use std::collections::BTreeMap;
++
++use super::{MessageHeader, Ttype, VERSION_1};
++use crate::error::OsqueryError;
++
++/// Builds one message in memory, so it reaches the socket in a single write.
++#[derive(Default)]
++pub(crate) struct Writer {
++    buf: Vec<u8>,
++}
++
++impl Writer {
++    pub(crate) fn message(header: &MessageHeader) -> Result<Self, OsqueryError> {
++        let mut writer = Self::default();
++        writer.i32_bits(VERSION_1 | header.kind.to_wire());
++        writer.string(&header.name)?;
++        writer.i32(header.sequence);
++        Ok(writer)
++    }
++
++    pub(crate) fn finish(self) -> Vec<u8> {
++        self.buf
++    }
++
++    pub(crate) fn field(&mut self, ty: Ttype, id: i16) {
++        self.buf.push(ty.to_wire());
++        self.buf.extend_from_slice(&id.to_be_bytes());
++    }
++
++    pub(crate) fn stop(&mut self) {
++        self.buf.push(Ttype::Stop.to_wire());
++    }
++
++    pub(crate) fn i32(&mut self, value: i32) {
++        self.buf.extend_from_slice(&value.to_be_bytes());
++    }
++
++    pub(crate) fn i64(&mut self, value: i64) {
++        self.buf.extend_from_slice(&value.to_be_bytes());
++    }
++
++    pub(crate) fn string(&mut self, value: &str) -> Result<(), OsqueryError> {
++        self.length(value.len())?;
++        self.buf.extend_from_slice(value.as_bytes());
++        Ok(())
++    }
++
++    pub(crate) fn list(&mut self, element: Ttype, count: usize) -> Result<(), OsqueryError> {
++        self.buf.push(element.to_wire());
++        self.length(count)
++    }
++
++    pub(crate) fn map(
++        &mut self,
++        key: Ttype,
++        value: Ttype,
++        count: usize,
++    ) -> Result<(), OsqueryError> {
++        self.buf.push(key.to_wire());
++        self.buf.push(value.to_wire());
++        self.length(count)
++    }
++
++    pub(crate) fn string_map(
++        &mut self,
++        map: &BTreeMap<String, String>,
++    ) -> Result<(), OsqueryError> {
++        self.map(Ttype::String, Ttype::String, map.len())?;
++        for (name, value) in map {
++            self.string(name)?;
++            self.string(value)?;
++        }
++        Ok(())
++    }
++
++    fn length(&mut self, len: usize) -> Result<(), OsqueryError> {
++        let len = i32::try_from(len).map_err(|_| OsqueryError::protocol("value too long"))?;
++        self.i32(len);
++        Ok(())
++    }
++
++    fn i32_bits(&mut self, bits: u32) {
++        self.buf.extend_from_slice(&bits.to_be_bytes());
++    }
++}
+diff --git a/programs/grdr-osquery/src/thrift_tests.rs b/programs/grdr-osquery/src/thrift_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..72d2ba999afed76d796176547dd20cd663004c4d
+--- /dev/null
++++ b/programs/grdr-osquery/src/thrift_tests.rs
+@@ -0,0 +1,161 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![allow(clippy::expect_used, clippy::indexing_slicing)]
++
++use std::collections::BTreeMap;
++use std::io::Cursor;
++
++use crate::error::OsqueryError;
++use crate::protocol::{Request, encode_ping, read_request};
++use crate::thrift::{MessageHeader, MessageType, Reader, Ttype, Writer};
++
++const BUDGET: usize = 1 << 20;
++const NESTING: usize = 200_000;
++const NESTING_BUDGET: usize = 5 * NESTING + 16;
++
++fn call_message(extra: impl FnOnce(&mut Writer)) -> Vec<u8> {
++    let mut out = Writer::message(&MessageHeader {
++        name: "call".to_owned(),
++        kind: MessageType::Call,
++        sequence: 9,
++    })
++    .expect("header");
++    out.field(Ttype::String, 1);
++    out.string("table").expect("string");
++    out.field(Ttype::String, 2);
++    out.string("ai_agents").expect("string");
++    out.field(Ttype::Map, 3);
++    out.string_map(&BTreeMap::from([(
++        "action".to_owned(),
++        "generate".to_owned(),
++    )]))
++    .expect("map");
++    extra(&mut out);
++    out.stop();
++    out.finish()
++}
++
++#[test]
++fn a_call_is_read_with_its_arguments() {
++    let bytes = call_message(|_| {});
++    let (header, request) = read_request(&mut Reader::new(Cursor::new(bytes), BUDGET))
++        .expect("read")
++        .expect("one message");
++    assert_eq!((header.name.as_str(), header.sequence), ("call", 9));
++    let Request::Call(args) = request else {
++        panic!("expected a call");
++    };
++    assert_eq!(
++        (args.registry.as_str(), args.item.as_str()),
++        ("table", "ai_agents")
++    );
++    assert_eq!(
++        args.request.get("action").map(String::as_str),
++        Some("generate")
++    );
++}
++
++#[test]
++fn fields_the_extension_does_not_know_are_skipped() {
++    let bytes = call_message(|out| {
++        out.field(Ttype::List, 40);
++        out.list(Ttype::Map, 2).expect("list");
++        for _ in 0..2 {
++            out.string_map(&BTreeMap::from([("k".to_owned(), "v".to_owned())]))
++                .expect("map");
++        }
++        out.field(Ttype::I64, 41);
++        out.i64(7);
++    });
++    let mut reader = Reader::new(Cursor::new(bytes), BUDGET);
++    let (_, request) = read_request(&mut reader).expect("read").expect("message");
++    assert!(matches!(request, Request::Call(_)));
++    assert!(read_request(&mut reader).expect("end").is_none());
++}
++
++#[test]
++fn deeply_nested_unknown_data_costs_no_stack() {
++    let mut bytes = Vec::new();
++    for _ in 0..NESTING {
++        bytes.push(15);
++        bytes.extend_from_slice(&1i32.to_be_bytes());
++    }
++    bytes.push(3);
++    bytes.extend_from_slice(&0i32.to_be_bytes());
++    let mut reader = Reader::new(Cursor::new(bytes), NESTING_BUDGET);
++    reader
++        .skip(Ttype::List)
++        .expect("nested lists are skipped without recursion");
++}
++
++#[test]
++fn a_message_over_its_budget_is_refused() {
++    let bytes = call_message(|_| {});
++    let result = read_request(&mut Reader::new(Cursor::new(bytes), 20));
++    assert!(
++        matches!(result, Err(OsqueryError::Protocol(_))),
++        "{result:?}"
++    );
++}
++
++#[test]
++fn a_length_longer_than_the_message_is_refused_before_allocating() {
++    let mut bytes = encode_ping(1).expect("ping");
++    bytes.truncate(4);
++    bytes.extend_from_slice(&i32::MAX.to_be_bytes());
++    let result = read_request(&mut Reader::new(Cursor::new(bytes), BUDGET));
++    assert!(
++        matches!(result, Err(OsqueryError::Protocol(_))),
++        "{result:?}"
++    );
++}
++
++#[test]
++fn a_negative_length_is_refused() {
++    let mut bytes = encode_ping(1).expect("ping");
++    bytes.truncate(4);
++    bytes.extend_from_slice(&(-1i32).to_be_bytes());
++    let result = read_request(&mut Reader::new(Cursor::new(bytes), BUDGET));
++    assert!(
++        matches!(result, Err(OsqueryError::Protocol(_))),
++        "{result:?}"
++    );
++}
++
++#[test]
++fn a_message_without_the_protocol_version_is_refused() {
++    let bytes = vec![0, 0, 0, 4, b'p', b'i', b'n', b'g', 0, 0, 0, 1, 0];
++    let result = read_request(&mut Reader::new(Cursor::new(bytes), BUDGET));
++    assert!(
++        matches!(result, Err(OsqueryError::Protocol(_))),
++        "{result:?}"
++    );
++}
++
++#[test]
++fn a_message_cut_short_is_an_error_and_a_closed_stream_is_the_end() {
++    let mut bytes = call_message(|_| {});
++    bytes.truncate(bytes.len() - 6);
++    let cut = read_request(&mut Reader::new(Cursor::new(bytes), BUDGET));
++    assert!(cut.is_err(), "{cut:?}");
++    let closed = read_request(&mut Reader::new(Cursor::new(Vec::new()), BUDGET));
++    assert!(matches!(closed, Ok(None)), "{closed:?}");
++}
++
++#[test]
++fn an_unknown_method_is_named_unknown_and_its_arguments_are_skipped() {
++    let mut out = Writer::message(&MessageHeader {
++        name: "somethingNew".to_owned(),
++        kind: MessageType::Call,
++        sequence: 3,
++    })
++    .expect("header");
++    out.field(Ttype::String, 1);
++    out.string("x").expect("string");
++    out.stop();
++    let (header, request) = read_request(&mut Reader::new(Cursor::new(out.finish()), BUDGET))
++        .expect("read")
++        .expect("message");
++    assert_eq!(header.name, "somethingNew");
++    assert_eq!(request, Request::Unknown);
++}
+diff --git a/programs/grdr-osquery/src/transport.rs b/programs/grdr-osquery/src/transport.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d093c44e4b0c95a67a6bf41b034778e6eb98a287
+--- /dev/null
++++ b/programs/grdr-osquery/src/transport.rs
+@@ -0,0 +1,129 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! The sockets osquery's extension interface runs over: a Unix domain socket, or a named pipe
++//! on Windows. The manager's endpoint is dialled; the extension's own is bound and answers only
++//! the account that runs it.
++
++use std::io::{Read, Write};
++use std::time::Duration;
++
++#[cfg(unix)]
++use grdr_ipc_os::UnixDomainAcceptor;
++#[cfg(unix)]
++use grdr_ipc_os::transport::Acceptor;
++use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, Link, SystemConnector};
++#[cfg(windows)]
++use grdr_ipc_os::windows_pipe_server::WindowsNamedPipeAcceptor;
++use grdr_ipc_os::{IpcError, LocalEndpointAddress};
++use grdr_os_clock::{Clock, SystemClock};
++use grdr_wire::limits::embedded_limits;
++use jiff::Timestamp;
++
++use crate::error::OsqueryError;
++
++#[cfg(unix)]
++const SOCKET_MODE: u32 = 0o600;
++
++pub(crate) trait Stream: Read + Write + Send {}
++
++impl<T: Read + Write + Send> Stream for T {}
++
++pub(crate) struct Listener {
++    #[cfg(unix)]
++    acceptor: UnixDomainAcceptor,
++    #[cfg(windows)]
++    acceptor: WindowsNamedPipeAcceptor,
++}
++
++fn address(endpoint: &str) -> LocalEndpointAddress {
++    if cfg!(windows) {
++        LocalEndpointAddress::WindowsPipe {
++            pipe_name: endpoint.to_owned(),
++        }
++    } else {
++        LocalEndpointAddress::UnixSocket {
++            path: endpoint.into(),
++        }
++    }
++}
++
++fn transport_error(err: IpcError) -> OsqueryError {
++    OsqueryError::Transport(err.to_string())
++}
++
++fn now_source() -> FixedTimestampSource {
++    FixedTimestampSource::new(
++        SystemClock::new()
++            .now_wall()
++            .unwrap_or(Timestamp::UNIX_EPOCH),
++    )
++}
++
++fn io_deadline() -> Result<IpcDeadline, OsqueryError> {
++    let limits = embedded_limits().map_err(|err| OsqueryError::Transport(err.to_string()))?;
++    Ok(IpcDeadline::from_millis_capped(
++        limits.read_timeout_ms,
++        limits.read_timeout_ms,
++    ))
++}
++
++/// Opens a connection to `endpoint` and bounds every read and write on it.
++pub(crate) fn connect(endpoint: &str) -> Result<Box<dyn Stream>, OsqueryError> {
++    let io = io_deadline()?;
++    let limits = embedded_limits().map_err(|err| OsqueryError::Transport(err.to_string()))?;
++    let connect_deadline =
++        IpcDeadline::from_millis_capped(limits.connect_timeout_ms, limits.read_timeout_ms);
++    let mut link = SystemConnector::default()
++        .connect(&address(endpoint), connect_deadline, &now_source())
++        .map_err(transport_error)?;
++    link.set_deadlines(io, io).map_err(transport_error)?;
++    Ok(Box::new(link))
++}
++
++impl Listener {
++    #[cfg(unix)]
++    pub(crate) fn bind(endpoint: &str) -> Result<Self, OsqueryError> {
++        let acceptor = UnixDomainAcceptor::bind_with_mode(address(endpoint), SOCKET_MODE)
++            .map_err(transport_error)?;
++        Ok(Self { acceptor })
++    }
++
++    #[cfg(windows)]
++    pub(crate) fn bind(endpoint: &str) -> Result<Self, OsqueryError> {
++        let sid = grdr_peer_os::win_peer::current_process_sid()
++            .map_err(|err| OsqueryError::Transport(err.to_string()))?;
++        let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
++        let acceptor = WindowsNamedPipeAcceptor::bind(endpoint, &sddl).map_err(transport_error)?;
++        Ok(Self { acceptor })
++    }
++
++    /// The next connection, or `None` when none arrived within `wait`.
++    pub(crate) fn accept(
++        &mut self,
++        wait: Duration,
++    ) -> Result<Option<Box<dyn Stream>>, OsqueryError> {
++        let io = io_deadline()?;
++        #[cfg(unix)]
++        let accepted = self.acceptor.accept(
++            IpcDeadline::from_millis_capped(duration_ms(wait), duration_ms(wait)),
++            &now_source(),
++        );
++        #[cfg(windows)]
++        let accepted = self.acceptor.accept(wait);
++        match accepted {
++            Ok(mut link) => {
++                link.set_deadlines(io, io).map_err(transport_error)?;
++                Ok(Some(Box::new(link)))
++            }
++            Err(IpcError::DeadlineExceeded { .. }) => Ok(None),
++            Err(err) => Err(transport_error(err)),
++        }
++    }
++}
++
++#[cfg(unix)]
++fn duration_ms(wait: Duration) -> u64 {
++    u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
++}

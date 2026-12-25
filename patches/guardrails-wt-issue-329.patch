@@ -1,0 +1,16 @@
+# worktree: E:/guardrails-wt/issue-329
+# branch: feat/329-runtime-catalogue-pack
+# base: 7f3c2a91e51305af94bdf00dd954faabe11a6794
+# apply: git checkout 7f3c2a91e51305af94bdf00dd954faabe11a6794 && git apply --index guardrails-wt-issue-329.patch
+diff --git a/crates/grdr-agents/src/discover.rs b/crates/grdr-agents/src/discover.rs
+index 56ffe857ecabfed6f0662681e51fb48175084650..ac3861259c8d5e664f0cef9f059a17f6d32b7bec 100644
+--- a/crates/grdr-agents/src/discover.rs
++++ b/crates/grdr-agents/src/discover.rs
+@@ -137,7 +137,6 @@ pub fn discover_local_agents_with(
+         profile,
+         hook_command,
+         fs,
+-        true,
+     )
+ }
+ 

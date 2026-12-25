@@ -1,0 +1,637 @@
+# worktree: E:/guardrails-wt/issue-463
+# branch: test/463-real-server-uplink-tls-checkin
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-463.patch
+diff --git a/programs/grdr-server/tests/fleet_checkin_tls/device.rs b/programs/grdr-server/tests/fleet_checkin_tls/device.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e9e21777105892fb318d6f15fe003543c074d90
+--- /dev/null
++++ b/programs/grdr-server/tests/fleet_checkin_tls/device.rs
+@@ -0,0 +1,183 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! An endpoint made of the real uplink worker, pinned to one server by its certificate authority,
++//! its fleet key and its deployment id.
++
++use std::collections::BTreeMap;
++use std::path::PathBuf;
++
++use grdr_crypto::SigningKeypair;
++use grdr_model::{
++    DeviceCheckinRequest, DeviceCheckinResponse, InstallProfile, KeyPurpose, SigningKeypairExt as _,
++};
++use grdr_os_clock::{Clock as _, SystemClock};
++use grdr_uplink::auth::{
++    EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth, TransportKeyCertificate,
++};
++use grdr_uplink::tls_pin::TlsPinPolicy;
++use grdr_uplink::worker::{UplinkWorkerConfig, UplinkWorkerState};
++use grdr_wire::WireError;
++use grdr_wire::checkin_reply::open_checkin_reply;
++use grdr_wire::device_request::device_id_for_key;
++use grdr_wire::fleet_response::ResponseKeyCertificate;
++use grdr_wire::messages::{
++    CheckinIntent, UplinkCheckinCommand, UplinkCommandFrame, UplinkEventFrame,
++};
++
++use crate::front::{ROOT_CERT_DER, TlsFront};
++use crate::server::{RunningServer, TrustAnchor};
++
++const HOSTNAME: &str = "host-over-tls";
++const TRANSPORT_CERT_TTL_S: i64 = 3_600;
++
++pub struct Device {
++    pub id: String,
++    public_key: grdr_model::TrustedKeyInfo,
++    anchor: TrustAnchor,
++    worker: UplinkWorkerState,
++    stage_dir: PathBuf,
++    clock: SystemClock,
++    next_command: u32,
++}
++
++impl Device {
++    /// A device that has not joined, trusting `server` through `front` and nothing else.
++    pub fn new(server: &RunningServer, front: &TlsFront) -> Self {
++        let clock = SystemClock::new();
++        let now = clock.now_wall().expect("wall clock").as_second();
++        let device_key = SigningKeypair::generate().expect("device key");
++        let id = device_id_for_key(&device_key.public_key_b64());
++        let transport_key = SigningKeypair::generate().expect("transport key");
++        let cert = TransportKeyCertificate::issue(
++            &device_key,
++            &id,
++            &server.anchor.deployment_id,
++            &transport_key,
++            now,
++            TRANSPORT_CERT_TTL_S,
++        )
++        .expect("transport certificate");
++        let signer = EphemeralTransportSigner::new_verified_against_device(
++            transport_key,
++            cert,
++            &device_key.public_key_b64(),
++            now,
++        )
++        .expect("transport signer");
++        let fleet_key = &server.anchor.fleet_key;
++        let stage_dir = stage_base_dir().join(format!(
++            "grdr-server-tls-checkin-{}",
++            uuid::Uuid::now_v7().simple()
++        ));
++        let worker = UplinkWorkerState::with_config(
++            stage_dir.clone(),
++            UplinkWorkerConfig {
++                device_id: id.clone(),
++                server_url: Some(front.url()),
++                pinned_anchor: Some(FleetTrustAnchor {
++                    deployment_id: server.anchor.deployment_id.clone(),
++                    fleet_public_keys: BTreeMap::from([(
++                        fleet_key.key_id.clone(),
++                        fleet_key.public_key_b64.clone(),
++                    )]),
++                }),
++                tls_pins: TlsPinPolicy {
++                    pinned_spki_sha256: Vec::new(),
++                    pinned_certs_der: vec![ROOT_CERT_DER.to_vec()],
++                },
++                transport_signer: Some(signer),
++                outbound_auth: OutboundAuth {
++                    enroll_token: Some(server.enrol_token.clone()),
++                    bearer_token: None,
++                },
++                ..UplinkWorkerConfig::default()
++            },
++            &clock,
++        )
++        .expect("uplink worker");
++        Self {
++            id,
++            public_key: device_key.public_info_for(&KeyPurpose::DEVICE_REPORTED),
++            anchor: TrustAnchor {
++                deployment_id: server.anchor.deployment_id.clone(),
++                fleet_key: fleet_key.clone(),
++            },
++            worker,
++            stage_dir,
++            clock,
++            next_command: 0,
++        }
++    }
++
++    /// Joins with the server's enrolment key and checks in once.
++    pub fn join(&mut self) -> UplinkEventFrame {
++        self.check_in(CheckinIntent::Join)
++    }
++
++    pub fn check_in(&mut self, intent: CheckinIntent) -> UplinkEventFrame {
++        self.next_command = self.next_command.saturating_add(1);
++        let request = DeviceCheckinRequest {
++            device_id: Some(self.id.clone()),
++            hostname: HOSTNAME.to_owned(),
++            os: "linux".to_owned(),
++            arch: "x86_64".to_owned(),
++            install_profile: InstallProfile::User,
++            daemon_version: "0.1.0".to_owned(),
++            hook_effective: true,
++            agents: Vec::new(),
++            mcp_servers: Vec::new(),
++            artifacts: Vec::new(),
++            user_id: None,
++            user_display: None,
++            device_public_key: (intent == CheckinIntent::Join).then(|| self.public_key.clone()),
++            last_refusal: None,
++            server_tls: None,
++            leaving: false,
++        };
++        let payload = serde_json::to_vec(&UplinkCheckinCommand { intent, request })
++            .expect("check-in command json");
++        self.worker.handle_command(
++            &UplinkCommandFrame {
++                command_id: format!("tls-checkin-{}", self.next_command),
++                action: "check_in".to_owned(),
++                lane: "decision".to_owned(),
++                seq_hint: 0,
++                payload,
++            },
++            &self.clock,
++        )
++    }
++
++    /// What the daemon does with a forwarded reply: open it against the pinned fleet key alone.
++    pub fn open(&self, event: &UplinkEventFrame) -> Result<DeviceCheckinResponse, WireError> {
++        let cert = ResponseKeyCertificate::from_header_b64(&event.checkin_response_cert_b64)?;
++        open_checkin_reply(
++            std::slice::from_ref(&self.anchor.fleet_key),
++            &event.checkin_blob,
++            &event.checkin_signature_b64,
++            &cert,
++        )
++    }
++}
++
++impl Drop for Device {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.stage_dir);
++    }
++}
++
++fn stage_base_dir() -> PathBuf {
++    #[cfg(windows)]
++    {
++        ["LOCALAPPDATA", "USERPROFILE"]
++            .into_iter()
++            .find_map(|key| std::env::var_os(key).map(PathBuf::from))
++            .filter(|path| path.is_absolute() && path.is_dir())
++            .unwrap_or_else(std::env::temp_dir)
++    }
++    #[cfg(not(windows))]
++    {
++        std::env::temp_dir()
++    }
++}
+diff --git a/programs/grdr-server/tests/fleet_checkin_tls/front.rs b/programs/grdr-server/tests/fleet_checkin_tls/front.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b32436455af3f28147fdcc08177842a9b3cddff7
+--- /dev/null
++++ b/programs/grdr-server/tests/fleet_checkin_tls/front.rs
+@@ -0,0 +1,205 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! A TLS 1.3 front that terminates TLS with the uplink test certificate and relays each request
++//! to the server over plain loopback HTTP, the way an ingress does. It can also alter the reply on
++//! its way back, as a faulty proxy would.
++
++use std::io;
++use std::net::SocketAddr;
++use std::sync::{Arc, Mutex};
++
++use axum::Router;
++use axum::body::{Body, to_bytes};
++use axum::extract::{Request, State};
++use axum::http::{HeaderMap, HeaderName, StatusCode, header};
++use axum::response::Response;
++use axum::serve::Listener;
++use rustls::ServerConfig;
++use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
++use tokio::net::{TcpListener, TcpStream};
++use tokio::runtime::Runtime;
++use tokio_rustls::TlsAcceptor;
++use tokio_rustls::server::TlsStream;
++
++const LEAF_CERT_DER: &[u8] = include_bytes!(concat!(
++    env!("CARGO_MANIFEST_DIR"),
++    "/../grdr-uplink/tests/fixtures/test-leaf.der"
++));
++const LEAF_KEY_DER: &[u8] = include_bytes!(concat!(
++    env!("CARGO_MANIFEST_DIR"),
++    "/../grdr-uplink/tests/fixtures/test-leaf.key.der"
++));
++pub const ROOT_CERT_DER: &[u8] = include_bytes!(concat!(
++    env!("CARGO_MANIFEST_DIR"),
++    "/../grdr-uplink/tests/fixtures/test-root.der"
++));
++
++const MAX_RELAYED_BODY_BYTES: usize = 8 * 1024 * 1024;
++const HOP_BY_HOP: [&str; 3] = ["connection", "transfer-encoding", "content-length"];
++
++/// What the front does to each reply before the client sees it.
++#[derive(Clone, Copy)]
++pub enum Interference {
++    Relay,
++    /// Re-serialises the body: a trailing newline, which changes no field.
++    AppendNewline,
++    DropHeader(&'static str),
++}
++
++struct Relay {
++    upstream: SocketAddr,
++    client: reqwest::Client,
++    interference: Mutex<Interference>,
++}
++
++struct TlsListener {
++    tcp: TcpListener,
++    acceptor: TlsAcceptor,
++}
++
++pub struct TlsFront {
++    _runtime: Runtime,
++    address: SocketAddr,
++    relay: Arc<Relay>,
++}
++
++impl TlsFront {
++    pub fn start(upstream: SocketAddr) -> Self {
++        let runtime = tokio::runtime::Builder::new_multi_thread()
++            .worker_threads(2)
++            .enable_all()
++            .build()
++            .expect("front runtime");
++        let tcp = runtime
++            .block_on(TcpListener::bind("127.0.0.1:0"))
++            .expect("bind front");
++        let address = tcp.local_addr().expect("front address");
++        let relay = Arc::new(Relay {
++            upstream,
++            client: reqwest::Client::builder()
++                .no_proxy()
++                .redirect(reqwest::redirect::Policy::none())
++                .build()
++                .expect("relay client"),
++            interference: Mutex::new(Interference::Relay),
++        });
++        let app = Router::new()
++            .fallback(forward)
++            .with_state(Arc::clone(&relay));
++        let listener = TlsListener {
++            tcp,
++            acceptor: TlsAcceptor::from(tls_config()),
++        };
++        runtime.spawn(async move {
++            let _ = axum::serve(listener, app).await;
++        });
++        Self {
++            _runtime: runtime,
++            address,
++            relay,
++        }
++    }
++
++    pub fn url(&self) -> String {
++        format!("https://{}", self.address)
++    }
++
++    pub fn interfere(&self, interference: Interference) {
++        *self.relay.interference.lock().expect("interference") = interference;
++    }
++}
++
++impl Listener for TlsListener {
++    type Io = TlsStream<TcpStream>;
++    type Addr = SocketAddr;
++
++    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
++        loop {
++            let Ok((stream, peer)) = self.tcp.accept().await else {
++                continue;
++            };
++            if let Ok(tls) = self.acceptor.accept(stream).await {
++                return (tls, peer);
++            }
++        }
++    }
++
++    fn local_addr(&self) -> io::Result<SocketAddr> {
++        self.tcp.local_addr()
++    }
++}
++
++fn tls_config() -> Arc<ServerConfig> {
++    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
++    let mut config = ServerConfig::builder_with_provider(provider)
++        .with_protocol_versions(&[&rustls::version::TLS13])
++        .expect("TLS 1.3 server config")
++        .with_no_client_auth()
++        .with_single_cert(
++            vec![CertificateDer::from(LEAF_CERT_DER.to_vec())],
++            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(LEAF_KEY_DER.to_vec())),
++        )
++        .expect("front certificate");
++    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
++    Arc::new(config)
++}
++
++async fn forward(State(relay): State<Arc<Relay>>, request: Request) -> Response {
++    let (parts, body) = request.into_parts();
++    let Ok(body) = to_bytes(body, MAX_RELAYED_BODY_BYTES).await else {
++        return status_only(StatusCode::BAD_REQUEST);
++    };
++    let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
++    let authority = parts
++        .uri
++        .authority()
++        .map(|authority| authority.as_str().to_owned())
++        .or_else(|| {
++            let host = parts.headers.get(header::HOST)?;
++            host.to_str().ok().map(str::to_owned)
++        });
++    let mut upstream = relay
++        .client
++        .request(parts.method, format!("http://{}{path}", relay.upstream))
++        .body(body);
++    for (name, value) in &parts.headers {
++        if name != header::HOST && !is_hop_by_hop(name) {
++            upstream = upstream.header(name, value);
++        }
++    }
++    if let Some(authority) = authority {
++        upstream = upstream.header(header::HOST, authority);
++    }
++    let Ok(reply) = upstream.send().await else {
++        return status_only(StatusCode::BAD_GATEWAY);
++    };
++    let status = reply.status();
++    let mut headers: HeaderMap = reply.headers().clone();
++    headers.retain(|name, _| !is_hop_by_hop(name));
++    let Ok(mut bytes) = reply.bytes().await.map(|b| b.to_vec()) else {
++        return status_only(StatusCode::BAD_GATEWAY);
++    };
++    let interference = *relay.interference.lock().expect("interference");
++    match interference {
++        Interference::Relay => {}
++        Interference::AppendNewline => bytes.push(b'\n'),
++        Interference::DropHeader(name) => {
++            headers.remove(HeaderName::from_static(name));
++        }
++    }
++    let mut response = Response::new(Body::from(bytes));
++    *response.status_mut() = status;
++    *response.headers_mut() = headers;
++    response
++}
++
++fn is_hop_by_hop(name: &HeaderName) -> bool {
++    HOP_BY_HOP.contains(&name.as_str())
++}
++
++fn status_only(status: StatusCode) -> Response {
++    let mut response = Response::new(Body::empty());
++    *response.status_mut() = status;
++    response
++}
+diff --git a/programs/grdr-server/tests/fleet_checkin_tls/main.rs b/programs/grdr-server/tests/fleet_checkin_tls/main.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c807c1b178a60f01a57c96344332c9bbcb8d13e
+--- /dev/null
++++ b/programs/grdr-server/tests/fleet_checkin_tls/main.rs
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! A check-in between the real `grdr-server` binary and the real `grdr-uplink` worker over TLS.
++//!
++//! The server runs as its own process. A TLS front built on the uplink test certificates relays to
++//! its plain loopback listener. The worker pins that certificate authority, the fleet key and the
++//! deployment id the server logs at start, and uses its own HTTP client.
++
++mod device;
++mod front;
++mod server;
++
++use device::Device;
++use front::{Interference, TlsFront};
++use grdr_wire::fleet_response::{
++    HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_RESPONSE_CERT, HEADER_SERVER_TIME,
++    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
++};
++use grdr_wire::messages::{CheckinIntent, UplinkEventFrame};
++use server::RunningServer;
++
++/// The code the worker gives a reply whose proof of origin fails.
++const REPLY_UNVERIFIED: &str = "GRDR-UPLINK-0006";
++
++const SIGNATURE_HEADERS: [&str; 6] = [
++    HEADER_CONTENT_DIGEST,
++    HEADER_SIGNATURE_INPUT,
++    HEADER_SIGNATURE,
++    HEADER_RESPONSE_CERT,
++    HEADER_SERVER_TIME,
++    HEADER_CHECKIN_SIGNATURE,
++];
++
++struct Deployment {
++    _server: RunningServer,
++    front: TlsFront,
++    device: Device,
++}
++
++impl Deployment {
++    fn start() -> Self {
++        let server = RunningServer::start();
++        let front = TlsFront::start(server.console);
++        let device = Device::new(&server, &front);
++        Self {
++            _server: server,
++            front,
++            device,
++        }
++    }
++
++    fn joined() -> Self {
++        let mut deployment = Self::start();
++        let joined = deployment.device.join();
++        assert!(joined.degraded_reason.is_empty(), "{joined:?}");
++        deployment
++    }
++}
++
++fn assert_refused(event: &UplinkEventFrame, what: &str) {
++    assert_eq!(event.error_code, REPLY_UNVERIFIED, "{what}: {event:?}");
++    assert!(event.refusal_final, "{what}: {event:?}");
++    assert!(event.checkin_blob.is_empty(), "{what}: {event:?}");
++}
++
++#[test]
++fn a_device_joins_and_checks_in_with_a_real_server_over_tls() {
++    let mut deployment = Deployment::start();
++
++    let joined = deployment.device.join();
++    assert!(joined.degraded_reason.is_empty(), "{joined:?}");
++    let reply = deployment.device.open(&joined).expect("joined reply opens");
++    assert_eq!(reply.device.id, deployment.device.id);
++
++    let routine = deployment.device.check_in(CheckinIntent::Routine);
++    assert!(routine.degraded_reason.is_empty(), "{routine:?}");
++    let reply = deployment
++        .device
++        .open(&routine)
++        .expect("the daemon opens the forwarded reply");
++    assert_eq!(reply.device.id, deployment.device.id);
++    assert!(!reply.trusted_keys.is_empty());
++}
++
++#[test]
++fn a_reply_altered_by_a_proxy_is_refused_and_the_next_honest_one_is_accepted() {
++    let mut deployment = Deployment::joined();
++
++    deployment.front.interfere(Interference::AppendNewline);
++    let altered = deployment.device.check_in(CheckinIntent::Routine);
++    assert_refused(&altered, "a reply with an altered body");
++
++    deployment.front.interfere(Interference::Relay);
++    let honest = deployment.device.check_in(CheckinIntent::Routine);
++    assert!(honest.degraded_reason.is_empty(), "{honest:?}");
++}
++
++#[test]
++fn a_reply_that_loses_any_signature_header_is_refused() {
++    let mut deployment = Deployment::joined();
++
++    for header in SIGNATURE_HEADERS {
++        deployment.front.interfere(Interference::DropHeader(header));
++        let stripped = deployment.device.check_in(CheckinIntent::Routine);
++        assert_refused(&stripped, &format!("a reply without {header}"));
++    }
++
++    deployment.front.interfere(Interference::Relay);
++    let honest = deployment.device.check_in(CheckinIntent::Routine);
++    assert!(honest.degraded_reason.is_empty(), "{honest:?}");
++}
+diff --git a/programs/grdr-server/tests/fleet_checkin_tls/server.rs b/programs/grdr-server/tests/fleet_checkin_tls/server.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c123b94872407cb4b91b50fceba1d05fba9e605
+--- /dev/null
++++ b/programs/grdr-server/tests/fleet_checkin_tls/server.rs
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! The `grdr-server` binary as a child process, and the trust anchor it logs when it starts.
++
++use std::io::{BufRead as _, BufReader};
++use std::net::SocketAddr;
++use std::process::{Child, Command, Stdio};
++use std::sync::mpsc;
++use std::time::{Duration, Instant};
++
++use grdr_model::TrustedKeyInfo;
++
++const STARTUP_DEADLINE: Duration = Duration::from_secs(60);
++const READY_LINE: &str = "listeners ready";
++
++/// What a machine needs to trust this server, as the server prints it at start.
++pub struct TrustAnchor {
++    pub deployment_id: String,
++    pub fleet_key: TrustedKeyInfo,
++}
++
++pub struct RunningServer {
++    child: Child,
++    pub console: SocketAddr,
++    pub anchor: TrustAnchor,
++    pub enrol_token: String,
++}
++
++impl RunningServer {
++    /// Starts an embedded in-memory server on loopback ports of its choosing and waits for it to
++    /// report ready.
++    pub fn start() -> Self {
++        let enrol_token = format!("enrol-{}", uuid::Uuid::now_v7().simple());
++        let mut command = Command::new(env!("CARGO_BIN_EXE_grdr-server"));
++        for (name, _) in std::env::vars_os() {
++            if name.to_string_lossy().starts_with("GRDR_") {
++                command.env_remove(name);
++            }
++        }
++        let mut child = command
++            .args(["--profile", "embedded", "--memory"])
++            .args(["--bind", "127.0.0.1:0", "--operator-bind", "127.0.0.1:0"])
++            .env("GRDR_ENROLL_TOKEN", &enrol_token)
++            .env("RUST_LOG", "grdr_server=info")
++            .env("NO_COLOR", "1")
++            .stdin(Stdio::null())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::null())
++            .spawn()
++            .expect("spawn grdr-server");
++        let stdout = child.stdout.take().expect("server stdout");
++        let (lines, received) = mpsc::channel();
++        std::thread::spawn(move || {
++            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
++                if lines.send(line).is_err() {
++                    break;
++                }
++            }
++        });
++        let (console, anchor) = read_startup(received);
++        Self {
++            child,
++            console,
++            anchor,
++            enrol_token,
++        }
++    }
++}
++
++impl Drop for RunningServer {
++    fn drop(&mut self) {
++        let _ = self.child.kill();
++        let _ = self.child.wait();
++    }
++}
++
++fn read_startup(received: mpsc::Receiver<String>) -> (SocketAddr, TrustAnchor) {
++    let deadline = Instant::now() + STARTUP_DEADLINE;
++    let mut deployment_id = None;
++    let mut fleet_key = None;
++    let console = loop {
++        let wait = deadline.saturating_duration_since(Instant::now());
++        let line = received
++            .recv_timeout(wait)
++            .expect("the server logged its listeners before the deadline");
++        deployment_id = deployment_id.or_else(|| field(&line, "deployment_id="));
++        fleet_key = fleet_key.or_else(|| {
++            let spec = field(&line, "pinned_key=")?;
++            TrustedKeyInfo::parse_pinned(&spec).ok()
++        });
++        if line.contains(READY_LINE) {
++            let bind = field(&line, "bind=").expect("ready line names the Console bind");
++            break bind.parse().expect("bound Console address");
++        }
++    };
++    std::thread::spawn(move || while received.recv().is_ok() {});
++    let anchor = TrustAnchor {
++        deployment_id: deployment_id.expect("server logged its deployment id"),
++        fleet_key: fleet_key.expect("server logged its fleet key"),
++    };
++    (console, anchor)
++}
++
++fn field(line: &str, prefix: &str) -> Option<String> {
++    line.split_whitespace()
++        .find_map(|word| word.strip_prefix(prefix))
++        .map(str::to_owned)
++}

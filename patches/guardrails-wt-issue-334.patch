@@ -1,0 +1,42 @@
+# worktree: E:/guardrails-wt/issue-334
+# branch: fix/334-inventory-path-privacy
+# base: cf8077aa6417715a637727fdb70c22e58b8239d2
+# apply: git checkout cf8077aa6417715a637727fdb70c22e58b8239d2 && git apply --index guardrails-wt-issue-334.patch
+diff --git a/crates/grdr-proto/descriptors/proto.binpb b/crates/grdr-proto/descriptors/proto.binpb
+index ef2595dd4fd26df79653fb0098a5c3768a0a99c0..dec3c07aefa394299af9ae32060e5fc3828b2459 100644
+GIT binary patch
+delta 515
+zcmZ2G!|3@eqlOm7ElgV?Sel<Ob4?e}=1|>!H-hPtCDViV+b>RHy2e#MjggCmg_(&(
+zh}oK{LaKvN!6!dCu_QA;Pa!`|p(G<!Avr%UEi=8e2qKu4nUiXzkf>0UpI@R-lAoQL
+zr=X$Y;qU9Jqo5M*ALJbz;OGou`#SnLy1Tk4<QFNZ1V;vkxcX`;B<7_6brvL+WGIy8
+zrKA=qWR~a%D&(b>0hx(;3W-U@`8lN}+t18pl4OCni-n0<h}mb5xQlBM(<XMwxuEc3
+zWnvX#&SWZ->PLjv^eZcw6qBhLHW)#Z3J$#XuPd2=m>Gy!fS47C*?^cGh&h0m6NtIC
+Ke_hFK@dyA$=&O1F
+
+delta 178
+zcmaDp%V_NkqlOm7ElgV?SWiA==2DryF_&3%dV&rI|Mt5POrI>7mc8A6aT3!tE@2%m
+z78YhE79nP9rV1%}1&{pVlIauYGYN0En8zf+0+wcBViscdL6d&Ch-o9cgcVRXD-){_
+zb0$-vlrC7eLP26l#`M*zm=xRfS2F=IGZ3=?F)I+W0Wmuea{w_X5OZzUU(Idt2mqqs
+BH@E-*
+
+diff --git a/docs/product/reference/_generated/error-codes.md b/docs/product/reference/_generated/error-codes.md
+index b9d67a9ca972b459917f565d56ecfb1e1c968433..957debd0ada729d16cf506cad3f999bffc45d1e5 100644
+--- a/docs/product/reference/_generated/error-codes.md
++++ b/docs/product/reference/_generated/error-codes.md
+@@ -19,7 +19,7 @@ title: Registered Error Codes
+ 
+ # Registered Error Codes (`contracts/codes/registry.toml`)
+ 
+-Generated automatically from `contracts/codes/registry.toml` (823 registered codes).
++Generated automatically from `contracts/codes/registry.toml` (826 registered codes).
+ 
+ | Code | Owner Crate | Source File |
+ | --- | --- | --- |
+@@ -795,6 +795,7 @@ Generated automatically from `contracts/codes/registry.toml` (823 registered cod
+ | `GRDR-UPLINK-0016` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
+ | `GRDR-UPLINK-0017` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
+ | `GRDR-UPLINK-0018` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
++| `GRDR-UPLINK-0019` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
+ | `GRDR-WIN-0001` | `grdr-agents` | `crates/grdr-agents/src/windows_discovery.rs` |
+ | `GRDR-WIN-0002` | `grdr-agents` | `crates/grdr-agents/src/windows_process_parse.rs` |
+ | `GRDR-WINSENS-0001` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |

@@ -1,0 +1,4003 @@
+# worktree: E:/guardrails-wt/issue-313
+# branch: feat/313-wsl-guest-telemetry-stream
+# base: ed29f93ad00acd845019303f68393703eca81890
+# apply: git checkout ed29f93ad00acd845019303f68393703eca81890 && git apply --index guardrails-wt-issue-313.patch
+diff --git a/Cargo.lock b/Cargo.lock
+index c2805605ea29c7a2d66a8692b45b69f7ec4f42dd..433fe8377955fdd87e3b4112a662504a3a76a1df 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3764,8 +3764,15 @@ dependencies = [
+ name = "grdr-wsl-guest"
+ version = "0.1.0"
+ dependencies = [
++ "grdr-agents",
++ "grdr-model",
++ "grdr-schema",
++ "grdr-sensor-host",
++ "grdr-sensor-linux",
+  "grdr-windows-wire",
++ "jiff 1.1.0",
+  "libc",
++ "serde_json",
+  "zeroize",
+ ]
+ 
+diff --git a/contracts/limits.toml b/contracts/limits.toml
+index 71f7a5bdced7ee9c6156fdc7bed23c96866799e8..e77b5855bb07e65840ad50f184f3cfac7af5d26c 100644
+--- a/contracts/limits.toml
++++ b/contracts/limits.toml
+@@ -641,6 +641,13 @@ wsl_guest_io_timeout_ms = 2000
+ wsl_guest_max_connections = 8
+ wsl_guest_max_connections_per_vm = 2
+ wsl_pipe_poll_ms = 5
++wsl_stream_max_payload_bytes = 16384
++wsl_stream_max_frames_per_s = 256
++wsl_stream_heartbeat_ms = 5000
++wsl_guest_poll_ms = 1000
++wsl_stream_heartbeat_timeout_ms = 15000
++wsl_stream_queue_events = 1024
++wsl_guest_gap_retention_s = 3600
+ eventlog_xml_queue_max = 2048
+ ai_payload_max_chars = 2048
+ odr_output_max_bytes = 1048576
+diff --git a/crates/grdr-compat/src/support.rs b/crates/grdr-compat/src/support.rs
+index b9e9bf63045eca81b3d03a3b855cc9b784025dbb..95cb47adbeea8f54f1fce83419d07d1482447c62 100644
+--- a/crates/grdr-compat/src/support.rs
++++ b/crates/grdr-compat/src/support.rs
+@@ -125,6 +125,12 @@ impl DeviceKeySupportStatus {
+ }
+ 
+ impl SupportContract {
++    /// Whether a WSL release (`wsl --version`) is new enough for the Windows sensor.
++    #[must_use]
++    pub const fn supports_wsl_release(&self, release: SemVer) -> bool {
++        release.major >= self.platform.windows_wsl_min_major
++    }
++
+     pub fn requires_verified_tls(&self, profile: &str) -> Result<bool, CompatError> {
+         self.profile_tls.get(profile).copied().ok_or_else(|| {
+             CompatError::InvalidSupportContract(format!(
+diff --git a/crates/grdr-compat/tests/support_compat_tests.rs b/crates/grdr-compat/tests/support_compat_tests.rs
+index 9a48c5710c9b5d5400a97ab8690942bf0f233018..243d2ce19d98d9c074832cbd04ceb52749c044a4 100644
+--- a/crates/grdr-compat/tests/support_compat_tests.rs
++++ b/crates/grdr-compat/tests/support_compat_tests.rs
+@@ -36,6 +36,18 @@ fn semver_parse_and_range_matching_work() {
+     assert!(!range.contains(SemVer::new(2, 0, 0)));
+ }
+ 
++#[test]
++fn wsl_two_point_x_releases_meet_the_support_contract() {
++    let support = load_embedded_support_contract().expect("parse embedded support.toml");
++    assert_eq!(support.platform.windows_wsl_min_major, 2);
++    for release in ["2.0.0", "2.4.13", "2.6.1", "3.0.5"] {
++        let release = SemVer::parse(release).expect("release");
++        assert!(support.supports_wsl_release(release), "{release:?}");
++    }
++    let wsl_one = SemVer::parse("1.0.0").expect("release");
++    assert!(!support.supports_wsl_release(wsl_one));
++}
++
+ #[test]
+ fn support_toml_drives_compat_matrix_and_negotiation() {
+     let support = load_embedded_support_contract().expect("parse embedded support.toml");
+diff --git a/crates/grdr-schema/src/limits.rs b/crates/grdr-schema/src/limits.rs
+index b20a7edc89ef05b43527748b9836fc97dad87b3e..7f31729b869dfe73b7f9e660ac61c2966803088d 100644
+--- a/crates/grdr-schema/src/limits.rs
++++ b/crates/grdr-schema/src/limits.rs
+@@ -285,6 +285,32 @@ mod tests {
+         assert_eq!(cfg.endpoint.hook.offline_lock_poll_ms, 5);
+     }
+ 
++    #[test]
++    fn wsl_stream_bounds_load_and_reject_values_the_protocol_cannot_hold() {
++        let loaded = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
++        let ws = &loaded.endpoint.windows_sensor;
++        assert_eq!(ws.wsl_stream_max_payload_bytes, 16_384);
++        assert!(ws.wsl_stream_heartbeat_ms < ws.wsl_stream_heartbeat_timeout_ms);
++
++        let over_the_length_field = EMBEDDED_LIMITS_TOML.replace(
++            "wsl_stream_max_payload_bytes = 16384",
++            "wsl_stream_max_payload_bytes = 65536",
++        );
++        let late_heartbeat = EMBEDDED_LIMITS_TOML.replace(
++            "wsl_stream_heartbeat_ms = 5000",
++            "wsl_stream_heartbeat_ms = 15000",
++        );
++        for (text, key) in [
++            (over_the_length_field, "wsl_stream_max_payload_bytes"),
++            (late_heartbeat, "wsl_stream_heartbeat_ms"),
++        ] {
++            assert!(matches!(
++                parse_limits_toml(&text),
++                Err(LimitsError::InvalidBound { key: found, .. }) if found.contains(key)
++            ));
++        }
++    }
++
+     #[test]
+     fn watchdog_margin_reserves_time_for_providers() {
+         let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+diff --git a/crates/grdr-schema/src/limits_types.rs b/crates/grdr-schema/src/limits_types.rs
+index 7c677e38ae152caa8fc10c8a943232b9e61d4ad9..c4ff732a29594474d70893380bb9e824e01c065a 100644
+--- a/crates/grdr-schema/src/limits_types.rs
++++ b/crates/grdr-schema/src/limits_types.rs
+@@ -184,6 +184,20 @@ pub struct EndpointWindowsSensorLimits {
+     pub wsl_guest_max_connections: usize,
+     pub wsl_guest_max_connections_per_vm: usize,
+     pub wsl_pipe_poll_ms: u32,
++    /// Largest event payload, in bytes, a guest may send in one stream frame.
++    pub wsl_stream_max_payload_bytes: usize,
++    /// Frames per second one guest connection may send before the host drops it.
++    pub wsl_stream_max_frames_per_s: u32,
++    /// How often a guest sends a heartbeat, in milliseconds.
++    pub wsl_stream_heartbeat_ms: u32,
++    /// How often the guest sensor is polled for events, in milliseconds.
++    pub wsl_guest_poll_ms: u32,
++    /// Silence on a guest connection, in milliseconds, after which the guest counts as missing.
++    pub wsl_stream_heartbeat_timeout_ms: u32,
++    /// Guest events the host holds for the engine before it drops the newest and reports it.
++    pub wsl_stream_queue_events: usize,
++    /// Seconds a missing guest stays reported before the host forgets it.
++    pub wsl_guest_gap_retention_s: u64,
+     pub eventlog_xml_queue_max: usize,
+     pub ai_payload_max_chars: usize,
+     pub odr_output_max_bytes: usize,
+diff --git a/crates/grdr-schema/src/limits_validate_windows.rs b/crates/grdr-schema/src/limits_validate_windows.rs
+index 7df636e52cee05b238b6f782d96e07b775f19f0b..73272a6db73cdcf0f4e85170273ec89e417c16aa 100644
+--- a/crates/grdr-schema/src/limits_validate_windows.rs
++++ b/crates/grdr-schema/src/limits_validate_windows.rs
+@@ -43,6 +43,13 @@ pub(crate) const WINDOWS_SENSOR_KEYS: &[&str] = &[
+     "wsl_guest_max_connections",
+     "wsl_guest_max_connections_per_vm",
+     "wsl_pipe_poll_ms",
++    "wsl_stream_max_payload_bytes",
++    "wsl_stream_max_frames_per_s",
++    "wsl_stream_heartbeat_ms",
++    "wsl_guest_poll_ms",
++    "wsl_stream_heartbeat_timeout_ms",
++    "wsl_stream_queue_events",
++    "wsl_guest_gap_retention_s",
+     "eventlog_xml_queue_max",
+     "ai_payload_max_chars",
+     "odr_output_max_bytes",
+@@ -102,6 +109,13 @@ pub(crate) fn parse_windows_sensor(
+             "wsl_guest_max_connections_per_vm",
+         )?,
+         wsl_pipe_poll_ms: req_u32(sections, ws, "wsl_pipe_poll_ms")?,
++        wsl_stream_max_payload_bytes: req_usize(sections, ws, "wsl_stream_max_payload_bytes")?,
++        wsl_stream_max_frames_per_s: req_u32(sections, ws, "wsl_stream_max_frames_per_s")?,
++        wsl_stream_heartbeat_ms: req_u32(sections, ws, "wsl_stream_heartbeat_ms")?,
++        wsl_guest_poll_ms: req_u32(sections, ws, "wsl_guest_poll_ms")?,
++        wsl_stream_heartbeat_timeout_ms: req_u32(sections, ws, "wsl_stream_heartbeat_timeout_ms")?,
++        wsl_stream_queue_events: req_usize(sections, ws, "wsl_stream_queue_events")?,
++        wsl_guest_gap_retention_s: req_u64(sections, ws, "wsl_guest_gap_retention_s")?,
+         eventlog_xml_queue_max: req_usize(sections, ws, "eventlog_xml_queue_max")?,
+         ai_payload_max_chars: req_usize(sections, ws, "ai_payload_max_chars")?,
+         odr_output_max_bytes: req_usize(sections, ws, "odr_output_max_bytes")?,
+@@ -257,6 +271,34 @@ pub(crate) fn validate_windows_sensor(ws: &EndpointWindowsSensorLimits) -> Resul
+             "endpoint.windows_sensor.wsl_pipe_poll_ms",
+             u64::from(ws.wsl_pipe_poll_ms),
+         ),
++        (
++            "endpoint.windows_sensor.wsl_stream_max_payload_bytes",
++            ws.wsl_stream_max_payload_bytes as u64,
++        ),
++        (
++            "endpoint.windows_sensor.wsl_stream_max_frames_per_s",
++            u64::from(ws.wsl_stream_max_frames_per_s),
++        ),
++        (
++            "endpoint.windows_sensor.wsl_stream_heartbeat_ms",
++            u64::from(ws.wsl_stream_heartbeat_ms),
++        ),
++        (
++            "endpoint.windows_sensor.wsl_guest_poll_ms",
++            u64::from(ws.wsl_guest_poll_ms),
++        ),
++        (
++            "endpoint.windows_sensor.wsl_stream_heartbeat_timeout_ms",
++            u64::from(ws.wsl_stream_heartbeat_timeout_ms),
++        ),
++        (
++            "endpoint.windows_sensor.wsl_stream_queue_events",
++            ws.wsl_stream_queue_events as u64,
++        ),
++        (
++            "endpoint.windows_sensor.wsl_guest_gap_retention_s",
++            ws.wsl_guest_gap_retention_s,
++        ),
+         (
+             "endpoint.windows_sensor.eventlog_xml_queue_max",
+             ws.eventlog_xml_queue_max as u64,
+@@ -319,5 +361,15 @@ pub(crate) fn validate_windows_sensor(ws: &EndpointWindowsSensorLimits) -> Resul
+         ws.wsl_guest_max_connections_per_vm as u64,
+         ws.wsl_guest_max_connections as u64,
+     )?;
++    ensure_le(
++        "endpoint.windows_sensor.wsl_stream_max_payload_bytes (the 16-bit frame length field)",
++        ws.wsl_stream_max_payload_bytes as u64,
++        u64::from(u16::MAX),
++    )?;
++    ensure_le(
++        "endpoint.windows_sensor.wsl_stream_heartbeat_ms (the host must see a heartbeat before it times out)",
++        u64::from(ws.wsl_stream_heartbeat_ms).saturating_add(1),
++        u64::from(ws.wsl_stream_heartbeat_timeout_ms),
++    )?;
+     Ok(())
+ }
+diff --git a/crates/grdr-sensor-host/README.md b/crates/grdr-sensor-host/README.md
+index 6281f76d0abc47305627a72f970336fc88d04235..dabce3bebb27241cdc5ff67e289ca4b7fd8d7db1 100644
+--- a/crates/grdr-sensor-host/README.md
++++ b/crates/grdr-sensor-host/README.md
+@@ -8,7 +8,7 @@ Composes the per-OS endpoint telemetry sensors into a single pollable host inter
+ 
+ - **Linux**: Loads the signed eBPF kernel object (falling back to procfs polling when no kernel object is configured, no kernel-object trust key is present, or attach fails), drains ring buffers up to configured limits, tracks agent-store inodes, reconciles container session cgroups, enriches actions with Kubernetes pod workloads from CRI, optionally consumes the gVisor `seccheck` stream when `LinuxPodConfig.seccheck` is configured, and optionally starts the fanotify hold and DNS interposer fronts when running in `Mediate` mode.
+ - **macOS**: Starts `MacOsTier1EventSource::live()` wrapped in `MacOsSensor` and reports Tier-1 coverage.
+-- **Windows**: Resolves `WindowsEtwConfig` (defaulting to `default_etw_session_descriptor()` or verifying a signed `etw-sources.json` override), starts `LiveWindowsEtwSource::new(...)` wrapped in `WindowsSensor`, reports ETW session coverage, and forwards tamper findings to the configured sink.
++- **Windows**: Resolves `WindowsEtwConfig` (defaulting to `default_etw_session_descriptor()` or verifying a signed `etw-sources.json` override), starts `LiveWindowsEtwSource::new(...)` wrapped in `WindowsSensor`, reports ETW session coverage, and forwards tamper findings to the configured sink. With `WindowsWslConfig::Serve` it also hosts the WSL2 guests of the machine: their events join `poll`, and each guest is a `wsl-guest:<distribution>` coverage source that reads `wsl_guest_missing` until its heartbeat arrives and again when it stops.
+ 
+ ## Modes and Output
+ 
+diff --git a/crates/grdr-sensor-host/src/config.rs b/crates/grdr-sensor-host/src/config.rs
+index acf921d8b0063fce8ebe9fef84dbb82dd6d9c6a4..4e6b83317297d94c4afa3e0be084fcc0cf87fcb3 100644
+--- a/crates/grdr-sensor-host/src/config.rs
++++ b/crates/grdr-sensor-host/src/config.rs
+@@ -84,9 +84,19 @@ pub enum WindowsEtwConfig {
+     SignedOverride(WindowsEtwOverride),
+ }
+ 
++/// Whether this host serves the WSL2 guests of its machine.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
++pub enum WindowsWslConfig {
++    /// Binds the enrolment pipe and the Hyper-V socket and reports every guest's coverage.
++    Serve,
++    #[default]
++    Off,
++}
++
+ #[derive(Debug, Clone, PartialEq, Eq, Default)]
+ pub struct WindowsSensorConfig {
+     pub etw: WindowsEtwConfig,
++    pub wsl: WindowsWslConfig,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+diff --git a/crates/grdr-sensor-host/src/coverage.rs b/crates/grdr-sensor-host/src/coverage.rs
+index 99021cad1449b7cdedfd2ede04e064a3d03725f0..9f637b7b906cb710702c387ab91278279263f5a9 100644
+--- a/crates/grdr-sensor-host/src/coverage.rs
++++ b/crates/grdr-sensor-host/src/coverage.rs
+@@ -57,6 +57,12 @@ pub enum SensorReasonCode {
+     EtwSessionNotRunning,
+     #[cfg(target_os = "windows")]
+     EtwStartFailed,
++    #[cfg(target_os = "windows")]
++    WslHostStartFailed,
++    #[cfg(target_os = "windows")]
++    WslGuestMissing,
++    #[cfg(target_os = "windows")]
++    WslGuestEventsDropped,
+     PollFailed,
+     DispatchFailed,
+     #[cfg(unix)]
+@@ -133,6 +139,12 @@ impl SensorReasonCode {
+             Self::EtwSessionNotRunning => "etw_session_not_running",
+             #[cfg(target_os = "windows")]
+             Self::EtwStartFailed => "etw_start_failed",
++            #[cfg(target_os = "windows")]
++            Self::WslHostStartFailed => "wsl_host_start_failed",
++            #[cfg(target_os = "windows")]
++            Self::WslGuestMissing => "wsl_guest_missing",
++            #[cfg(target_os = "windows")]
++            Self::WslGuestEventsDropped => "wsl_guest_events_dropped",
+             Self::PollFailed => "poll_failed",
+             Self::DispatchFailed => "dispatch_failed",
+             #[cfg(unix)]
+diff --git a/crates/grdr-sensor-host/src/lib.rs b/crates/grdr-sensor-host/src/lib.rs
+index 0e193e4153bec142f333db13b37b13450e934d16..d9c1b2df57fa317e320c02f212ff70a9d4978f45 100644
+--- a/crates/grdr-sensor-host/src/lib.rs
++++ b/crates/grdr-sensor-host/src/lib.rs
+@@ -22,6 +22,8 @@ mod linux_seccheck_stream;
+ mod linux_sync;
+ #[cfg(target_os = "linux")]
+ mod linux_workloads;
++#[cfg(target_os = "windows")]
++mod windows_wsl;
+ 
+ use grdr_model::ActionAttempt;
+ #[cfg(not(target_os = "linux"))]
+@@ -32,7 +34,7 @@ pub use config::{
+     KERNEL_OBJECT_KEY_ID, LinuxKernelConfig, LinuxNodeConfig, LinuxPodConfig, LinuxSensorConfig,
+     NoopFindingsSink, OpenDecider, OpenDecisionRequest, SeccheckFrontConfig, SensorHostConfig,
+     SensorHostLimits, SensorMode, WindowsEtwConfig, WindowsEtwOverride, WindowsSensorConfig,
+-    select_kernel_object_key,
++    WindowsWslConfig, select_kernel_object_key,
+ };
+ pub use coverage::{
+     SensorCoverage, SensorReason, SensorReasonCode, SensorReport, degraded_reason, unrecorded_gaps,
+@@ -62,6 +64,8 @@ pub struct SensorHost {
+     poll_fault: Option<SensorReason>,
+     #[cfg(any(target_os = "linux", target_os = "windows"))]
+     findings_sink: Box<dyn FindingsSink>,
++    #[cfg(target_os = "windows")]
++    wsl: windows_wsl::WslGuests,
+ }
+ 
+ impl SensorHost {
+@@ -76,6 +80,8 @@ impl SensorHost {
+         let setup = linux::linux_setup(&config);
+         #[cfg(not(target_os = "linux"))]
+         let setup = os_sensor_setup(&config);
++        #[cfg(target_os = "windows")]
++        let wsl = windows_wsl::WslGuests::start(&config);
+         Self {
+             sensor: setup.sensor,
+             baseline: setup.reports,
+@@ -83,10 +89,24 @@ impl SensorHost {
+             poll_fault: None,
+             #[cfg(any(target_os = "linux", target_os = "windows"))]
+             findings_sink,
++            #[cfg(target_os = "windows")]
++            wsl,
+         }
+     }
+ 
++    /// Events of the host sensor, and on Windows up to `max_events` more from WSL2 guests.
+     pub fn poll(&mut self, max_events: usize) -> Vec<ActionAttempt> {
++        #[cfg(target_os = "windows")]
++        {
++            let mut attempts = self.poll_os_sensor(max_events);
++            attempts.extend(self.wsl.drain(max_events));
++            attempts
++        }
++        #[cfg(not(target_os = "windows"))]
++        self.poll_os_sensor(max_events)
++    }
++
++    fn poll_os_sensor(&mut self, max_events: usize) -> Vec<ActionAttempt> {
+         let Some(sensor) = self.sensor.as_mut() else {
+             return Vec::new();
+         };
+@@ -144,6 +164,12 @@ impl SensorHost {
+             );
+             reports
+         };
++        #[cfg(target_os = "windows")]
++        let reports = {
++            let mut reports = reports;
++            reports.extend(self.wsl.reports());
++            reports
++        };
+         reports
+     }
+ }
+diff --git a/crates/grdr-sensor-host/src/windows_wsl.rs b/crates/grdr-sensor-host/src/windows_wsl.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2a1471abeb64be77201a98c3e240b29deaff236
+--- /dev/null
++++ b/crates/grdr-sensor-host/src/windows_wsl.rs
+@@ -0,0 +1,153 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++
++//! Hosts the WSL2 guests of this machine: the events their Linux sensors send join the sensor
++//! poll, and every guest is a coverage source that reads as a gap until its heartbeat arrives.
++
++use grdr_model::ActionAttempt;
++use grdr_model::log_safe::sanitize_log_fragment;
++use grdr_sensor_windows::{
++    DeviceStamp, WslGuestCoverage, WslGuestGap, WslGuestHealth, WslGuestHost, WslHostStart,
++};
++
++use crate::config::{SensorHostConfig, WindowsWslConfig};
++use crate::coverage::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
++
++const HOST_SOURCE: &str = "wsl-guest-host";
++const GUEST_SOURCE_PREFIX: &str = "wsl-guest:";
++const GUEST_LABEL_MAX_BYTES: usize = 64;
++
++/// Whether this host serves WSL2 guests, as a state rather than flags.
++pub(crate) enum WslGuests {
++    NotServing,
++    Serving(WslGuestHost),
++    StartFailed(SensorReason),
++}
++
++impl WslGuests {
++    pub(crate) fn start(config: &SensorHostConfig) -> Self {
++        if config.windows.wsl == WindowsWslConfig::Off {
++            return Self::NotServing;
++        }
++        let device = DeviceStamp {
++            device_id: config.device_id.clone(),
++            device_name: config.device_name.clone(),
++        };
++        match WslGuestHost::start(device) {
++            Ok(WslHostStart::Running(host)) => Self::Serving(host),
++            Ok(WslHostStart::NoGuestsPossible) => Self::NotServing,
++            Err(err) => Self::StartFailed(SensorReason::with_detail(
++                SensorReasonCode::WslHostStartFailed,
++                &err.to_string(),
++            )),
++        }
++    }
++
++    pub(crate) fn drain(&self, max_events: usize) -> Vec<ActionAttempt> {
++        match self {
++            Self::Serving(host) => host.drain_events(max_events),
++            Self::NotServing | Self::StartFailed(_) => Vec::new(),
++        }
++    }
++
++    pub(crate) fn reports(&self) -> Vec<SensorReport> {
++        match self {
++            Self::NotServing => Vec::new(),
++            Self::StartFailed(reason) => vec![SensorReport::new(
++                HOST_SOURCE,
++                SensorCoverage::Unavailable(reason.clone()),
++            )],
++            Self::Serving(host) => host.coverage().iter().map(guest_report).collect(),
++        }
++    }
++}
++
++fn guest_report(guest: &WslGuestCoverage) -> SensorReport {
++    let source = format!(
++        "{GUEST_SOURCE_PREFIX}{}",
++        sanitize_log_fragment(&guest.guest, GUEST_LABEL_MAX_BYTES)
++    );
++    SensorReport::new(&source, guest_coverage(&guest.health))
++}
++
++fn guest_coverage(health: &WslGuestHealth) -> SensorCoverage {
++    match health {
++        WslGuestHealth::Streaming => SensorCoverage::Full,
++        WslGuestHealth::EventsDropped(count) => SensorCoverage::Reduced(SensorReason::with_detail(
++            SensorReasonCode::WslGuestEventsDropped,
++            &count.to_string(),
++        )),
++        WslGuestHealth::Missing(gap) => SensorCoverage::Unavailable(missing(gap)),
++    }
++}
++
++fn missing(gap: &WslGuestGap) -> SensorReason {
++    SensorReason::with_detail(SensorReasonCode::WslGuestMissing, &gap.to_string())
++}
++
++#[cfg(test)]
++mod tests {
++    use grdr_sensor_windows::StreamEnd;
++
++    use super::*;
++
++    fn coverage_of(health: WslGuestHealth) -> SensorReport {
++        guest_report(&WslGuestCoverage {
++            guest: "Ubuntu".to_string(),
++            health,
++        })
++    }
++
++    #[test]
++    fn a_streaming_guest_is_covered_and_named_by_its_distribution() {
++        let report = coverage_of(WslGuestHealth::Streaming);
++        assert_eq!(report.source, "wsl-guest:Ubuntu");
++        assert_eq!(report.coverage, SensorCoverage::Full);
++    }
++
++    #[test]
++    fn every_way_a_guest_goes_quiet_is_an_unavailable_wsl_guest_missing() {
++        for gap in [
++            WslGuestGap::AwaitingEnrolment,
++            WslGuestGap::AwaitingHeartbeat,
++            WslGuestGap::HeartbeatLost,
++            WslGuestGap::Ended(StreamEnd::GuestClosed),
++        ] {
++            let report = coverage_of(WslGuestHealth::Missing(gap));
++            let SensorCoverage::Unavailable(reason) = report.coverage else {
++                panic!("a missing guest must be unavailable");
++            };
++            assert_eq!(reason.code, SensorReasonCode::WslGuestMissing);
++            assert!(!reason.detail.is_empty());
++        }
++    }
++
++    #[test]
++    fn dropped_events_reduce_the_coverage_with_their_count() {
++        let SensorCoverage::Reduced(reason) =
++            coverage_of(WslGuestHealth::EventsDropped(3)).coverage
++        else {
++            panic!("dropped events must reduce coverage");
++        };
++        assert_eq!(reason.code, SensorReasonCode::WslGuestEventsDropped);
++        assert_eq!(reason.detail, "3");
++    }
++
++    #[test]
++    fn a_hostile_distribution_name_cannot_forge_a_report_source() {
++        let report = guest_report(&WslGuestCoverage {
++            guest: "x\nwindows-etw".to_string(),
++            health: WslGuestHealth::Streaming,
++        });
++        assert!(report.source.starts_with(GUEST_SOURCE_PREFIX));
++        assert!(!report.source.contains('\n'));
++    }
++
++    #[test]
++    fn a_host_that_does_not_serve_guests_reports_nothing() {
++        let config = SensorHostConfig::observe("dev", "host");
++        let guests = WslGuests::start(&config);
++        assert!(guests.reports().is_empty());
++        assert!(guests.drain(8).is_empty());
++    }
++}
+diff --git a/crates/grdr-sensor-linux/src/catalogue.rs b/crates/grdr-sensor-linux/src/catalogue.rs
+index 419fc2eafd5f745d572998b377435644217246bf..e2fe46b54f596b304b210a5dc3fb3a9337cb8d30 100644
+--- a/crates/grdr-sensor-linux/src/catalogue.rs
++++ b/crates/grdr-sensor-linux/src/catalogue.rs
+@@ -3,6 +3,7 @@
+ 
+ #![deny(clippy::arithmetic_side_effects)]
+ 
++use std::collections::BTreeSet;
+ use std::path::{Path, PathBuf};
+ 
+ use serde::{Deserialize, Serialize};
+@@ -40,6 +41,27 @@ pub struct HarnessCatalogue {
+ }
+ 
+ impl HarnessMatchRule {
++    /// A rule that matches a process whose command name is `id` or one of `names`.
++    pub fn comm_exact<'a>(
++        id: &str,
++        display_name: &str,
++        names: impl IntoIterator<Item = &'a str>,
++    ) -> Self {
++        let mut patterns: BTreeSet<String> = names
++            .into_iter()
++            .map(str::trim)
++            .filter(|name| !name.is_empty())
++            .map(str::to_owned)
++            .collect();
++        patterns.insert(id.to_owned());
++        Self {
++            id: id.to_owned(),
++            display_name: display_name.to_owned(),
++            kind: HarnessMatchKind::CommExact,
++            patterns: patterns.into_iter().collect(),
++        }
++    }
++
+     pub fn matches(
+         &self,
+         comm_lower: &str,
+@@ -308,6 +330,19 @@ mod tests {
+ 
+     use super::*;
+ 
++    #[test]
++    fn comm_exact_rule_matches_the_id_and_every_name_once_and_ignores_blanks() {
++        let rule = HarnessMatchRule::comm_exact(
++            "claude-code",
++            "Claude Code",
++            ["claude", " claude ", "", "claude-code"],
++        );
++        assert_eq!(rule.kind, HarnessMatchKind::CommExact);
++        assert_eq!(rule.patterns, ["claude", "claude-code"]);
++        assert!(rule.matches("claude", "", None, &[]));
++        assert!(!rule.matches("claudette", "", None, &[]));
++    }
++
+     #[test]
+     fn loads_json_and_toml_catalogues_without_hardcoded_lists() {
+         let dir = std::env::temp_dir().join(format!("grdr-cat-test-{}", std::process::id()));
+diff --git a/crates/grdr-sensor-windows/README.md b/crates/grdr-sensor-windows/README.md
+index ad5550b91255ea2e6e4aa284879ba0e5904c847e..f45332f326b95362331b3971a1197f6e876c9614 100644
+--- a/crates/grdr-sensor-windows/README.md
++++ b/crates/grdr-sensor-windows/README.md
+@@ -11,6 +11,7 @@ The endpoint launcher `grdr-run` on Windows, and the native components in [`plat
+ - **Event tracing** (`etw`, `win_etw`): opens one Windows trace session using a signed list of event sources. Each provider is enabled only for the event keywords listed in the manifest, so busy providers such as Kernel-File do not flood the session.
+ - **Firewall** (`wfp`, `win_wfp`): builds, applies and removes Windows Filtering Platform filters. A contained session can reach only the local proxy (TCP to `127.0.0.1` or `::1`) and accepts no inbound connections. `WfpFenceRegistry` keeps session filters in force: it re-creates any that are missing at start and after the Base Filtering Engine restarts, which `WfpBfeWatch` reports.
+ - **AMSI support**: the pipe server that evaluates script content streamed by `grdr_amsi.dll`, and the shared table of agent processes (`AmsiLineageWriter`), keyed on process id and creation time.
++- **WSL2 guests** (`WslGuestHost`): serves the enrolment pipe the WSL plugin asks for tokens and the Hyper-V socket guests connect to. An accepted guest keeps its connection and streams heartbeats and the events of its Linux sensor. The host attaches the machine's device, the WSL session, the virtual machine and the distribution from its own record, so a guest cannot claim another's. Each guest reads as a coverage gap (`WslGuestHealth`) until its heartbeat arrives and again when the heartbeat stops. Frame size, rate, silence and queue bounds are the `wsl_stream_*` keys of `contracts/limits.toml`.
+ - **Log parsing**: reads Sysmon events and PowerShell script block events (4104) from their XML and normalises them, with a capture level that controls how much text is kept.
+ - **Driver protocol** (`driver_seam`): the message format, deadlines and boot guard for the optional kernel driver. When no driver is present a user-mode fallback is used (`FallbackUserModeDriverSeam`).
+ - **Containment plans** (`plan_tool_containment`): job object, write-restricted token and deny-ACE plans for a tool's process.
+diff --git a/crates/grdr-sensor-windows/src/lib.rs b/crates/grdr-sensor-windows/src/lib.rs
+index 8b1a82968b65a71d10cbb93a9ec7096e81e16c16..607539823521596f48ad50df156d4a8024df5b0e 100644
+--- a/crates/grdr-sensor-windows/src/lib.rs
++++ b/crates/grdr-sensor-windows/src/lib.rs
+@@ -25,6 +25,14 @@ pub mod win_process;
+ pub mod win_wfp;
+ pub mod win_wsl_host;
+ mod wsl_enroll;
++#[cfg(any(windows, test))]
++mod wsl_event_queue;
++#[cfg(any(windows, test))]
++mod wsl_guest_session;
++#[cfg(any(windows, test))]
++mod wsl_registry;
++#[cfg(any(windows, test))]
++mod wsl_stream;
+ mod wsl_tokens;
+ 
+ #[cfg(windows)]
+@@ -79,6 +87,8 @@ mod win_wfp_filters;
+ mod win_wfp_sys;
+ #[cfg(windows)]
+ mod win_wsl_listener;
++#[cfg(windows)]
++mod wsl_guest_host;
+ 
+ use std::collections::VecDeque;
+ 
+@@ -182,10 +192,16 @@ pub use win_wfp_bfe::{BfeWfpEngine, WfpBfeWatch};
+ pub use win_wsl_host::WslEnrollPipeServer;
+ pub use win_wsl_host::{WslGuestStreamRecord, brand_wsl_guest_path, decode_wsl_guest_vsock_frame};
+ #[cfg(windows)]
+-pub use win_wsl_listener::{
+-    WslEnrollmentEvent, WslGuestListener, register_guest_service, vsock_service_guid,
+-};
++pub use win_wsl_listener::{WslGuestListener, register_guest_service, vsock_service_guid};
+ pub use wsl_enroll::{accept_enrollment, read_enrollment_frame};
++#[cfg(windows)]
++pub use wsl_guest_host::{WslGuestHost, WslHostStart};
++#[cfg(windows)]
++pub use wsl_guest_session::WslEnrollmentEvent;
++#[cfg(windows)]
++pub use wsl_registry::{StreamEnd, WslGuestCoverage, WslGuestGap, WslGuestHealth};
++#[cfg(windows)]
++pub use wsl_stream::DeviceStamp;
+ pub use wsl_tokens::{SingleUseWslToken, TokenRedemption, WslEnrollmentTokenStore};
+ 
+ pub const CODE_WINSENS_ETW: &str = "GRDR-WINSENS-0001";
+diff --git a/crates/grdr-sensor-windows/src/win_wsl_host.rs b/crates/grdr-sensor-windows/src/win_wsl_host.rs
+index f2c309542c6b791d300da38907473adac96b66f0..f958e1dcc486057cfd888c85b1c24dafb98af824 100644
+--- a/crates/grdr-sensor-windows/src/win_wsl_host.rs
++++ b/crates/grdr-sensor-windows/src/win_wsl_host.rs
+@@ -165,10 +165,11 @@ impl WslEnrollPipeServer {
+         &self.dacl_spec
+     }
+ 
++    /// Serves one plug-in request and returns the WSL session it handed a token to, if any.
+     pub fn dispense_one(
+         &self,
+         store: &crate::wsl_tokens::WslEnrollmentTokenStore,
+-    ) -> Result<bool, WindowsSensorError> {
++    ) -> Result<Option<u32>, WindowsSensorError> {
+         use std::os::windows::io::AsRawHandle;
+         use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError, HANDLE};
+         use windows_sys::Win32::Storage::FileSystem::{FlushFileBuffers, WriteFile};
+@@ -226,7 +227,9 @@ impl WslEnrollPipeServer {
+             Duration::from_millis(u64::from(limits.wsl_guest_io_timeout_ms)),
+             Duration::from_millis(u64::from(limits.wsl_pipe_poll_ms)),
+         );
+-        let dispensed = if let Some(tok) = session.and_then(|id| store.dispense_token(id)) {
++        let dispensed = if let Some((id, tok)) =
++            session.and_then(|id| store.dispense_token(id).map(|tok| (id, tok)))
++        {
+             let bytes = tok.as_bytes();
+             let mut written: u32 = 0;
+             #[allow(
+@@ -243,9 +246,9 @@ impl WslEnrollPipeServer {
+                     std::ptr::null_mut(),
+                 )
+             };
+-            ok != 0 && written == u32::try_from(bytes.len()).unwrap_or(0)
++            (ok != 0 && written == u32::try_from(bytes.len()).unwrap_or(0)).then_some(id)
+         } else {
+-            false
++            None
+         };
+         #[allow(
+             unsafe_code,
+@@ -514,7 +517,7 @@ mod tests {
+             let read = pipe.read(&mut buf).expect("read token");
+             buf[..read].to_vec()
+         });
+-        assert!(server.dispense_one(&store).expect("dispense"));
++        assert_eq!(server.dispense_one(&store).expect("dispense"), Some(9));
+         assert_eq!(client.join().expect("client"), b"tok-pipe");
+         assert_eq!(
+             store.redeem(b"tok-pipe", 8),
+@@ -544,7 +547,7 @@ mod tests {
+             std::thread::sleep(Duration::from_secs(4));
+             drop(pipe);
+         });
+-        assert!(!server.dispense_one(&store).expect("dispense"));
++        assert_eq!(server.dispense_one(&store).expect("dispense"), None);
+         assert_eq!(store.pending_count(), 1, "the token was not handed out");
+         client.join().expect("client");
+     }
+diff --git a/crates/grdr-sensor-windows/src/win_wsl_listener.rs b/crates/grdr-sensor-windows/src/win_wsl_listener.rs
+index 7c509fc065afa55973c8d819a7ad6f0c0dc0c07e..2be9bfb06fe1b2a08b0ae5ae828de1c01c558d1f 100644
+--- a/crates/grdr-sensor-windows/src/win_wsl_listener.rs
++++ b/crates/grdr-sensor-windows/src/win_wsl_listener.rs
+@@ -2,14 +2,10 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ #![deny(clippy::arithmetic_side_effects)]
+ 
+-use std::collections::BTreeMap;
+-use std::io::{Read, Write};
+ use std::net::TcpStream;
+ use std::os::windows::io::{FromRawSocket, OwnedSocket};
+-use std::sync::Mutex;
+ use std::sync::OnceLock;
+-use std::sync::atomic::{AtomicBool, Ordering};
+-use std::time::{Duration, Instant};
++use std::time::Duration;
+ 
+ use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+ use windows_sys::Win32::Networking::WinSock::{
+@@ -23,13 +19,9 @@ use windows_sys::Win32::System::Registry::{
+ };
+ use windows_sys::core::GUID;
+ 
+-use grdr_windows_wire::wsl_frame::{WSL_ACK_ACCEPTED, WSL_ACK_REFUSED};
+-
+ use crate::WindowsSensorError;
+-use crate::sensor_limits::windows_sensor_limits;
+-use crate::win_wsl_host::WslGuestStreamRecord;
+-use crate::wsl_enroll::accept_enrollment;
+-use crate::wsl_tokens::WslEnrollmentTokenStore;
++use crate::wsl_guest_host::GuestAcceptor;
++use crate::wsl_guest_session::GuestConnection;
+ 
+ const HV_PROTOCOL_RAW: i32 = 1;
+ const WINSOCK_VERSION_2_2: u16 = 0x0202;
+@@ -40,13 +32,6 @@ const GUEST_SERVICES_KEY: &str =
+     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices";
+ const LISTEN_BACKLOG: i32 = 8;
+ 
+-/// Outcome of one guest connection, reported to the daemon.
+-#[derive(Debug, Clone, PartialEq, Eq)]
+-pub enum WslEnrollmentEvent {
+-    Enrolled(WslGuestStreamRecord),
+-    Refused(String),
+-}
+-
+ /// Listener for WSL2 guests. A guest `AF_VSOCK` connection to the host on `port` arrives as a
+ /// Hyper-V socket on the service id the host derives from that port.
+ pub struct WslGuestListener {
+@@ -54,35 +39,6 @@ pub struct WslGuestListener {
+     service_id: GUID,
+ }
+ 
+-struct GuestConnection {
+-    socket: OwnedSocket,
+-    vm_id: String,
+-}
+-
+-/// Reads from a guest socket under one deadline for the whole frame, so a guest that sends a
+-/// byte at a time cannot hold a connection slot past it.
+-struct DeadlineReader {
+-    stream: TcpStream,
+-    deadline: Instant,
+-}
+-
+-/// Open guest connections, in total and per Hyper-V VM, so one VM cannot use every slot.
+-struct ConnectionBudget {
+-    open: Mutex<BTreeMap<String, usize>>,
+-    max_total: usize,
+-    max_per_vm: usize,
+-}
+-
+-struct ConnectionPermit<'a> {
+-    budget: &'a ConnectionBudget,
+-    vm_id: String,
+-}
+-
+-enum Admission<'a> {
+-    Admitted(ConnectionPermit<'a>),
+-    Refused(&'static str),
+-}
+-
+ static WINSOCK: OnceLock<i32> = OnceLock::new();
+ 
+ /// Hyper-V socket service id the guest reaches when it connects to vsock port `port`.
+@@ -130,6 +86,25 @@ fn start_winsock() -> Result<(), WindowsSensorError> {
+     }
+ }
+ 
++/// Whether this host offers Hyper-V sockets, the only way a WSL2 guest can reach it.
++pub fn hyperv_sockets_available() -> bool {
++    if start_winsock().is_err() {
++        return false;
++    }
++    #[allow(unsafe_code, reason = "Probe for the Hyper-V socket provider.")]
++    // SAFETY: socket takes no pointers.
++    let sock = unsafe { socket(i32::from(AF_HYPERV), SOCK_STREAM, HV_PROTOCOL_RAW) };
++    if sock == INVALID_SOCKET {
++        return false;
++    }
++    #[allow(unsafe_code, reason = "Close the probe socket once.")]
++    // SAFETY: sock is the socket created above and is closed once.
++    unsafe {
++        let _ = closesocket(sock);
++    }
++    true
++}
++
+ fn wide(text: &str) -> Vec<u16> {
+     text.encode_utf16().chain(std::iter::once(0)).collect()
+ }
+@@ -253,50 +228,8 @@ impl WslGuestListener {
+         guid_text(&self.service_id)
+     }
+ 
+-    /// Accepts guests until `stop` is set. Each connection is served on its own thread,
+-    /// capped at the token budget, and reported through `on_event`.
+-    pub fn serve<F>(
+-        &self,
+-        stop: &AtomicBool,
+-        store: &WslEnrollmentTokenStore,
+-        on_event: F,
+-    ) -> Result<(), WindowsSensorError>
+-    where
+-        F: Fn(WslEnrollmentEvent) + Sync,
+-    {
+-        let limits = windows_sensor_limits()?;
+-        let io_timeout = Duration::from_millis(u64::from(limits.wsl_guest_io_timeout_ms));
+-        let poll_ms = i32::try_from(limits.wsl_guest_io_timeout_ms).unwrap_or(i32::MAX);
+-        let budget = ConnectionBudget::new(
+-            limits.wsl_guest_max_connections,
+-            limits.wsl_guest_max_connections_per_vm,
+-        );
+-        std::thread::scope(|scope| {
+-            while !stop.load(Ordering::Relaxed) {
+-                if !self.wait_for_guest(poll_ms) {
+-                    continue;
+-                }
+-                let Some(connection) = self.accept_guest() else {
+-                    continue;
+-                };
+-                let permit = match budget.admit(&connection.vm_id) {
+-                    Admission::Admitted(permit) => permit,
+-                    Admission::Refused(reason) => {
+-                        on_event(WslEnrollmentEvent::Refused(reason.to_string()));
+-                        continue;
+-                    }
+-                };
+-                let on_event = &on_event;
+-                scope.spawn(move || {
+-                    let _permit = permit;
+-                    on_event(serve_guest(connection, io_timeout, store));
+-                });
+-            }
+-        });
+-        Ok(())
+-    }
+-
+-    fn wait_for_guest(&self, timeout_ms: i32) -> bool {
++    fn wait_for_guest(&self, timeout: Duration) -> bool {
++        let timeout_ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+         let mut poll = WSAPOLLFD {
+             fd: self.socket,
+             events: POLLRDNORM,
+@@ -335,12 +268,22 @@ impl WslGuestListener {
+         // SAFETY: raw is a fresh socket returned by accept and is owned only here.
+         let socket = unsafe { OwnedSocket::from_raw_socket(raw as u64 as _) };
+         Some(GuestConnection {
+-            socket,
++            stream: TcpStream::from(socket),
+             vm_id: guid_text(&peer.VmId),
+         })
+     }
+ }
+ 
++impl GuestAcceptor for WslGuestListener {
++    fn accept(&self, wait: Duration) -> Option<GuestConnection> {
++        if self.wait_for_guest(wait) {
++            self.accept_guest()
++        } else {
++            None
++        }
++    }
++}
++
+ impl Drop for WslGuestListener {
+     fn drop(&mut self) {
+         #[allow(unsafe_code, reason = "Close the listening socket once.")]
+@@ -351,97 +294,9 @@ impl Drop for WslGuestListener {
+     }
+ }
+ 
+-impl ConnectionBudget {
+-    fn new(max_total: usize, max_per_vm: usize) -> Self {
+-        Self {
+-            open: Mutex::new(BTreeMap::new()),
+-            max_total,
+-            max_per_vm,
+-        }
+-    }
+-
+-    fn admit(&self, vm_id: &str) -> Admission<'_> {
+-        let Ok(mut open) = self.open.lock() else {
+-            return Admission::Refused("connection budget unavailable");
+-        };
+-        let total: usize = open.values().sum();
+-        if total >= self.max_total {
+-            return Admission::Refused("too many open guest connections");
+-        }
+-        let from_vm = open.entry(vm_id.to_string()).or_insert(0);
+-        if *from_vm >= self.max_per_vm {
+-            return Admission::Refused("too many open connections from this virtual machine");
+-        }
+-        *from_vm = from_vm.saturating_add(1);
+-        Admission::Admitted(ConnectionPermit {
+-            budget: self,
+-            vm_id: vm_id.to_string(),
+-        })
+-    }
+-}
+-
+-impl Drop for ConnectionPermit<'_> {
+-    fn drop(&mut self) {
+-        if let Ok(mut open) = self.budget.open.lock()
+-            && let Some(count) = open.get_mut(&self.vm_id)
+-        {
+-            *count = count.saturating_sub(1);
+-            if *count == 0 {
+-                open.remove(&self.vm_id);
+-            }
+-        }
+-    }
+-}
+-
+-impl Read for DeadlineReader {
+-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+-        let left = self.deadline.saturating_duration_since(Instant::now());
+-        if left.is_zero() {
+-            return Err(std::io::ErrorKind::TimedOut.into());
+-        }
+-        self.stream.set_read_timeout(Some(left))?;
+-        self.stream.read(buf)
+-    }
+-}
+-
+-fn serve_guest(
+-    connection: GuestConnection,
+-    io_timeout: Duration,
+-    store: &WslEnrollmentTokenStore,
+-) -> WslEnrollmentEvent {
+-    let Some(deadline) = Instant::now().checked_add(io_timeout) else {
+-        return WslEnrollmentEvent::Refused("cannot bound the guest frame time".to_string());
+-    };
+-    let mut reader = DeadlineReader {
+-        stream: TcpStream::from(connection.socket),
+-        deadline,
+-    };
+-    let outcome = accept_enrollment(&mut reader, store, &connection.vm_id);
+-    let ack = if outcome.is_ok() {
+-        WSL_ACK_ACCEPTED
+-    } else {
+-        WSL_ACK_REFUSED
+-    };
+-    let told = reader
+-        .stream
+-        .set_write_timeout(Some(io_timeout))
+-        .and_then(|()| reader.stream.write_all(&[ack]));
+-    match (outcome, told) {
+-        (Ok(record), Ok(())) => WslEnrollmentEvent::Enrolled(record),
+-        (Ok(_), Err(_)) => WslEnrollmentEvent::Refused(
+-            "enrolment accepted but the guest could not be told, so it will retry".to_string(),
+-        ),
+-        (Err(err), _) => WslEnrollmentEvent::Refused(err.to_string()),
+-    }
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use grdr_windows_wire::wsl_frame::{WslFrame, encode_wsl_frame};
+-    use std::io::Write;
+-    use std::net::TcpListener;
+-    use std::os::windows::io::IntoRawSocket;
+ 
+     #[test]
+     fn service_guid_follows_the_hyperv_vsock_template() {
+@@ -449,145 +304,11 @@ mod tests {
+         assert_eq!(guid_text(&guid), "47524452-facb-11e6-bd58-64006a7986d3");
+     }
+ 
+-    fn loopback_pair() -> (TcpStream, GuestConnection) {
+-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+-        let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+-        let (server, _) = listener.accept().expect("accept");
+-        #[allow(
+-            unsafe_code,
+-            reason = "Hand the accepted socket over as an OwnedSocket."
+-        )]
+-        // SAFETY: into_raw_socket releases ownership and OwnedSocket takes it exactly once.
+-        let socket = unsafe { OwnedSocket::from_raw_socket(server.into_raw_socket()) };
+-        (
+-            client,
+-            GuestConnection {
+-                socket,
+-                vm_id: "vm-guid-1".into(),
+-            },
+-        )
+-    }
+-
+-    fn token_store(token: &[u8]) -> WslEnrollmentTokenStore {
+-        let store = WslEnrollmentTokenStore::with_budget(Duration::from_secs(60), 4);
+-        store.register_token(token.to_vec()).expect("register");
+-        store.dispense_token(7).expect("dispense");
+-        store
+-    }
+-
+-    fn frame(token: &[u8]) -> Vec<u8> {
+-        encode_wsl_frame(&WslFrame {
+-            session_id: 7,
+-            pid_namespace: 1,
+-            distro: "Ubuntu",
+-            payload: token,
+-        })
+-        .expect("encode")
+-    }
+-
+     #[test]
+-    fn a_guest_with_an_issued_token_enrols_and_a_replay_is_refused() {
+-        let store = token_store(b"tok-listener");
+-        let timeout = Duration::from_secs(2);
+-
+-        let (mut guest, connection) = loopback_pair();
+-        guest.write_all(&frame(b"tok-listener")).expect("send");
+-        assert!(matches!(
+-            serve_guest(connection, timeout, &store),
+-            WslEnrollmentEvent::Enrolled(rec)
+-                if rec.distro_name == "Ubuntu" && rec.session_id == 7 && rec.vm_id == "vm-guid-1"
+-        ));
+-        assert_eq!(read_ack(&mut guest), WSL_ACK_ACCEPTED);
+-
+-        let (mut replay, connection) = loopback_pair();
+-        replay.write_all(&frame(b"tok-listener")).expect("send");
+-        assert!(matches!(
+-            serve_guest(connection, timeout, &store),
+-            WslEnrollmentEvent::Refused(_)
+-        ));
+-        assert_eq!(read_ack(&mut replay), WSL_ACK_REFUSED);
+-    }
+-
+-    fn read_ack(guest: &mut TcpStream) -> u8 {
+-        guest
+-            .set_read_timeout(Some(Duration::from_secs(2)))
+-            .expect("ack timeout");
+-        let mut ack = [0u8; 1];
+-        guest.read_exact(&mut ack).expect("ack byte");
+-        ack[0]
+-    }
+-
+-    #[test]
+-    fn one_vm_cannot_take_every_connection_slot() {
+-        let budget = ConnectionBudget::new(3, 2);
+-        let first = budget.admit("vm-a");
+-        let second = budget.admit("vm-a");
+-        assert!(matches!(first, Admission::Admitted(_)));
+-        assert!(matches!(second, Admission::Admitted(_)));
+-        assert!(matches!(
+-            budget.admit("vm-a"),
+-            Admission::Refused(reason) if reason.contains("virtual machine")
+-        ));
+-        let other = budget.admit("vm-b");
+-        assert!(matches!(other, Admission::Admitted(_)));
+-        assert!(matches!(
+-            budget.admit("vm-c"),
+-            Admission::Refused(reason) if reason.contains("too many open guest")
+-        ));
+-
+-        drop(first);
+-        assert!(matches!(budget.admit("vm-a"), Admission::Admitted(_)));
+-    }
+-
+-    #[test]
+-    fn a_silent_guest_times_out_instead_of_blocking_forever() {
+-        let store = token_store(b"tok-silent");
+-        let (_silent, connection) = loopback_pair();
+-        let started = std::time::Instant::now();
+-        assert!(matches!(
+-            serve_guest(connection, Duration::from_millis(200), &store),
+-            WslEnrollmentEvent::Refused(_)
+-        ));
+-        assert!(started.elapsed() < Duration::from_secs(2));
+-    }
+-
+-    #[test]
+-    fn a_guest_sending_one_byte_at_a_time_is_cut_off_at_the_frame_deadline() {
+-        let store = token_store(b"tok-drip");
+-        let (mut guest, connection) = loopback_pair();
+-        let bytes = frame(b"tok-drip");
+-        let dripper = std::thread::spawn(move || {
+-            for byte in bytes {
+-                if guest.write_all(&[byte]).is_err() {
+-                    return;
+-                }
+-                std::thread::sleep(Duration::from_millis(60));
+-            }
+-        });
+-        let started = Instant::now();
+-        assert!(matches!(
+-            serve_guest(connection, Duration::from_millis(250), &store),
+-            WslEnrollmentEvent::Refused(_)
+-        ));
+-        assert!(
+-            started.elapsed() < Duration::from_millis(1_500),
+-            "the deadline covers the whole frame, not each read"
+-        );
+-        drop(dripper);
+-        assert_eq!(store.issued_count(), 1, "the token stays redeemable");
+-    }
+-
+-    #[test]
+-    fn hyperv_listener_binds_or_reports_a_clean_error_and_stops_on_request() {
++    fn hyperv_listener_binds_or_reports_a_clean_error_and_accepts_nothing_when_idle() {
+         match WslGuestListener::bind(1_196_573_779) {
+             Err(err) => assert!(err.to_string().contains("GRDR-WINSENS-0008"), "{err}"),
+-            Ok(listener) => {
+-                let store = token_store(b"tok-stop");
+-                let stop = AtomicBool::new(true);
+-                listener
+-                    .serve(&stop, &store, |_| {})
+-                    .expect("serve returns when stopped");
+-            }
++            Ok(listener) => assert!(listener.accept(Duration::from_millis(50)).is_none()),
+         }
+     }
+ }
+diff --git a/crates/grdr-sensor-windows/src/wsl_event_queue.rs b/crates/grdr-sensor-windows/src/wsl_event_queue.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c1cc6216fa64d51e260d86c304bb9226766ee15f
+--- /dev/null
++++ b/crates/grdr-sensor-windows/src/wsl_event_queue.rs
+@@ -0,0 +1,105 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++use std::collections::VecDeque;
++use std::sync::{Mutex, PoisonError};
++
++use grdr_model::ActionAttempt;
++
++/// Events of every WSL guest, waiting for the daemon's sensor poll. It never grows past its
++/// capacity, so a guest that floods the host fills only this queue.
++pub struct WslEventQueue {
++    events: Mutex<VecDeque<ActionAttempt>>,
++    capacity: usize,
++}
++
++/// The queue had no room, so the newest event was not kept.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct QueueFull;
++
++impl WslEventQueue {
++    pub fn new(capacity: usize) -> Self {
++        Self {
++            events: Mutex::new(VecDeque::new()),
++            capacity,
++        }
++    }
++
++    pub fn push(&self, attempt: ActionAttempt) -> Result<(), QueueFull> {
++        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
++        if events.len() >= self.capacity {
++            return Err(QueueFull);
++        }
++        events.push_back(attempt);
++        Ok(())
++    }
++
++    /// Takes up to `max` events, oldest first.
++    pub fn drain(&self, max: usize) -> Vec<ActionAttempt> {
++        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
++        let take = max.min(events.len());
++        events.drain(..take).collect()
++    }
++}
++
++#[cfg(test)]
++pub(crate) mod fixtures {
++    use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, SpanKind};
++
++    pub(crate) fn attempt(id: &str) -> ActionAttempt {
++        ActionAttempt {
++            id: id.to_string(),
++            session_id: "agent-session".to_string(),
++            device_id: String::new(),
++            device_name: String::new(),
++            agent_name: "claude".to_string(),
++            action_class: ActionClass::Exec,
++            control_point: ControlPoint::Sensor,
++            target: "ls".to_string(),
++            summary: "exec ls".to_string(),
++            timestamp: jiff::Timestamp::UNIX_EPOCH,
++            user_id: None,
++            user_display: None,
++            turn_index: 0,
++            span_id: None,
++            parent_span_id: None,
++            span_kind: SpanKind::default(),
++            duration_ms: 0,
++            provenance: ProvenanceSource::Observed,
++            secondary_actions: Vec::new(),
++            skill_used: None,
++            compaction: false,
++            workload: None,
++            attributes: Default::default(),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::fixtures::attempt;
++    use super::*;
++
++    #[test]
++    fn the_queue_keeps_order_and_refuses_the_newest_when_full() {
++        let queue = WslEventQueue::new(2);
++        assert_eq!(queue.push(attempt("a")), Ok(()));
++        assert_eq!(queue.push(attempt("b")), Ok(()));
++        assert_eq!(queue.push(attempt("c")), Err(QueueFull));
++        let ids: Vec<String> = queue.drain(10).into_iter().map(|a| a.id).collect();
++        assert_eq!(ids, ["a", "b"]);
++        assert_eq!(queue.push(attempt("d")), Ok(()));
++    }
++
++    #[test]
++    fn drain_respects_the_batch_size() {
++        let queue = WslEventQueue::new(4);
++        for id in ["a", "b", "c"] {
++            queue.push(attempt(id)).expect("room");
++        }
++        assert_eq!(queue.drain(2).len(), 2);
++        assert_eq!(queue.drain(2).len(), 1);
++        assert!(queue.drain(2).is_empty());
++    }
++}
+diff --git a/crates/grdr-sensor-windows/src/wsl_guest_host.rs b/crates/grdr-sensor-windows/src/wsl_guest_host.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0995503e7f8e09baa368a843bbb7137269d6190
+--- /dev/null
++++ b/crates/grdr-sensor-windows/src/wsl_guest_host.rs
+@@ -0,0 +1,401 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::thread::JoinHandle;
++use std::time::{Duration, Instant};
++
++use grdr_model::ActionAttempt;
++use grdr_schema::limits::EndpointWindowsSensorLimits;
++
++use crate::WindowsSensorError;
++use crate::brand_config::load_windows_brand_config;
++use crate::sensor_limits::windows_sensor_limits;
++use crate::win_wsl_host::WslEnrollPipeServer;
++use crate::win_wsl_listener::{WslGuestListener, hyperv_sockets_available, register_guest_service};
++use crate::wsl_event_queue::WslEventQueue;
++use crate::wsl_guest_session::{
++    ConnectionBudget, GuestConnection, GuestServices, WslEnrollmentEvent, serve_connection,
++};
++use crate::wsl_registry::{RegistryBudget, WslGuestCoverage, WslGuestRegistry};
++use crate::wsl_stream::{DeviceStamp, GuestStreamPolicy};
++use crate::wsl_tokens::WslEnrollmentTokenStore;
++
++const TOKEN_RANDOM_BYTES: usize = 32;
++
++/// Where guest connections come from: the Hyper-V socket listener in production.
++pub trait GuestAcceptor: Sync {
++    /// Waits up to `wait` for one guest connection.
++    fn accept(&self, wait: Duration) -> Option<GuestConnection>;
++}
++
++/// Whether this host can serve WSL guests.
++pub enum WslHostStart {
++    Running(WslGuestHost),
++    /// The host has no Hyper-V sockets, so no WSL2 guest can reach it and none needs coverage.
++    NoGuestsPossible,
++}
++
++/// The host side of WSL2 guest telemetry: the enrolment pipe the plug-in asks for tokens, the
++/// Hyper-V socket guests connect to, the registry that says which guests are covered and the
++/// queue their events wait in for the sensor poll.
++pub struct WslGuestHost {
++    shared: Arc<HostShared>,
++    stop: Arc<AtomicBool>,
++    pipe_name: String,
++    threads: Vec<JoinHandle<()>>,
++}
++
++struct HostShared {
++    store: WslEnrollmentTokenStore,
++    registry: WslGuestRegistry,
++    queue: WslEventQueue,
++    device: DeviceStamp,
++    policy: GuestStreamPolicy,
++    max_connections: usize,
++    max_connections_per_vm: usize,
++    pipe_poll: Duration,
++}
++
++impl WslGuestHost {
++    /// Binds the enrolment pipe and the Hyper-V socket of this installation and starts
++    /// serving. Needs the privileges of the daemon service.
++    pub fn start(device: DeviceStamp) -> Result<WslHostStart, WindowsSensorError> {
++        if !hyperv_sockets_available() {
++            return Ok(WslHostStart::NoGuestsPossible);
++        }
++        let brand = load_windows_brand_config()?;
++        register_guest_service(brand.wsl_vsock_port, &brand.product_name)?;
++        let listener = WslGuestListener::bind(brand.wsl_vsock_port)?;
++        let pipe = WslEnrollPipeServer::bind_default_system_pipe()?;
++        Self::start_with(pipe, listener, device).map(WslHostStart::Running)
++    }
++
++    pub(crate) fn start_with<A>(
++        pipe: WslEnrollPipeServer,
++        acceptor: A,
++        device: DeviceStamp,
++    ) -> Result<Self, WindowsSensorError>
++    where
++        A: GuestAcceptor + Send + 'static,
++    {
++        let limits = windows_sensor_limits()?;
++        let shared = Arc::new(HostShared {
++            store: WslEnrollmentTokenStore::new()?,
++            registry: WslGuestRegistry::new(RegistryBudget {
++                heartbeat_timeout: Duration::from_millis(u64::from(
++                    limits.wsl_stream_heartbeat_timeout_ms,
++                )),
++                retention: Duration::from_secs(limits.wsl_guest_gap_retention_s),
++                max_guests: limits
++                    .wsl_guest_max_connections
++                    .saturating_add(limits.wsl_max_pending_tokens),
++            }),
++            queue: WslEventQueue::new(limits.wsl_stream_queue_events),
++            device,
++            policy: stream_policy(limits),
++            max_connections: limits.wsl_guest_max_connections,
++            max_connections_per_vm: limits.wsl_guest_max_connections_per_vm,
++            pipe_poll: Duration::from_millis(u64::from(limits.wsl_pipe_poll_ms)),
++        });
++        let stop = Arc::new(AtomicBool::new(false));
++        let pipe_name = pipe.dacl_spec().pipe_name.clone();
++        let threads = vec![
++            spawn_named("grdr-wsl-enrol-pipe", {
++                let (shared, stop) = (Arc::clone(&shared), Arc::clone(&stop));
++                move || serve_enrolment_pipe(&pipe, &shared, &stop)
++            })?,
++            spawn_named("grdr-wsl-guests", {
++                let (shared, stop) = (Arc::clone(&shared), Arc::clone(&stop));
++                move || serve_guest_streams(&acceptor, &shared, &stop)
++            })?,
++        ];
++        Ok(Self {
++            shared,
++            stop,
++            pipe_name,
++            threads,
++        })
++    }
++
++    /// Takes up to `max` guest events, oldest first, ready for the engine.
++    pub fn drain_events(&self, max: usize) -> Vec<ActionAttempt> {
++        self.shared.queue.drain(max)
++    }
++
++    /// Which guests are covered now and which are missing, and why.
++    pub fn coverage(&self) -> Vec<WslGuestCoverage> {
++        self.shared.registry.coverage(Instant::now())
++    }
++
++    fn stop_and_join(&mut self) {
++        self.stop.store(true, Ordering::Relaxed);
++        // The pipe thread waits in ConnectNamedPipe; a connection from here wakes it.
++        drop(
++            std::fs::OpenOptions::new()
++                .write(true)
++                .open(&self.pipe_name),
++        );
++        for thread in self.threads.drain(..) {
++            let _ = thread.join();
++        }
++    }
++}
++
++impl Drop for WslGuestHost {
++    fn drop(&mut self) {
++        self.stop_and_join();
++    }
++}
++
++fn stream_policy(limits: &EndpointWindowsSensorLimits) -> GuestStreamPolicy {
++    GuestStreamPolicy {
++        max_payload: limits.wsl_stream_max_payload_bytes,
++        max_frames_per_s: limits.wsl_stream_max_frames_per_s,
++        heartbeat_timeout: Duration::from_millis(u64::from(limits.wsl_stream_heartbeat_timeout_ms)),
++        frame_deadline: Duration::from_millis(u64::from(limits.wsl_guest_io_timeout_ms)),
++    }
++}
++
++fn spawn_named(
++    name: &str,
++    work: impl FnOnce() + Send + 'static,
++) -> Result<JoinHandle<()>, WindowsSensorError> {
++    std::thread::Builder::new()
++        .name(name.to_owned())
++        .spawn(work)
++        .map_err(|err| WindowsSensorError::Enroll(format!("cannot start `{name}`: {err}")))
++}
++
++fn serve_enrolment_pipe(pipe: &WslEnrollPipeServer, shared: &HostShared, stop: &AtomicBool) {
++    while !stop.load(Ordering::Relaxed) {
++        if keep_one_token_ready(&shared.store).is_err() {
++            std::thread::sleep(shared.pipe_poll);
++        }
++        match pipe.dispense_one(&shared.store) {
++            Ok(Some(session)) => shared.registry.expect_guest(session, Instant::now()),
++            Ok(None) => {}
++            Err(_) => std::thread::sleep(shared.pipe_poll),
++        }
++    }
++}
++
++fn keep_one_token_ready(store: &WslEnrollmentTokenStore) -> Result<(), WindowsSensorError> {
++    if store.pending_count() > 0 {
++        return Ok(());
++    }
++    let mut random = [0u8; TOKEN_RANDOM_BYTES];
++    grdr_crypto::fill_random(&mut random)
++        .map_err(|err| WindowsSensorError::Enroll(format!("token randomness: {err}")))?;
++    let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
++    store.register_token(token.into_bytes())
++}
++
++/// Accepts guests until the stop flag is set, serving each on its own thread within `budget`.
++fn serve_guests<A, F>(
++    acceptor: &A,
++    services: &GuestServices<'_>,
++    budget: &ConnectionBudget,
++    on_event: &F,
++) where
++    A: GuestAcceptor,
++    F: Fn(WslEnrollmentEvent) + Sync,
++{
++    std::thread::scope(|scope| {
++        while !services.stop.load(Ordering::Relaxed) {
++            let Some(connection) = acceptor.accept(services.policy.frame_deadline) else {
++                continue;
++            };
++            let permit = match budget.admit(&connection.vm_id) {
++                Ok(permit) => permit,
++                Err(reason) => {
++                    on_event(WslEnrollmentEvent::Refused(reason.to_string()));
++                    continue;
++                }
++            };
++            scope.spawn(move || {
++                let _permit = permit;
++                serve_connection(&connection, services, on_event);
++            });
++        }
++    });
++}
++
++fn serve_guest_streams<A: GuestAcceptor>(acceptor: &A, shared: &HostShared, stop: &AtomicBool) {
++    let budget = ConnectionBudget::new(shared.max_connections, shared.max_connections_per_vm);
++    let services = GuestServices {
++        store: &shared.store,
++        registry: &shared.registry,
++        queue: &shared.queue,
++        device: &shared.device,
++        policy: &shared.policy,
++        stop,
++    };
++    serve_guests(acceptor, &services, &budget, &|_| {});
++}
++
++#[cfg(test)]
++mod tests {
++    use std::io::{Read, Write};
++    use std::net::{TcpListener, TcpStream};
++
++    use grdr_windows_wire::wsl_frame::{WSL_ACK_ACCEPTED, WslFrame, encode_wsl_frame};
++    use grdr_windows_wire::wsl_stream::{WslStreamKind, encode_stream_frame};
++
++    use super::*;
++    use crate::wsl_event_queue::fixtures::attempt;
++    use crate::wsl_registry::{WslGuestGap, WslGuestHealth};
++
++    const SESSION: u32 = 9;
++    const PAYLOAD_MAX: usize = 4096;
++
++    struct LoopbackAcceptor(TcpListener);
++
++    impl GuestAcceptor for LoopbackAcceptor {
++        fn accept(&self, wait: Duration) -> Option<GuestConnection> {
++            let deadline = Instant::now().checked_add(wait)?;
++            loop {
++                if let Ok((stream, _)) = self.0.accept() {
++                    stream.set_nonblocking(false).ok()?;
++                    return Some(GuestConnection {
++                        stream,
++                        vm_id: "loopback-vm".to_string(),
++                    });
++                }
++                if Instant::now() >= deadline {
++                    return None;
++                }
++                std::thread::sleep(Duration::from_millis(5));
++            }
++        }
++    }
++
++    fn started_host(tag: &str) -> (WslGuestHost, String, std::net::SocketAddr) {
++        let name = format!(r"\\.\pipe\grdr-wsl-host-test-{tag}-{}", std::process::id());
++        let sid = crate::win_amsi_lineage::current_process_owner_sid().expect("owner sid");
++        let pipe = WslEnrollPipeServer::bind_user_pipe(&name, &sid).expect("bind pipe");
++        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
++        listener.set_nonblocking(true).expect("nonblocking");
++        let addr = listener.local_addr().expect("addr");
++        let device = DeviceStamp {
++            device_id: "host-device".into(),
++            device_name: "host".into(),
++        };
++        let host =
++            WslGuestHost::start_with(pipe, LoopbackAcceptor(listener), device).expect("start host");
++        (host, name, addr)
++    }
++
++    fn fetch_token(pipe_name: &str, session: u32) -> Vec<u8> {
++        let mut pipe = std::fs::OpenOptions::new()
++            .read(true)
++            .write(true)
++            .open(pipe_name)
++            .expect("open pipe");
++        pipe.write_all(&session.to_le_bytes())
++            .expect("send session");
++        let mut buf = [0u8; 256];
++        let read = pipe.read(&mut buf).expect("read token");
++        buf[..read].to_vec()
++    }
++
++    fn only_coverage(host: &WslGuestHost) -> WslGuestCoverage {
++        let mut all = host.coverage();
++        assert_eq!(all.len(), 1, "{all:?}");
++        all.remove(0)
++    }
++
++    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
++        let started = Instant::now();
++        while !done() {
++            assert!(
++                started.elapsed() < Duration::from_secs(10),
++                "timed out waiting for {what}"
++            );
++            std::thread::sleep(Duration::from_millis(20));
++        }
++    }
++
++    #[test]
++    fn a_guest_heartbeat_clears_the_gap_and_its_events_reach_the_sensor_poll() {
++        let (host, pipe_name, addr) = started_host("stream");
++
++        let token = fetch_token(&pipe_name, SESSION);
++        let expected = only_coverage(&host);
++        assert_eq!(expected.guest, format!("session-{SESSION}"));
++        assert_eq!(
++            expected.health,
++            WslGuestHealth::Missing(WslGuestGap::AwaitingEnrolment)
++        );
++
++        let mut guest = TcpStream::connect(addr).expect("connect");
++        let enrolment = encode_wsl_frame(&WslFrame {
++            session_id: SESSION,
++            pid_namespace: 1,
++            distro: "Ubuntu",
++            payload: &token,
++        })
++        .expect("encode");
++        guest.write_all(&enrolment).expect("enrol");
++        let mut ack = [0u8; 1];
++        guest.read_exact(&mut ack).expect("ack");
++        assert_eq!(ack[0], WSL_ACK_ACCEPTED);
++        wait_until("enrolment", || only_coverage(&host).guest == "Ubuntu");
++        assert_eq!(
++            only_coverage(&host).health,
++            WslGuestHealth::Missing(WslGuestGap::AwaitingHeartbeat)
++        );
++
++        let json = serde_json::to_vec(&attempt("e1")).expect("json");
++        for (kind, payload) in [
++            (WslStreamKind::Heartbeat, Vec::new()),
++            (WslStreamKind::Event, json),
++        ] {
++            let frame = encode_stream_frame(kind, SESSION, &payload, PAYLOAD_MAX).expect("frame");
++            guest.write_all(&frame).expect("send");
++        }
++        wait_until("the heartbeat", || {
++            only_coverage(&host).health == WslGuestHealth::Streaming
++        });
++        wait_until("the event", || {
++            let events = host.drain_events(10);
++            events.first().is_some_and(|event| {
++                event.device_id == "host-device"
++                    && event.attributes.get("wsl.distro").map(String::as_str) == Some("Ubuntu")
++            })
++        });
++
++        drop(guest);
++        wait_until("the gap after the guest left", || {
++            matches!(
++                only_coverage(&host).health,
++                WslGuestHealth::Missing(WslGuestGap::Ended(_))
++            )
++        });
++    }
++
++    #[test]
++    fn a_guest_without_a_token_the_plugin_handed_out_never_streams() {
++        let (host, _pipe_name, addr) = started_host("forged");
++        let mut guest = TcpStream::connect(addr).expect("connect");
++        let enrolment = encode_wsl_frame(&WslFrame {
++            session_id: SESSION,
++            pid_namespace: 1,
++            distro: "Evil",
++            payload: b"not-a-token",
++        })
++        .expect("encode");
++        guest.write_all(&enrolment).expect("send");
++        let mut ack = [0u8; 1];
++        guest.read_exact(&mut ack).expect("ack");
++        assert_ne!(ack[0], WSL_ACK_ACCEPTED);
++        let frame = encode_stream_frame(WslStreamKind::Heartbeat, SESSION, b"", PAYLOAD_MAX)
++            .expect("frame");
++        let _ = guest.write_all(&frame);
++        std::thread::sleep(Duration::from_millis(200));
++        assert!(host.coverage().is_empty());
++        assert!(host.drain_events(10).is_empty());
++    }
++}
+diff --git a/crates/grdr-sensor-windows/src/wsl_guest_session.rs b/crates/grdr-sensor-windows/src/wsl_guest_session.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..791cc7f4e10851c0d7152dce3f89c3ffdb490e39
+--- /dev/null
++++ b/crates/grdr-sensor-windows/src/wsl_guest_session.rs
+@@ -0,0 +1,387 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++use std::collections::BTreeMap;
++use std::io::Write;
++use std::net::TcpStream;
++use std::sync::atomic::AtomicBool;
++use std::sync::{Mutex, PoisonError};
++use std::time::{Duration, Instant};
++
++use grdr_windows_wire::wsl_frame::{WSL_ACK_ACCEPTED, WSL_ACK_REFUSED};
++
++use crate::win_wsl_host::WslGuestStreamRecord;
++use crate::wsl_enroll::accept_enrollment;
++use crate::wsl_event_queue::WslEventQueue;
++use crate::wsl_registry::WslGuestRegistry;
++use crate::wsl_stream::{DeadlineReader, DeviceStamp, GuestStreamPolicy, StreamDeps, serve_stream};
++use crate::wsl_tokens::WslEnrollmentTokenStore;
++
++/// Outcome of the enrolment of one guest connection, reported to the daemon.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum WslEnrollmentEvent {
++    Enrolled(WslGuestStreamRecord),
++    Refused(String),
++}
++
++/// A guest connection and the Hyper-V VM id the host read from it.
++pub struct GuestConnection {
++    pub stream: TcpStream,
++    pub vm_id: String,
++}
++
++/// What the host keeps for the guests it serves.
++pub struct GuestServices<'a> {
++    pub store: &'a WslEnrollmentTokenStore,
++    pub registry: &'a WslGuestRegistry,
++    pub queue: &'a WslEventQueue,
++    pub device: &'a DeviceStamp,
++    pub policy: &'a GuestStreamPolicy,
++    pub stop: &'a AtomicBool,
++}
++
++/// Open guest connections, in total and per Hyper-V VM, so one VM cannot use every slot. A
++/// slot is held for the whole life of a connection, streaming included.
++pub struct ConnectionBudget {
++    open: Mutex<BTreeMap<String, usize>>,
++    max_total: usize,
++    max_per_vm: usize,
++}
++
++pub struct ConnectionPermit<'a> {
++    budget: &'a ConnectionBudget,
++    vm_id: String,
++}
++
++impl ConnectionBudget {
++    pub fn new(max_total: usize, max_per_vm: usize) -> Self {
++        Self {
++            open: Mutex::new(BTreeMap::new()),
++            max_total,
++            max_per_vm,
++        }
++    }
++
++    pub fn admit(&self, vm_id: &str) -> Result<ConnectionPermit<'_>, &'static str> {
++        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
++        let total: usize = open.values().sum();
++        if total >= self.max_total {
++            return Err("too many open guest connections");
++        }
++        let from_vm = open.entry(vm_id.to_string()).or_insert(0);
++        if *from_vm >= self.max_per_vm {
++            return Err("too many open connections from this virtual machine");
++        }
++        *from_vm = from_vm.saturating_add(1);
++        Ok(ConnectionPermit {
++            budget: self,
++            vm_id: vm_id.to_string(),
++        })
++    }
++}
++
++impl Drop for ConnectionPermit<'_> {
++    fn drop(&mut self) {
++        let mut open = self
++            .budget
++            .open
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner);
++        if let Some(count) = open.get_mut(&self.vm_id) {
++            *count = count.saturating_sub(1);
++            if *count == 0 {
++                open.remove(&self.vm_id);
++            }
++        }
++    }
++}
++
++/// Enrols the guest on `connection`, tells it the result, and then serves its stream until the
++/// connection ends. Enrolment is reported through `on_event` as soon as the guest is accepted.
++pub fn serve_connection(
++    connection: &GuestConnection,
++    services: &GuestServices<'_>,
++    on_event: &dyn Fn(WslEnrollmentEvent),
++) {
++    let record = match enrol(connection, services) {
++        Ok(record) => record,
++        Err(refusal) => {
++            on_event(refusal);
++            return;
++        }
++    };
++    services.registry.guest_enrolled(&record, Instant::now());
++    on_event(WslEnrollmentEvent::Enrolled(record.clone()));
++    let end = serve_stream(
++        &connection.stream,
++        &record,
++        &StreamDeps {
++            policy: services.policy,
++            registry: services.registry,
++            queue: services.queue,
++            device: services.device,
++            stop: services.stop,
++        },
++    );
++    services
++        .registry
++        .guest_ended(record.session_id, end, Instant::now());
++}
++
++fn enrol(
++    connection: &GuestConnection,
++    services: &GuestServices<'_>,
++) -> Result<WslGuestStreamRecord, WslEnrollmentEvent> {
++    let io_timeout = services.policy.frame_deadline;
++    let Some(deadline) = Instant::now().checked_add(io_timeout) else {
++        return Err(WslEnrollmentEvent::Refused(
++            "cannot bound the guest frame time".to_string(),
++        ));
++    };
++    let mut reader = DeadlineReader {
++        stream: &connection.stream,
++        deadline,
++    };
++    let outcome = accept_enrollment(&mut reader, services.store, &connection.vm_id);
++    let ack = if outcome.is_ok() {
++        WSL_ACK_ACCEPTED
++    } else {
++        WSL_ACK_REFUSED
++    };
++    let told = tell_guest(&connection.stream, ack, io_timeout);
++    match (outcome, told) {
++        (Ok(record), Ok(())) => Ok(record),
++        (Ok(_), Err(_)) => Err(WslEnrollmentEvent::Refused(
++            "enrolment accepted but the guest could not be told, so it will retry".to_string(),
++        )),
++        (Err(err), _) => Err(WslEnrollmentEvent::Refused(err.to_string())),
++    }
++}
++
++fn tell_guest(stream: &TcpStream, ack: u8, timeout: Duration) -> std::io::Result<()> {
++    stream.set_write_timeout(Some(timeout))?;
++    (&*stream).write_all(&[ack])
++}
++
++#[cfg(test)]
++mod tests {
++    use std::io::Read;
++    use std::net::TcpListener;
++
++    use grdr_windows_wire::wsl_frame::{WslFrame, encode_wsl_frame};
++    use grdr_windows_wire::wsl_stream::{WslStreamKind, encode_stream_frame};
++
++    use super::*;
++    use crate::wsl_event_queue::fixtures::attempt;
++    use crate::wsl_registry::{RegistryBudget, WslGuestGap, WslGuestHealth};
++
++    const SESSION: u32 = 7;
++
++    struct Host {
++        store: WslEnrollmentTokenStore,
++        registry: WslGuestRegistry,
++        queue: WslEventQueue,
++        device: DeviceStamp,
++        policy: GuestStreamPolicy,
++        stop: AtomicBool,
++    }
++
++    impl Host {
++        fn new(token: &[u8], frame_deadline: Duration) -> Self {
++            let store = WslEnrollmentTokenStore::with_budget(Duration::from_secs(60), 4);
++            store.register_token(token.to_vec()).expect("register");
++            store.dispense_token(SESSION).expect("dispense");
++            let heartbeat_timeout = Duration::from_secs(5);
++            Self {
++                store,
++                registry: WslGuestRegistry::new(RegistryBudget {
++                    heartbeat_timeout,
++                    retention: Duration::from_secs(60),
++                    max_guests: 8,
++                }),
++                queue: WslEventQueue::new(8),
++                device: DeviceStamp {
++                    device_id: "host-device".into(),
++                    device_name: "host".into(),
++                },
++                policy: GuestStreamPolicy {
++                    max_payload: 4096,
++                    max_frames_per_s: 100,
++                    heartbeat_timeout,
++                    frame_deadline,
++                },
++                stop: AtomicBool::new(false),
++            }
++        }
++
++        fn services(&self) -> GuestServices<'_> {
++            GuestServices {
++                store: &self.store,
++                registry: &self.registry,
++                queue: &self.queue,
++                device: &self.device,
++                policy: &self.policy,
++                stop: &self.stop,
++            }
++        }
++    }
++
++    fn loopback_pair() -> (TcpStream, GuestConnection) {
++        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
++        let guest = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
++        let (host, _) = listener.accept().expect("accept");
++        (
++            guest,
++            GuestConnection {
++                stream: host,
++                vm_id: "vm-guid-1".into(),
++            },
++        )
++    }
++
++    fn enrol_frame(token: &[u8]) -> Vec<u8> {
++        encode_wsl_frame(&WslFrame {
++            session_id: SESSION,
++            pid_namespace: 1,
++            distro: "Ubuntu",
++            payload: token,
++        })
++        .expect("encode")
++    }
++
++    fn read_ack(guest: &mut TcpStream) -> u8 {
++        guest
++            .set_read_timeout(Some(Duration::from_secs(2)))
++            .expect("ack timeout");
++        let mut ack = [0u8; 1];
++        guest.read_exact(&mut ack).expect("ack byte");
++        ack[0]
++    }
++
++    fn serve_collecting(connection: &GuestConnection, host: &Host) -> Vec<WslEnrollmentEvent> {
++        let seen = Mutex::new(Vec::new());
++        serve_connection(connection, &host.services(), &|event| {
++            seen.lock()
++                .unwrap_or_else(PoisonError::into_inner)
++                .push(event);
++        });
++        seen.into_inner().unwrap_or_else(PoisonError::into_inner)
++    }
++
++    #[test]
++    fn an_enrolled_guest_keeps_its_connection_and_its_events_reach_the_host() {
++        let host = Host::new(b"tok-stream", Duration::from_secs(2));
++        let (mut guest, connection) = loopback_pair();
++        guest.write_all(&enrol_frame(b"tok-stream")).expect("enrol");
++        let json = serde_json::to_vec(&attempt("e1")).expect("json");
++        let sender = std::thread::spawn(move || {
++            assert_eq!(read_ack(&mut guest), WSL_ACK_ACCEPTED);
++            let heartbeat = encode_stream_frame(WslStreamKind::Heartbeat, SESSION, b"", 4096)
++                .expect("heartbeat");
++            let event =
++                encode_stream_frame(WslStreamKind::Event, SESSION, &json, 4096).expect("event");
++            guest.write_all(&heartbeat).expect("send heartbeat");
++            guest.write_all(&event).expect("send event");
++        });
++        let events = serve_collecting(&connection, &host);
++        sender.join().expect("guest");
++
++        assert!(matches!(
++            events.as_slice(),
++            [WslEnrollmentEvent::Enrolled(rec)]
++                if rec.distro_name == "Ubuntu" && rec.session_id == SESSION && rec.vm_id == "vm-guid-1"
++        ));
++        let queued = host.queue.drain(10);
++        assert_eq!(queued.len(), 1);
++        assert_eq!(
++            queued[0].attributes.get("wsl.vm_id").map(String::as_str),
++            Some("vm-guid-1")
++        );
++        let coverage = host.registry.coverage(Instant::now());
++        assert_eq!(coverage[0].guest, "Ubuntu");
++        assert!(matches!(
++            coverage[0].health,
++            WslGuestHealth::Missing(WslGuestGap::Ended(_))
++        ));
++    }
++
++    #[test]
++    fn a_replayed_token_is_refused_and_never_streams() {
++        let host = Host::new(b"tok-replay", Duration::from_secs(2));
++        let (mut first, connection) = loopback_pair();
++        first.write_all(&enrol_frame(b"tok-replay")).expect("send");
++        drop(first);
++        let _ = serve_collecting(&connection, &host);
++
++        let (mut replay, connection) = loopback_pair();
++        replay.write_all(&enrol_frame(b"tok-replay")).expect("send");
++        let events = serve_collecting(&connection, &host);
++        assert!(matches!(
++            events.as_slice(),
++            [WslEnrollmentEvent::Refused(_)]
++        ));
++        assert_eq!(read_ack(&mut replay), WSL_ACK_REFUSED);
++    }
++
++    #[test]
++    fn a_silent_guest_times_out_instead_of_blocking_forever() {
++        let host = Host::new(b"tok-silent", Duration::from_millis(200));
++        let (_silent, connection) = loopback_pair();
++        let started = Instant::now();
++        let events = serve_collecting(&connection, &host);
++        assert!(matches!(
++            events.as_slice(),
++            [WslEnrollmentEvent::Refused(_)]
++        ));
++        assert!(started.elapsed() < Duration::from_secs(2));
++    }
++
++    #[test]
++    fn a_guest_sending_the_enrolment_one_byte_at_a_time_is_cut_off_at_the_frame_deadline() {
++        let host = Host::new(b"tok-drip", Duration::from_millis(250));
++        let (mut guest, connection) = loopback_pair();
++        let bytes = enrol_frame(b"tok-drip");
++        let dripper = std::thread::spawn(move || {
++            for byte in bytes {
++                if guest.write_all(&[byte]).is_err() {
++                    return;
++                }
++                std::thread::sleep(Duration::from_millis(60));
++            }
++        });
++        let started = Instant::now();
++        let events = serve_collecting(&connection, &host);
++        assert!(matches!(
++            events.as_slice(),
++            [WslEnrollmentEvent::Refused(_)]
++        ));
++        assert!(
++            started.elapsed() < Duration::from_millis(1_500),
++            "the deadline covers the whole frame, not each read"
++        );
++        drop(dripper);
++        assert_eq!(host.store.issued_count(), 1, "the token stays redeemable");
++    }
++
++    #[test]
++    fn one_vm_cannot_take_every_connection_slot() {
++        let budget = ConnectionBudget::new(3, 2);
++        let first = budget.admit("vm-a");
++        let second = budget.admit("vm-a");
++        assert!(first.is_ok() && second.is_ok());
++        assert!(matches!(
++            budget.admit("vm-a"),
++            Err(reason) if reason.contains("virtual machine")
++        ));
++        let other = budget.admit("vm-b");
++        assert!(other.is_ok());
++        assert!(matches!(
++            budget.admit("vm-c"),
++            Err(reason) if reason.contains("too many open guest")
++        ));
++
++        drop(first);
++        assert!(budget.admit("vm-a").is_ok());
++    }
++}
+diff --git a/crates/grdr-sensor-windows/src/wsl_registry.rs b/crates/grdr-sensor-windows/src/wsl_registry.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..afe1d9b7e93800910bcad99c0ac3c32075e8ed52
+--- /dev/null
++++ b/crates/grdr-sensor-windows/src/wsl_registry.rs
+@@ -0,0 +1,419 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++use std::collections::BTreeMap;
++use std::sync::{Mutex, MutexGuard, PoisonError};
++use std::time::{Duration, Instant};
++
++use grdr_windows_wire::wsl_stream::WslStreamError;
++
++use crate::win_wsl_host::WslGuestStreamRecord;
++
++/// Which guest a coverage line is about: the distribution name once the guest enrolled, the
++/// WSL session until then.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct WslGuestCoverage {
++    pub guest: String,
++    pub health: WslGuestHealth,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum WslGuestHealth {
++    Streaming,
++    /// Streaming, but the host had no room for this many of the guest's events.
++    EventsDropped(u64),
++    Missing(WslGuestGap),
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum WslGuestGap {
++    /// The plug-in asked for a token and no guest has enrolled with it.
++    AwaitingEnrolment,
++    /// The guest enrolled and has not sent a frame yet.
++    AwaitingHeartbeat,
++    /// The connection is open and has been silent for longer than the heartbeat timeout.
++    HeartbeatLost,
++    Ended(StreamEnd),
++}
++
++/// Why a guest connection ended.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum StreamEnd {
++    GuestClosed,
++    Silent,
++    Stalled,
++    Protocol(WslStreamError),
++    WrongSession { expected: u32, got: u32 },
++    OverBudget,
++    MalformedEvent,
++    HostStopped,
++}
++
++/// Bounds of the registry, from `contracts/limits.toml`.
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct RegistryBudget {
++    pub heartbeat_timeout: Duration,
++    pub retention: Duration,
++    pub max_guests: usize,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++struct GuestIdentity {
++    distro: String,
++    vm_id: String,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++enum GuestPhase {
++    Expected {
++        since: Instant,
++    },
++    Enrolled {
++        who: GuestIdentity,
++        since: Instant,
++    },
++    Streaming {
++        who: GuestIdentity,
++        last_frame: Instant,
++        dropped: u64,
++    },
++    Ended {
++        who: Option<GuestIdentity>,
++        at: Instant,
++        why: StreamEnd,
++    },
++}
++
++/// What the host knows about each WSL guest it expects or has accepted, keyed by WSL session.
++/// A guest is covered only while its heartbeat is fresh; every other state reports a gap.
++pub struct WslGuestRegistry {
++    guests: Mutex<BTreeMap<u32, GuestPhase>>,
++    budget: RegistryBudget,
++}
++
++impl std::fmt::Display for StreamEnd {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            Self::GuestClosed => f.write_str("the guest closed the connection"),
++            Self::Silent => f.write_str("the guest sent nothing within the heartbeat timeout"),
++            Self::Stalled => f.write_str("the guest stalled in the middle of a frame"),
++            Self::Protocol(err) => write!(f, "{err}"),
++            Self::WrongSession { expected, got } => {
++                write!(
++                    f,
++                    "a frame named session {got} on the connection of session {expected}"
++                )
++            }
++            Self::OverBudget => f.write_str("the guest exceeded its frame budget"),
++            Self::MalformedEvent => f.write_str("the guest sent an event the host cannot read"),
++            Self::HostStopped => f.write_str("the host stopped serving guests"),
++        }
++    }
++}
++
++impl std::fmt::Display for WslGuestGap {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            Self::AwaitingEnrolment => f.write_str("no guest has enrolled yet"),
++            Self::AwaitingHeartbeat => f.write_str("the guest enrolled but sent no heartbeat yet"),
++            Self::HeartbeatLost => f.write_str("the guest heartbeat is overdue"),
++            Self::Ended(why) => write!(f, "{why}"),
++        }
++    }
++}
++
++impl GuestPhase {
++    fn identity(&self) -> Option<&GuestIdentity> {
++        match self {
++            Self::Expected { .. } => None,
++            Self::Enrolled { who, .. } | Self::Streaming { who, .. } => Some(who),
++            Self::Ended { who, .. } => who.as_ref(),
++        }
++    }
++
++    fn is_streaming(&self) -> bool {
++        matches!(self, Self::Streaming { .. })
++    }
++
++    fn settled_at(&self) -> Option<Instant> {
++        match self {
++            Self::Expected { since } => Some(*since),
++            Self::Ended { at, .. } => Some(*at),
++            Self::Enrolled { .. } | Self::Streaming { .. } => None,
++        }
++    }
++}
++
++impl WslGuestRegistry {
++    pub(crate) fn new(budget: RegistryBudget) -> Self {
++        Self {
++            guests: Mutex::new(BTreeMap::new()),
++            budget,
++        }
++    }
++
++    /// The plug-in was given a token for `session`: a guest is due, and until it streams the
++    /// host reports it missing.
++    pub fn expect_guest(&self, session: u32, now: Instant) {
++        let mut guests = self.lock();
++        if guests.get(&session).is_some_and(GuestPhase::is_streaming) {
++            return;
++        }
++        Self::make_room(&mut guests, self.budget.max_guests, session);
++        guests.insert(session, GuestPhase::Expected { since: now });
++    }
++
++    /// The host accepted `record` and told the guest. Older entries of the same distribution
++    /// that are not streaming are superseded by it.
++    pub fn guest_enrolled(&self, record: &WslGuestStreamRecord, now: Instant) {
++        let who = GuestIdentity {
++            distro: record.distro_name.clone(),
++            vm_id: record.vm_id.clone(),
++        };
++        let mut guests = self.lock();
++        guests.retain(|session, phase| {
++            *session == record.session_id
++                || phase.is_streaming()
++                || phase
++                    .identity()
++                    .is_none_or(|other| other.distro != who.distro)
++        });
++        Self::make_room(&mut guests, self.budget.max_guests, record.session_id);
++        guests.insert(record.session_id, GuestPhase::Enrolled { who, since: now });
++    }
++
++    /// A valid frame arrived on the connection of `session`.
++    pub fn frame_received(&self, session: u32, now: Instant) {
++        let mut guests = self.lock();
++        let Some(phase) = guests.get_mut(&session) else {
++            return;
++        };
++        match phase {
++            GuestPhase::Enrolled { who, .. } => {
++                *phase = GuestPhase::Streaming {
++                    who: who.clone(),
++                    last_frame: now,
++                    dropped: 0,
++                };
++            }
++            GuestPhase::Streaming { last_frame, .. } => *last_frame = now,
++            GuestPhase::Expected { .. } | GuestPhase::Ended { .. } => {}
++        }
++    }
++
++    /// The host had no room for an event of `session`.
++    pub fn event_dropped(&self, session: u32) {
++        if let Some(GuestPhase::Streaming { dropped, .. }) = self.lock().get_mut(&session) {
++            *dropped = dropped.saturating_add(1);
++        }
++    }
++
++    pub fn guest_ended(&self, session: u32, why: StreamEnd, now: Instant) {
++        let mut guests = self.lock();
++        let who = guests
++            .get(&session)
++            .and_then(|phase| phase.identity().cloned());
++        guests.insert(session, GuestPhase::Ended { who, at: now, why });
++    }
++
++    /// Coverage of every guest the host still tracks; forgets the ones whose gap outlived the
++    /// retention.
++    pub fn coverage(&self, now: Instant) -> Vec<WslGuestCoverage> {
++        let mut guests = self.lock();
++        let retention = self.budget.retention;
++        guests.retain(|_, phase| {
++            phase
++                .settled_at()
++                .is_none_or(|at| now.saturating_duration_since(at) <= retention)
++        });
++        guests
++            .iter()
++            .map(|(session, phase)| self.coverage_of(*session, phase, now))
++            .collect()
++    }
++
++    fn coverage_of(&self, session: u32, phase: &GuestPhase, now: Instant) -> WslGuestCoverage {
++        let named = |who: &GuestIdentity| who.distro.clone();
++        let (guest, health) = match phase {
++            GuestPhase::Expected { .. } => (
++                format!("session-{session}"),
++                WslGuestHealth::Missing(WslGuestGap::AwaitingEnrolment),
++            ),
++            GuestPhase::Enrolled { who, .. } => (
++                named(who),
++                WslGuestHealth::Missing(WslGuestGap::AwaitingHeartbeat),
++            ),
++            GuestPhase::Streaming {
++                who,
++                last_frame,
++                dropped,
++            } => {
++                let overdue =
++                    now.saturating_duration_since(*last_frame) > self.budget.heartbeat_timeout;
++                let health = if overdue {
++                    WslGuestHealth::Missing(WslGuestGap::HeartbeatLost)
++                } else if *dropped > 0 {
++                    WslGuestHealth::EventsDropped(*dropped)
++                } else {
++                    WslGuestHealth::Streaming
++                };
++                (named(who), health)
++            }
++            GuestPhase::Ended { who, why, .. } => (
++                who.as_ref()
++                    .map_or_else(|| format!("session-{session}"), named),
++                WslGuestHealth::Missing(WslGuestGap::Ended(*why)),
++            ),
++        };
++        WslGuestCoverage { guest, health }
++    }
++
++    /// Keeps the registry within `max_guests` by forgetting the oldest settled entry other
++    /// than `keep`; guests with a live connection are never forgotten.
++    fn make_room(guests: &mut BTreeMap<u32, GuestPhase>, max_guests: usize, keep: u32) {
++        while guests.len() >= max_guests && !guests.contains_key(&keep) {
++            let oldest = guests
++                .iter()
++                .filter_map(|(session, phase)| phase.settled_at().map(|at| (at, *session)))
++                .min();
++            match oldest {
++                Some((_, session)) => guests.remove(&session),
++                None => return,
++            };
++        }
++    }
++
++    fn lock(&self) -> MutexGuard<'_, BTreeMap<u32, GuestPhase>> {
++        self.guests.lock().unwrap_or_else(PoisonError::into_inner)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const TIMEOUT: Duration = Duration::from_secs(15);
++
++    fn registry(max_guests: usize) -> WslGuestRegistry {
++        WslGuestRegistry::new(RegistryBudget {
++            heartbeat_timeout: TIMEOUT,
++            retention: Duration::from_secs(60),
++            max_guests,
++        })
++    }
++
++    fn record(session: u32, distro: &str) -> WslGuestStreamRecord {
++        WslGuestStreamRecord {
++            session_id: session,
++            vm_id: format!("vm-{session}"),
++            pid_namespace: 1,
++            distro_name: distro.to_string(),
++            payload: Vec::new(),
++        }
++    }
++
++    fn only(registry: &WslGuestRegistry, now: Instant) -> WslGuestCoverage {
++        let mut all = registry.coverage(now);
++        assert_eq!(all.len(), 1, "{all:?}");
++        all.remove(0)
++    }
++
++    #[test]
++    fn a_guest_is_missing_until_its_first_heartbeat_then_covered() {
++        let registry = registry(8);
++        let t0 = Instant::now();
++        registry.expect_guest(5, t0);
++        let gap = only(&registry, t0);
++        assert_eq!(gap.guest, "session-5");
++        assert_eq!(
++            gap.health,
++            WslGuestHealth::Missing(WslGuestGap::AwaitingEnrolment)
++        );
++
++        registry.guest_enrolled(&record(5, "Ubuntu"), t0);
++        let gap = only(&registry, t0);
++        assert_eq!(gap.guest, "Ubuntu");
++        assert_eq!(
++            gap.health,
++            WslGuestHealth::Missing(WslGuestGap::AwaitingHeartbeat)
++        );
++
++        registry.frame_received(5, t0);
++        assert_eq!(only(&registry, t0).health, WslGuestHealth::Streaming);
++    }
++
++    #[test]
++    fn a_silent_connection_becomes_a_gap_without_the_guest_saying_so() {
++        let registry = registry(8);
++        let t0 = Instant::now();
++        registry.guest_enrolled(&record(5, "Ubuntu"), t0);
++        registry.frame_received(5, t0);
++        let late = t0 + TIMEOUT + Duration::from_secs(1);
++        assert_eq!(
++            only(&registry, late).health,
++            WslGuestHealth::Missing(WslGuestGap::HeartbeatLost)
++        );
++        registry.frame_received(5, late);
++        assert_eq!(only(&registry, late).health, WslGuestHealth::Streaming);
++    }
++
++    #[test]
++    fn an_ended_guest_stays_a_gap_until_the_retention_passes() {
++        let registry = registry(8);
++        let t0 = Instant::now();
++        registry.guest_enrolled(&record(5, "Ubuntu"), t0);
++        registry.frame_received(5, t0);
++        registry.guest_ended(5, StreamEnd::GuestClosed, t0);
++        assert_eq!(
++            only(&registry, t0).health,
++            WslGuestHealth::Missing(WslGuestGap::Ended(StreamEnd::GuestClosed))
++        );
++        assert!(registry.coverage(t0 + Duration::from_secs(61)).is_empty());
++    }
++
++    #[test]
++    fn a_new_session_of_the_same_distro_supersedes_the_gap_of_the_old_one() {
++        let registry = registry(8);
++        let t0 = Instant::now();
++        registry.guest_enrolled(&record(5, "Ubuntu"), t0);
++        registry.guest_ended(5, StreamEnd::Silent, t0);
++        registry.guest_enrolled(&record(6, "Ubuntu"), t0);
++        registry.frame_received(6, t0);
++        assert_eq!(only(&registry, t0).health, WslGuestHealth::Streaming);
++    }
++
++    #[test]
++    fn dropped_events_reduce_coverage_but_do_not_hide_the_guest() {
++        let registry = registry(8);
++        let t0 = Instant::now();
++        registry.guest_enrolled(&record(5, "Ubuntu"), t0);
++        registry.frame_received(5, t0);
++        registry.event_dropped(5);
++        registry.event_dropped(5);
++        assert_eq!(only(&registry, t0).health, WslGuestHealth::EventsDropped(2));
++    }
++
++    #[test]
++    fn the_registry_is_bounded_and_keeps_live_connections() {
++        let registry = registry(2);
++        let t0 = Instant::now();
++        registry.guest_enrolled(&record(1, "A"), t0);
++        registry.frame_received(1, t0);
++        registry.expect_guest(2, t0);
++        registry.expect_guest(3, t0 + Duration::from_secs(1));
++        let sessions: Vec<String> = registry
++            .coverage(t0 + Duration::from_secs(1))
++            .into_iter()
++            .map(|c| c.guest)
++            .collect();
++        assert_eq!(sessions, ["A", "session-3"]);
++    }
++
++    #[test]
++    fn a_frame_for_an_unknown_session_creates_nothing() {
++        let registry = registry(8);
++        registry.frame_received(99, Instant::now());
++        assert!(registry.coverage(Instant::now()).is_empty());
++    }
++}
+diff --git a/crates/grdr-sensor-windows/src/wsl_stream.rs b/crates/grdr-sensor-windows/src/wsl_stream.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4f3a6ca78ddd2686cfbb3dead2e6db139bc5fa0
+--- /dev/null
++++ b/crates/grdr-sensor-windows/src/wsl_stream.rs
+@@ -0,0 +1,492 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++use std::io::{ErrorKind, Read};
++use std::net::TcpStream;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::time::{Duration, Instant};
++
++use grdr_model::{ActionAttempt, ControlPoint, ProvenanceSource};
++use grdr_windows_wire::wsl_stream::{WSL_STREAM_HEADER_BYTES, WslStreamKind, decode_stream_header};
++
++use crate::win_wsl_host::WslGuestStreamRecord;
++use crate::wsl_event_queue::WslEventQueue;
++use crate::wsl_registry::{StreamEnd, WslGuestRegistry};
++
++const ATTRIBUTE_PREFIX: &str = "wsl.";
++const ATTRIBUTE_SESSION: &str = "wsl.session_id";
++const ATTRIBUTE_VM: &str = "wsl.vm_id";
++const ATTRIBUTE_DISTRO: &str = "wsl.distro";
++const FRAME_RATE_WINDOW: Duration = Duration::from_secs(1);
++const MIN_READ_SLICE: Duration = Duration::from_millis(1);
++
++/// Bounds one guest connection must stay within, from `contracts/limits.toml`.
++#[derive(Debug, Clone, Copy)]
++pub struct GuestStreamPolicy {
++    pub max_payload: usize,
++    pub max_frames_per_s: u32,
++    pub heartbeat_timeout: Duration,
++    /// Time a started frame has to arrive in full, and the longest the host waits between
++    /// looking at its stop flag.
++    pub frame_deadline: Duration,
++}
++
++/// The host device the guest's events are attributed to. The guest never names it.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct DeviceStamp {
++    pub device_id: String,
++    pub device_name: String,
++}
++
++pub(crate) struct StreamDeps<'a> {
++    pub policy: &'a GuestStreamPolicy,
++    pub registry: &'a WslGuestRegistry,
++    pub queue: &'a WslEventQueue,
++    pub device: &'a DeviceStamp,
++    pub stop: &'a AtomicBool,
++}
++
++/// Reads from a guest socket under one deadline for the whole frame, so a guest that sends a
++/// byte at a time cannot hold a connection slot past it.
++pub(crate) struct DeadlineReader<'a> {
++    pub stream: &'a TcpStream,
++    pub deadline: Instant,
++}
++
++/// Frames admitted in the current one-second window.
++struct FrameRate {
++    window_start: Instant,
++    admitted: u32,
++    limit: u32,
++}
++
++impl Read for DeadlineReader<'_> {
++    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
++        let left = self.deadline.saturating_duration_since(Instant::now());
++        if left.is_zero() {
++            return Err(ErrorKind::TimedOut.into());
++        }
++        self.stream.set_read_timeout(Some(left))?;
++        self.stream.read(buf)
++    }
++}
++
++impl FrameRate {
++    fn new(limit: u32, now: Instant) -> Self {
++        Self {
++            window_start: now,
++            admitted: 0,
++            limit,
++        }
++    }
++
++    fn admit(&mut self, now: Instant) -> bool {
++        if now.saturating_duration_since(self.window_start) >= FRAME_RATE_WINDOW {
++            self.window_start = now;
++            self.admitted = 0;
++        }
++        self.admitted = self.admitted.saturating_add(1);
++        self.admitted <= self.limit
++    }
++}
++
++fn is_timeout(kind: ErrorKind) -> bool {
++    matches!(kind, ErrorKind::TimedOut | ErrorKind::WouldBlock)
++}
++
++/// Serves the frames of one enrolled guest until the connection ends and says why. Every
++/// event is attributed from `session`, the record the host made at enrolment.
++pub(crate) fn serve_stream(
++    stream: &TcpStream,
++    session: &WslGuestStreamRecord,
++    deps: &StreamDeps<'_>,
++) -> StreamEnd {
++    let mut rate = FrameRate::new(deps.policy.max_frames_per_s, Instant::now());
++    let mut last_frame = Instant::now();
++    loop {
++        let first = match await_first_byte(stream, last_frame, deps) {
++            Ok(byte) => byte,
++            Err(end) => return end,
++        };
++        let now = Instant::now();
++        let outcome = read_frame(stream, first, now, session, &mut rate, deps);
++        match outcome {
++            Ok(()) => last_frame = Instant::now(),
++            Err(end) => return end,
++        }
++    }
++}
++
++fn await_first_byte(
++    stream: &TcpStream,
++    last_frame: Instant,
++    deps: &StreamDeps<'_>,
++) -> Result<u8, StreamEnd> {
++    let mut byte = [0u8; 1];
++    loop {
++        if deps.stop.load(Ordering::Relaxed) {
++            return Err(StreamEnd::HostStopped);
++        }
++        let silent_for = Instant::now().saturating_duration_since(last_frame);
++        let Some(left) = deps.policy.heartbeat_timeout.checked_sub(silent_for) else {
++            return Err(StreamEnd::Silent);
++        };
++        let slice = left.min(deps.policy.frame_deadline).max(MIN_READ_SLICE);
++        if stream.set_read_timeout(Some(slice)).is_err() {
++            return Err(StreamEnd::GuestClosed);
++        }
++        match (&*stream).read(&mut byte) {
++            Ok(0) => return Err(StreamEnd::GuestClosed),
++            Ok(_) => return Ok(byte[0]),
++            Err(err) if is_timeout(err.kind()) => {}
++            Err(_) => return Err(StreamEnd::GuestClosed),
++        }
++    }
++}
++
++fn read_frame(
++    stream: &TcpStream,
++    first: u8,
++    started: Instant,
++    session: &WslGuestStreamRecord,
++    rate: &mut FrameRate,
++    deps: &StreamDeps<'_>,
++) -> Result<(), StreamEnd> {
++    let Some(deadline) = started.checked_add(deps.policy.frame_deadline) else {
++        return Err(StreamEnd::Stalled);
++    };
++    let mut reader = DeadlineReader { stream, deadline };
++    let header_bytes = read_header(&mut reader, first)?;
++    let header = decode_stream_header(&header_bytes, deps.policy.max_payload)
++        .map_err(StreamEnd::Protocol)?;
++    if header.session_id != session.session_id {
++        return Err(StreamEnd::WrongSession {
++            expected: session.session_id,
++            got: header.session_id,
++        });
++    }
++    if !rate.admit(started) {
++        return Err(StreamEnd::OverBudget);
++    }
++    let mut payload = vec![0u8; header.payload_len];
++    read_exact_or_end(&mut reader, &mut payload)?;
++    deps.registry
++        .frame_received(session.session_id, Instant::now());
++    match header.kind {
++        WslStreamKind::Heartbeat => Ok(()),
++        WslStreamKind::Event => deliver_event(&payload, session, deps),
++    }
++}
++
++fn read_header(
++    reader: &mut DeadlineReader<'_>,
++    first: u8,
++) -> Result<[u8; WSL_STREAM_HEADER_BYTES], StreamEnd> {
++    let mut header = [0u8; WSL_STREAM_HEADER_BYTES];
++    if let Some((head, rest)) = header.split_first_mut() {
++        *head = first;
++        read_exact_or_end(reader, rest)?;
++    }
++    Ok(header)
++}
++
++fn read_exact_or_end(reader: &mut DeadlineReader<'_>, buf: &mut [u8]) -> Result<(), StreamEnd> {
++    reader.read_exact(buf).map_err(|err| match err.kind() {
++        ErrorKind::UnexpectedEof => StreamEnd::GuestClosed,
++        _ => StreamEnd::Stalled,
++    })
++}
++
++fn deliver_event(
++    payload: &[u8],
++    session: &WslGuestStreamRecord,
++    deps: &StreamDeps<'_>,
++) -> Result<(), StreamEnd> {
++    let attempt: ActionAttempt =
++        serde_json::from_slice(payload).map_err(|_| StreamEnd::MalformedEvent)?;
++    let attributed = attribute_event(attempt, session, deps.device);
++    if deps.queue.push(attributed).is_err() {
++        deps.registry.event_dropped(session.session_id);
++    }
++    Ok(())
++}
++
++/// Stamps an event with what the host knows: its own device, and the session, VM and
++/// distribution of the enrolment record. Anything the guest put under those names is replaced.
++pub(crate) fn attribute_event(
++    mut attempt: ActionAttempt,
++    session: &WslGuestStreamRecord,
++    device: &DeviceStamp,
++) -> ActionAttempt {
++    attempt.device_id.clone_from(&device.device_id);
++    attempt.device_name.clone_from(&device.device_name);
++    attempt.control_point = ControlPoint::Sensor;
++    attempt.provenance = ProvenanceSource::Observed;
++    attempt.workload = None;
++    attempt
++        .attributes
++        .retain(|key, _| !key.starts_with(ATTRIBUTE_PREFIX));
++    attempt.attributes.insert(
++        ATTRIBUTE_SESSION.to_string(),
++        session.session_id.to_string(),
++    );
++    attempt
++        .attributes
++        .insert(ATTRIBUTE_VM.to_string(), session.vm_id.clone());
++    attempt
++        .attributes
++        .insert(ATTRIBUTE_DISTRO.to_string(), session.distro_name.clone());
++    attempt
++}
++
++#[cfg(test)]
++mod tests {
++    use std::io::Write;
++    use std::net::TcpListener;
++
++    use grdr_windows_wire::wsl_stream::{WslStreamError, encode_stream_frame};
++
++    use super::*;
++    use crate::wsl_event_queue::fixtures::attempt;
++    use crate::wsl_registry::{RegistryBudget, WslGuestGap, WslGuestHealth};
++
++    const SESSION: u32 = 7;
++    const PAYLOAD_MAX: usize = 4096;
++
++    struct Harness {
++        policy: GuestStreamPolicy,
++        registry: WslGuestRegistry,
++        queue: WslEventQueue,
++        device: DeviceStamp,
++        stop: AtomicBool,
++        record: WslGuestStreamRecord,
++    }
++
++    fn harness(heartbeat_timeout_ms: u64, frames_per_s: u32, queue_events: usize) -> Harness {
++        let heartbeat_timeout = Duration::from_millis(heartbeat_timeout_ms);
++        let record = WslGuestStreamRecord {
++            session_id: SESSION,
++            vm_id: "vm-a".into(),
++            pid_namespace: 1,
++            distro_name: "Ubuntu".into(),
++            payload: Vec::new(),
++        };
++        let registry = WslGuestRegistry::new(RegistryBudget {
++            heartbeat_timeout,
++            retention: Duration::from_secs(60),
++            max_guests: 8,
++        });
++        registry.guest_enrolled(&record, Instant::now());
++        Harness {
++            policy: GuestStreamPolicy {
++                max_payload: PAYLOAD_MAX,
++                max_frames_per_s: frames_per_s,
++                heartbeat_timeout,
++                frame_deadline: Duration::from_millis(250),
++            },
++            registry,
++            queue: WslEventQueue::new(queue_events),
++            device: DeviceStamp {
++                device_id: "host-device".into(),
++                device_name: "host-name".into(),
++            },
++            stop: AtomicBool::new(false),
++            record,
++        }
++    }
++
++    impl Harness {
++        fn serve(&self, stream: &TcpStream) -> StreamEnd {
++            serve_stream(
++                stream,
++                &self.record,
++                &StreamDeps {
++                    policy: &self.policy,
++                    registry: &self.registry,
++                    queue: &self.queue,
++                    device: &self.device,
++                    stop: &self.stop,
++                },
++            )
++        }
++    }
++
++    fn pair() -> (TcpStream, TcpStream) {
++        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
++        let guest = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
++        let (host, _) = listener.accept().expect("accept");
++        (guest, host)
++    }
++
++    fn frame(kind: WslStreamKind, session: u32, payload: &[u8]) -> Vec<u8> {
++        encode_stream_frame(kind, session, payload, PAYLOAD_MAX).expect("encode")
++    }
++
++    fn event_json(id: &str) -> Vec<u8> {
++        serde_json::to_vec(&attempt(id)).expect("json")
++    }
++
++    #[test]
++    fn events_arrive_attributed_to_the_enrolment_not_to_what_the_guest_claims() {
++        let h = harness(5_000, 100, 8);
++        let (mut guest, host) = pair();
++        let mut forged = attempt("e1");
++        forged.device_id = "forged-device".into();
++        forged
++            .attributes
++            .insert("wsl.distro".into(), "Other".into());
++        forged.attributes.insert("kept".into(), "yes".into());
++        let json = serde_json::to_vec(&forged).expect("json");
++        guest
++            .write_all(&frame(WslStreamKind::Heartbeat, SESSION, b""))
++            .expect("heartbeat");
++        guest
++            .write_all(&frame(WslStreamKind::Event, SESSION, &json))
++            .expect("event");
++        drop(guest);
++
++        assert_eq!(h.serve(&host), StreamEnd::GuestClosed);
++        let events = h.queue.drain(10);
++        assert_eq!(events.len(), 1);
++        let got = &events[0];
++        assert_eq!(
++            (got.device_id.as_str(), got.device_name.as_str()),
++            ("host-device", "host-name")
++        );
++        assert_eq!(
++            got.attributes.get("wsl.distro").map(String::as_str),
++            Some("Ubuntu")
++        );
++        assert_eq!(
++            got.attributes.get("wsl.vm_id").map(String::as_str),
++            Some("vm-a")
++        );
++        assert_eq!(
++            got.attributes.get("wsl.session_id").map(String::as_str),
++            Some("7")
++        );
++        assert_eq!(got.attributes.get("kept").map(String::as_str), Some("yes"));
++    }
++
++    #[test]
++    fn a_frame_from_another_session_ends_the_connection_before_its_payload_is_read() {
++        let h = harness(5_000, 100, 8);
++        let (mut guest, host) = pair();
++        guest
++            .write_all(&frame(WslStreamKind::Event, SESSION + 1, &event_json("x")))
++            .expect("send");
++        assert_eq!(
++            h.serve(&host),
++            StreamEnd::WrongSession {
++                expected: SESSION,
++                got: SESSION + 1
++            }
++        );
++        assert!(h.queue.drain(10).is_empty());
++    }
++
++    #[test]
++    fn an_oversized_frame_is_refused_from_its_header_alone() {
++        let h = harness(5_000, 100, 8);
++        let (mut guest, host) = pair();
++        let mut header = frame(WslStreamKind::Event, SESSION, b"x");
++        header[6..8].copy_from_slice(&u16::MAX.to_le_bytes());
++        guest
++            .write_all(&header[..WSL_STREAM_HEADER_BYTES])
++            .expect("send");
++        assert!(matches!(
++            h.serve(&host),
++            StreamEnd::Protocol(WslStreamError::PayloadTooLarge {
++                max: PAYLOAD_MAX,
++                ..
++            })
++        ));
++    }
++
++    #[test]
++    fn a_guest_that_goes_silent_is_cut_off_and_reported_missing() {
++        let h = harness(300, 100, 8);
++        let (mut guest, host) = pair();
++        guest
++            .write_all(&frame(WslStreamKind::Heartbeat, SESSION, b""))
++            .expect("heartbeat");
++        let started = Instant::now();
++        assert_eq!(h.serve(&host), StreamEnd::Silent);
++        assert!(started.elapsed() < Duration::from_secs(3));
++        h.registry
++            .guest_ended(SESSION, StreamEnd::Silent, Instant::now());
++        let coverage = h.registry.coverage(Instant::now());
++        assert_eq!(
++            coverage[0].health,
++            WslGuestHealth::Missing(WslGuestGap::Ended(StreamEnd::Silent))
++        );
++    }
++
++    #[test]
++    fn a_guest_that_stalls_mid_frame_is_cut_off_at_the_frame_deadline() {
++        let h = harness(5_000, 100, 8);
++        let (mut guest, host) = pair();
++        let bytes = frame(WslStreamKind::Event, SESSION, &event_json("slow"));
++        let dripper = std::thread::spawn(move || {
++            for byte in bytes {
++                if guest.write_all(&[byte]).is_err() {
++                    return;
++                }
++                std::thread::sleep(Duration::from_millis(60));
++            }
++        });
++        let started = Instant::now();
++        assert_eq!(h.serve(&host), StreamEnd::Stalled);
++        assert!(started.elapsed() < Duration::from_millis(1_500));
++        drop(dripper);
++    }
++
++    #[test]
++    fn a_guest_over_its_frame_budget_is_dropped() {
++        let h = harness(5_000, 3, 8);
++        let (mut guest, host) = pair();
++        for _ in 0..4 {
++            guest
++                .write_all(&frame(WslStreamKind::Heartbeat, SESSION, b""))
++                .expect("heartbeat");
++        }
++        assert_eq!(h.serve(&host), StreamEnd::OverBudget);
++    }
++
++    #[test]
++    fn a_full_queue_drops_the_event_and_reports_the_loss() {
++        let h = harness(5_000, 100, 1);
++        let (mut guest, host) = pair();
++        for id in ["a", "b", "c"] {
++            guest
++                .write_all(&frame(WslStreamKind::Event, SESSION, &event_json(id)))
++                .expect("event");
++        }
++        drop(guest);
++        assert_eq!(h.serve(&host), StreamEnd::GuestClosed);
++        assert_eq!(h.queue.drain(10).len(), 1);
++        assert_eq!(
++            h.registry.coverage(Instant::now())[0].health,
++            WslGuestHealth::EventsDropped(2)
++        );
++    }
++
++    #[test]
++    fn an_event_the_host_cannot_read_ends_the_connection() {
++        let h = harness(5_000, 100, 8);
++        let (mut guest, host) = pair();
++        guest
++            .write_all(&frame(WslStreamKind::Event, SESSION, b"not json"))
++            .expect("send");
++        assert_eq!(h.serve(&host), StreamEnd::MalformedEvent);
++    }
++
++    #[test]
++    fn the_stop_flag_ends_a_quiet_connection_promptly() {
++        let h = harness(60_000, 100, 8);
++        let (_guest, host) = pair();
++        h.stop.store(true, Ordering::Relaxed);
++        assert_eq!(h.serve(&host), StreamEnd::HostStopped);
++    }
++}
+diff --git a/crates/grdr-windows-wire/README.md b/crates/grdr-windows-wire/README.md
+index 23417e5b5b2d28e9d860b9b32e6cf146ac8c7363..1a63843d77a0a5d3936dda35ab680c138278d5e6 100644
+--- a/crates/grdr-windows-wire/README.md
++++ b/crates/grdr-windows-wire/README.md
+@@ -7,7 +7,10 @@ Subsystem for Linux 2 (WSL2).
+ `amsi_frame` defines scan request and reply messages, how large content is split
+ into overlapping parts, and the format for recording provider crashes.
+ `amsi_lineage` defines the shared table of agent processes the AMSI provider reads. `wsl_frame` defines the message that carries a one-time
+-enrollment token and the WSL session ID to the Windows host.
++enrollment token and the WSL session ID to the Windows host. `wsl_stream` defines the
++frames a guest keeps sending on that connection afterwards: a heartbeat and the events its
++Linux sensor sees. A frame names no virtual machine or distribution; the host takes both
++from the connection and the enrolment.
+ 
+ The library only handles message encoding and decoding. See the
+ [Windows component guide](../../platform/windows/README.md) for installation and
+diff --git a/crates/grdr-windows-wire/src/lib.rs b/crates/grdr-windows-wire/src/lib.rs
+index edc4c9c948fc140962aed9666761b70510d310be..9ecd73f79e31e5d8c9ab496e055e0fc59ceb54c4 100644
+--- a/crates/grdr-windows-wire/src/lib.rs
++++ b/crates/grdr-windows-wire/src/lib.rs
+@@ -6,7 +6,8 @@
+ 
+ //! Wire formats and bounded `no_std` protocol helpers shared by the Windows host sensor,
+ //! user-mode native helpers and the optional Windows kernel driver: the WSL guest enrollment
+-//! frame, the AMSI provider forward frames, the AMSI agent-lineage table and the crash ring.
++//! frame and event stream, the AMSI provider forward frames, the AMSI agent-lineage table and
++//! the crash ring.
+ 
+ #[cfg(feature = "std")]
+ pub mod amsi_frame;
+@@ -20,3 +21,5 @@ pub mod driver_wire;
+ mod driver_wire_messages;
+ #[cfg(feature = "std")]
+ pub mod wsl_frame;
++#[cfg(feature = "std")]
++pub mod wsl_stream;
+diff --git a/crates/grdr-windows-wire/src/wsl_stream.rs b/crates/grdr-windows-wire/src/wsl_stream.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c17e3fe51f595dbc4240b9aeb7b53001de483d7c
+--- /dev/null
++++ b/crates/grdr-windows-wire/src/wsl_stream.rs
+@@ -0,0 +1,232 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! Frames a WSL2 guest sends on its connection after the host accepted its enrolment. A frame
++//! names no VM and no distribution: the host knows both from the connection and the enrolment
++//! record, so the guest has nothing to assert but the WSL session id the host checks.
++
++pub const WSL_STREAM_MAGIC: &[u8; 4] = b"GWSS";
++pub const WSL_STREAM_HEADER_BYTES: usize = 12;
++/// Largest payload the 16-bit length field can carry; the operator budget sits below it.
++pub const WSL_STREAM_PAYLOAD_CEILING: usize = 65_535;
++
++const KIND_HEARTBEAT: u8 = 1;
++const KIND_EVENT: u8 = 2;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum WslStreamKind {
++    /// Proves the guest sensor is alive; carries no payload.
++    Heartbeat,
++    /// One event of the Linux sensor, serialised by the guest.
++    Event,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct WslStreamHeader {
++    pub kind: WslStreamKind,
++    pub session_id: u32,
++    pub payload_len: usize,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum WslStreamError {
++    BadMagic,
++    UnknownKind(u8),
++    ReservedNotZero,
++    PayloadTooLarge { len: usize, max: usize },
++    HeartbeatCarriesPayload,
++}
++
++impl WslStreamKind {
++    const fn wire_byte(self) -> u8 {
++        match self {
++            Self::Heartbeat => KIND_HEARTBEAT,
++            Self::Event => KIND_EVENT,
++        }
++    }
++
++    const fn from_wire_byte(byte: u8) -> Option<Self> {
++        match byte {
++            KIND_HEARTBEAT => Some(Self::Heartbeat),
++            KIND_EVENT => Some(Self::Event),
++            _ => None,
++        }
++    }
++}
++
++impl std::fmt::Display for WslStreamError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            Self::BadMagic => f.write_str("invalid WSL stream frame magic"),
++            Self::UnknownKind(kind) => write!(f, "unknown WSL stream frame kind {kind}"),
++            Self::ReservedNotZero => f.write_str("WSL stream frame reserved byte is not zero"),
++            Self::PayloadTooLarge { len, max } => {
++                write!(
++                    f,
++                    "WSL stream payload {len} exceeds the budget of {max} bytes"
++                )
++            }
++            Self::HeartbeatCarriesPayload => f.write_str("WSL stream heartbeat carries a payload"),
++        }
++    }
++}
++
++impl std::error::Error for WslStreamError {}
++
++/// Encodes one stream frame. `max_payload` is the operator budget the receiving host enforces.
++pub fn encode_stream_frame(
++    kind: WslStreamKind,
++    session_id: u32,
++    payload: &[u8],
++    max_payload: usize,
++) -> Result<Vec<u8>, WslStreamError> {
++    check_payload(kind, payload.len(), max_payload)?;
++    let len = u16::try_from(payload.len()).map_err(|_| WslStreamError::PayloadTooLarge {
++        len: payload.len(),
++        max: WSL_STREAM_PAYLOAD_CEILING,
++    })?;
++    let mut out = Vec::with_capacity(WSL_STREAM_HEADER_BYTES.saturating_add(payload.len()));
++    out.extend_from_slice(WSL_STREAM_MAGIC);
++    out.push(kind.wire_byte());
++    out.push(0);
++    out.extend_from_slice(&len.to_le_bytes());
++    out.extend_from_slice(&session_id.to_le_bytes());
++    out.extend_from_slice(payload);
++    Ok(out)
++}
++
++/// Reads a frame header and bounds its payload before the reader allocates anything.
++pub fn decode_stream_header(
++    header: &[u8; WSL_STREAM_HEADER_BYTES],
++    max_payload: usize,
++) -> Result<WslStreamHeader, WslStreamError> {
++    let [m0, m1, m2, m3, kind, reserved, l0, l1, s0, s1, s2, s3] = *header;
++    if [m0, m1, m2, m3] != *WSL_STREAM_MAGIC {
++        return Err(WslStreamError::BadMagic);
++    }
++    if reserved != 0 {
++        return Err(WslStreamError::ReservedNotZero);
++    }
++    let kind = WslStreamKind::from_wire_byte(kind).ok_or(WslStreamError::UnknownKind(kind))?;
++    let payload_len = usize::from(u16::from_le_bytes([l0, l1]));
++    check_payload(kind, payload_len, max_payload)?;
++    Ok(WslStreamHeader {
++        kind,
++        session_id: u32::from_le_bytes([s0, s1, s2, s3]),
++        payload_len,
++    })
++}
++
++fn check_payload(
++    kind: WslStreamKind,
++    len: usize,
++    max_payload: usize,
++) -> Result<(), WslStreamError> {
++    let max = max_payload.min(WSL_STREAM_PAYLOAD_CEILING);
++    if len > max {
++        return Err(WslStreamError::PayloadTooLarge { len, max });
++    }
++    if kind == WslStreamKind::Heartbeat && len != 0 {
++        return Err(WslStreamError::HeartbeatCarriesPayload);
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const BUDGET: usize = 1024;
++
++    fn header_of(bytes: &[u8]) -> [u8; WSL_STREAM_HEADER_BYTES] {
++        let mut header = [0u8; WSL_STREAM_HEADER_BYTES];
++        header.copy_from_slice(&bytes[..WSL_STREAM_HEADER_BYTES]);
++        header
++    }
++
++    #[test]
++    fn an_event_frame_round_trips_its_header() {
++        let bytes =
++            encode_stream_frame(WslStreamKind::Event, 7, b"payload", BUDGET).expect("encode");
++        assert_eq!(bytes.len(), WSL_STREAM_HEADER_BYTES + 7);
++        assert_eq!(
++            decode_stream_header(&header_of(&bytes), BUDGET),
++            Ok(WslStreamHeader {
++                kind: WslStreamKind::Event,
++                session_id: 7,
++                payload_len: 7,
++            })
++        );
++    }
++
++    #[test]
++    fn a_heartbeat_is_header_only() {
++        let bytes = encode_stream_frame(WslStreamKind::Heartbeat, 3, b"", BUDGET).expect("encode");
++        assert_eq!(bytes.len(), WSL_STREAM_HEADER_BYTES);
++        assert_eq!(
++            encode_stream_frame(WslStreamKind::Heartbeat, 3, b"x", BUDGET),
++            Err(WslStreamError::HeartbeatCarriesPayload)
++        );
++        let mut forged = bytes;
++        forged[6..8].copy_from_slice(&4u16.to_le_bytes());
++        assert_eq!(
++            decode_stream_header(&header_of(&forged), BUDGET),
++            Err(WslStreamError::HeartbeatCarriesPayload)
++        );
++    }
++
++    #[test]
++    fn a_payload_over_the_budget_is_refused_on_both_sides() {
++        let big = vec![0u8; BUDGET + 1];
++        assert_eq!(
++            encode_stream_frame(WslStreamKind::Event, 1, &big, BUDGET),
++            Err(WslStreamError::PayloadTooLarge {
++                len: BUDGET + 1,
++                max: BUDGET
++            })
++        );
++        let mut bytes =
++            encode_stream_frame(WslStreamKind::Event, 1, b"ok", BUDGET).expect("encode");
++        bytes[6..8].copy_from_slice(&u16::MAX.to_le_bytes());
++        assert!(matches!(
++            decode_stream_header(&header_of(&bytes), BUDGET),
++            Err(WslStreamError::PayloadTooLarge { max: BUDGET, .. })
++        ));
++    }
++
++    #[test]
++    fn the_budget_never_exceeds_the_length_field() {
++        let big = vec![0u8; WSL_STREAM_PAYLOAD_CEILING + 1];
++        assert!(matches!(
++            encode_stream_frame(WslStreamKind::Event, 1, &big, usize::MAX),
++            Err(WslStreamError::PayloadTooLarge {
++                max: WSL_STREAM_PAYLOAD_CEILING,
++                ..
++            })
++        ));
++    }
++
++    #[test]
++    fn bad_magic_unknown_kind_and_reserved_bytes_are_refused() {
++        let good = encode_stream_frame(WslStreamKind::Event, 1, b"x", BUDGET).expect("encode");
++        let mut bad_magic = header_of(&good);
++        bad_magic[0] = b'X';
++        assert_eq!(
++            decode_stream_header(&bad_magic, BUDGET),
++            Err(WslStreamError::BadMagic)
++        );
++        let mut unknown = header_of(&good);
++        unknown[4] = 9;
++        assert_eq!(
++            decode_stream_header(&unknown, BUDGET),
++            Err(WslStreamError::UnknownKind(9))
++        );
++        let mut reserved = header_of(&good);
++        reserved[5] = 1;
++        assert_eq!(
++            decode_stream_header(&reserved, BUDGET),
++            Err(WslStreamError::ReservedNotZero)
++        );
++    }
++}
+diff --git a/docs/design/08-sensor-windows.md b/docs/design/08-sensor-windows.md
+index b6843f6c2058b93bdd0a834e1fb9eb31adbbbcc3..47c80a41d88f9e9f8aed9aa2f523a74e5f307457 100644
+--- a/docs/design/08-sensor-windows.md
++++ b/docs/design/08-sensor-windows.md
+@@ -257,7 +257,7 @@ These notes record what the code does where it settles a choice the sections abo
+ - **TDH is the only payload decoder in production.** A hand-built payload format exists in tests only. Tests run the real `TdhGetEventInformation` and `TdhGetProperty` path on self-describing TraceLogging records.
+ - **AMSI faults.** Only a panic inside the provider counts as a fault. Pipe timeouts, a missing daemon or a pipe server that fails the identity check (owner LocalSystem and the daemon service running as that process) fail open and never count. A host that can write `HKLM` keeps the persistent history; the third fault in 24 hours unregisters the provider. A host that cannot write it sends a fault frame to the daemon instead, which raises a tamper finding, so an unprivileged user cannot trigger the unregister. Content is copied with `IAmsiStream::Read`, never through a raw address. The pipe server serves clients concurrently, bounded by `endpoint.windows_sensor.amsi_server_max_clients`, with one total deadline per client.
+ - **Deny ACEs.** The engine applies `deny_paths` only to the ephemeral AppContainer it provisions for that launch from a symbolic `S-1-15-2` SID, and refuses an account SID or a caller-supplied concrete package SID, because those are shared across launches and processes. A contained session removes only the Deny ACE it added; a ledger counts overlapping sessions in one process, so they never restore each other's saved DACL.
+-- **WSL enrolment.** The plug-in mounts the packaged guest folder read-only into the utility VM, starts the guest with `ExecuteBinary` and writes the token to its stdin. The guest path and the folder name come from the brand manifest, and the plug-in passes the real WSL session id on the guest's command line. The plug-in asks the daemon for a token over a duplex pipe that only LocalSystem can open, sending the session id first; the daemon binds the dispensed token to that session in an issued set with a time limit, and the guest's `GWSL` frame over `AF_VSOCK` (a Hyper-V socket on the host) redeems it once, only for the same session. The host reads the VM id from the connection, never from the frame, and reads each frame under one deadline for the whole frame, with a connection cap in total and per VM and a refusal event for every connection over a cap. The host answers each frame with one byte, accepted or refused; the guest helper reports an accepted enrolment to the plug-in, and the plug-in marks the session enrolled only then, so a refused or unacknowledged enrolment is retried at the next hook. Replays, expired and unknown tokens are refused.
++- **WSL enrolment.** The plug-in mounts the packaged guest folder read-only into the utility VM, starts the guest with `ExecuteBinary` and writes the token to its stdin. The guest path and the folder name come from the brand manifest, and the plug-in passes the real WSL session id on the guest's command line. The plug-in asks the daemon for a token over a duplex pipe that only LocalSystem can open, sending the session id first; the daemon binds the dispensed token to that session in an issued set with a time limit, and the guest's `GWSL` frame over `AF_VSOCK` (a Hyper-V socket on the host) redeems it once, only for the same session. The host reads the VM id from the connection, never from the frame, and reads each frame under one deadline for the whole frame, with a connection cap in total and per VM and a refusal event for every connection over a cap. The host answers each frame with one byte, accepted or refused; the guest helper reports an accepted enrolment to the plug-in, and the plug-in marks the session enrolled only then, so a refused or unacknowledged enrolment is retried at the next hook. Replays, expired and unknown tokens are refused. After the accept byte the guest keeps the connection and sends `GWSS` stream frames: a heartbeat and one frame per event of its Linux sensor, each naming only the WSL session id. The host checks that id against the enrolment record of the connection, attaches the host device, session, VM id and distribution itself (the guest cannot assert them), and holds the connection to a frame size, a frame rate and a silence limit from `[endpoint.windows_sensor]`; a frame over a limit, from another session or unreadable ends the connection. Events wait in a bounded queue for the sensor poll, and what the queue cannot take is counted and reported as reduced coverage. Every guest is a coverage source (`wsl-guest:<distro>`): unavailable with `wsl_guest_missing` from the moment the plug-in is given a token until its first heartbeat, and again when the heartbeat is overdue or the connection ends.
+ - **Budgets and names** come from `[endpoint.windows_sensor]` in `contracts/limits.toml` and the brand manifest, not from literals.
+ 
+ ## Interfaces and contracts
+diff --git a/programs/grdr-daemon/src/catalogue_guard.rs b/programs/grdr-daemon/src/catalogue_guard.rs
+index ed0d926a2ee7b07c26815f9c4e36e5a99be586c8..e97fbc64c5670846298d6cef319ead174374f92c 100644
+--- a/programs/grdr-daemon/src/catalogue_guard.rs
++++ b/programs/grdr-daemon/src/catalogue_guard.rs
+@@ -5,8 +5,6 @@
+ //! P14 data-driven agent harness catalogue and live host discovery (`packs/catalogue/agents/*.yaml`).
+ //! Uses a lightweight field scanner so `grdr-daemon` remains parser-free under `ARCH-004`.
+ 
+-#[cfg(target_os = "linux")]
+-use std::collections::BTreeSet;
+ use std::path::{Path, PathBuf};
+ use std::sync::OnceLock;
+ 
+@@ -15,7 +13,7 @@ use grdr_model::{
+     InstallProfile, OnFailure, TamperGrade, Visibility,
+ };
+ #[cfg(target_os = "linux")]
+-use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchKind, HarnessMatchRule};
++use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchRule};
+ use jiff::Timestamp;
+ 
+ use crate::p8_scrub::scrub_p8_text;
+@@ -160,31 +158,22 @@ pub(crate) fn matches_agent_cmdline_lower(cmdline_lower: &str) -> bool {
+ 
+ #[cfg(target_os = "linux")]
+ pub(crate) fn build_linux_harness_catalogue() -> HarnessCatalogue {
+-    let mut rules = Vec::new();
+-    for spec in catalogue_specs() {
+-        let mut patterns = BTreeSet::new();
+-        for item in spec
+-            .binaries
++    HarnessCatalogue::from_rules(
++        catalogue_specs()
+             .iter()
+-            .chain(spec.wsl_harnesses.iter())
+-            .chain(spec.aliases.iter())
+-        {
+-            let trimmed = item.trim();
+-            if !trimmed.is_empty() {
+-                patterns.insert(trimmed.to_owned());
+-            }
+-        }
+-        patterns.insert(spec.id.clone());
+-        if !patterns.is_empty() {
+-            rules.push(HarnessMatchRule {
+-                id: spec.id.clone(),
+-                display_name: spec.display_name.clone(),
+-                kind: HarnessMatchKind::CommExact,
+-                patterns: patterns.into_iter().collect(),
+-            });
+-        }
+-    }
+-    HarnessCatalogue::from_rules(rules)
++            .map(|spec| {
++                HarnessMatchRule::comm_exact(
++                    &spec.id,
++                    &spec.display_name,
++                    spec.binaries
++                        .iter()
++                        .chain(spec.wsl_harnesses.iter())
++                        .chain(spec.aliases.iter())
++                        .map(String::as_str),
++                )
++            })
++            .collect(),
++    )
+ }
+ 
+ pub(crate) fn discover_installed_agents(
+diff --git a/programs/grdr-daemon/src/sensor_loop.rs b/programs/grdr-daemon/src/sensor_loop.rs
+index 194d9a38a02eda257216f91587d2fc1766e97af2..d8560fd9ea54538d897840c0de1745b989f7cedc 100644
+--- a/programs/grdr-daemon/src/sensor_loop.rs
++++ b/programs/grdr-daemon/src/sensor_loop.rs
+@@ -150,18 +150,33 @@ impl FindingsSink for DaemonFindingsSink {
+ 
+ #[cfg(target_os = "windows")]
+ fn windows_sensor_config(state: &DaemonState) -> grdr_sensor_host::WindowsSensorConfig {
+-    use grdr_sensor_host::{WindowsEtwConfig, WindowsSensorConfig};
+-
+-    let (data_dir, keys) = match state.inner.lock() {
+-        Ok(data) => (data.data_dir.clone(), data.operator_pinned_keys.clone()),
++    use grdr_sensor_host::{WindowsEtwConfig, WindowsSensorConfig, WindowsWslConfig};
++
++    let (data_dir, keys, profile) = match state.inner.lock() {
++        Ok(data) => (
++            data.data_dir.clone(),
++            data.operator_pinned_keys.clone(),
++            data.install_profile,
++        ),
+         Err(_) => {
+             return WindowsSensorConfig {
+                 etw: WindowsEtwConfig::Invalid("cannot read Windows event-source settings".into()),
++                wsl: WindowsWslConfig::Off,
+             };
+         }
+     };
+     WindowsSensorConfig {
+         etw: windows_etw_config_from(&data_dir, &keys),
++        wsl: wsl_config_for(profile),
++    }
++}
++
++/// The WSL plug-in registers machine-wide, so only the Protected profile has guests to serve.
++#[cfg(target_os = "windows")]
++const fn wsl_config_for(profile: grdr_model::InstallProfile) -> grdr_sensor_host::WindowsWslConfig {
++    match profile {
++        grdr_model::InstallProfile::Protected => grdr_sensor_host::WindowsWslConfig::Serve,
++        grdr_model::InstallProfile::User => grdr_sensor_host::WindowsWslConfig::Off,
+     }
+ }
+ 
+@@ -475,4 +490,17 @@ mod tests {
+         );
+         let _ = std::fs::remove_dir_all(&root);
+     }
++
++    #[cfg(target_os = "windows")]
++    #[test]
++    fn only_the_protected_profile_hosts_the_wsl_guests_of_its_machine() {
++        use grdr_model::InstallProfile;
++        use grdr_sensor_host::WindowsWslConfig;
++
++        assert_eq!(
++            wsl_config_for(InstallProfile::Protected),
++            WindowsWslConfig::Serve
++        );
++        assert_eq!(wsl_config_for(InstallProfile::User), WindowsWslConfig::Off);
++    }
+ }
+diff --git a/programs/grdr-wsl-guest/Cargo.toml b/programs/grdr-wsl-guest/Cargo.toml
+index 74e6fbeee7dffe433a45bd2740176ec905c13d5a..02e41cd9b81bad177cbccd214558bc12c49c2721 100644
+--- a/programs/grdr-wsl-guest/Cargo.toml
++++ b/programs/grdr-wsl-guest/Cargo.toml
+@@ -15,7 +15,16 @@ grdr-windows-wire = { workspace = true }
+ zeroize = { workspace = true }
+ 
+ [target.'cfg(target_os = "linux")'.dependencies]
++grdr-agents = { workspace = true }
++grdr-model = { workspace = true }
++grdr-schema = { workspace = true }
++grdr-sensor-host = { workspace = true }
++grdr-sensor-linux = { workspace = true }
+ libc = "0.2"
++serde_json = { workspace = true }
++
++[target.'cfg(target_os = "linux")'.dev-dependencies]
++jiff = { workspace = true }
+ 
+ [lints.rust]
+ unsafe_code = "deny"
+diff --git a/programs/grdr-wsl-guest/README.md b/programs/grdr-wsl-guest/README.md
+index a73b2fe954fca474d20dff1c2ff950e11f0ab3a2..c8700a919ced811564a11cdd97a153cb480708c9 100644
+--- a/programs/grdr-wsl-guest/README.md
++++ b/programs/grdr-wsl-guest/README.md
+@@ -1,9 +1,27 @@
+-# WSL2 guest enrollment helper
++# WSL2 guest helper
+ 
+ The Guardrails [WSL2 plugin](../grdr-wsl-plugin/README.md) starts this Linux helper
+ when a monitored Windows Subsystem for Linux 2 (WSL2) guest boots. The helper
+ sends the guest's session ID and one-time enrollment token to Guardrails on the
+-Windows host over a virtual socket, then exits.
++Windows host over a virtual socket.
+ 
+-The plugin supplies the token and connection settings automatically. See the
++Once the host accepts the enrollment, the helper tells the plugin, keeps the
++connection open and sends the activity its Linux sensor sees. It runs in the root
++namespace of the WSL2 virtual machine, so one helper covers every distribution and
++container in that machine, Docker Desktop's included. A heartbeat tells the host the
++helper is alive.
++
++The host decides which virtual machine, distribution and session each event belongs
++to; the helper cannot claim them. If the connection drops, or the heartbeat stops
++for longer than `wsl_stream_heartbeat_timeout_ms`, Guardrails reports the guest as
++missing in the sensor coverage until it streams again. The helper does not reconnect
++by itself: a new connection needs a new one-time token, which only the plugin can
++fetch when a distribution starts.
++
++The plugin supplies the token and connection settings automatically. The stream
++budgets (`wsl_stream_*`, `wsl_guest_poll_ms`) are in `contracts/limits.toml`. See the
+ [Windows component guide](../../platform/windows/README.md) for build targets.
++
++```sh
++cargo test -p grdr-wsl-guest --locked
++```
+diff --git a/programs/grdr-wsl-guest/src/enroll.rs b/programs/grdr-wsl-guest/src/enroll.rs
+index 2cb2bbf1bd975494c8f44d4cec456ab0a91e366f..e8349a1d88614ff11e6eb65ffc6edc26bdcfaea2 100644
+--- a/programs/grdr-wsl-guest/src/enroll.rs
++++ b/programs/grdr-wsl-guest/src/enroll.rs
+@@ -67,17 +67,22 @@ impl EnrollFault {
+     }
+ }
+ 
+-pub(crate) fn run(args: impl Iterator<Item = String>) -> ExitCode {
+-    match enroll(args) {
+-        Ok(()) => ExitCode::SUCCESS,
+-        Err(fault) => {
+-            eprintln!("GRDR-WINSENS-0008: {}", fault.detail());
+-            ExitCode::from(fault.exit_code())
+-        }
+-    }
++/// A guest the host accepted: the open connection it keeps streaming on, and its WSL session.
++pub(crate) struct EnrolledGuest {
++    pub stream: File,
++    pub session_id: u32,
+ }
+ 
+-fn enroll(args: impl Iterator<Item = String>) -> Result<(), EnrollFault> {
++/// Enrols with the host and tells the plug-in it took. A fault is reported on stderr and
++/// becomes the exit code.
++pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<EnrolledGuest, ExitCode> {
++    enroll(args).map_err(|fault| {
++        eprintln!("GRDR-WINSENS-0008: {}", fault.detail());
++        ExitCode::from(fault.exit_code())
++    })
++}
++
++fn enroll(args: impl Iterator<Item = String>) -> Result<EnrolledGuest, EnrollFault> {
+     let args = parse_args(args)?;
+     let mut token = read_token(std::io::stdin().lock())?;
+     let distro = distro_name();
+@@ -91,15 +96,19 @@ fn enroll(args: impl Iterator<Item = String>) -> Result<(), EnrollFault> {
+     let mut frame = encoded.map_err(|_| EnrollFault::Token)?;
+     let sent = connect_host(args).and_then(|mut stream| {
+         stream.write_all(&frame).map_err(|_| EnrollFault::Send)?;
+-        await_ack(&mut stream)
++        await_ack(&mut stream).map(|()| stream)
+     });
+     frame.zeroize();
+-    sent?;
++    let stream = sent?;
+     let mut stdout = std::io::stdout().lock();
+     stdout
+         .write_all(&[WSL_GUEST_ENROLLED])
+         .and_then(|()| stdout.flush())
+-        .map_err(|_| EnrollFault::Send)
++        .map_err(|_| EnrollFault::Send)?;
++    Ok(EnrolledGuest {
++        stream,
++        session_id: args.session_id,
++    })
+ }
+ 
+ fn await_ack(stream: &mut impl Read) -> Result<(), EnrollFault> {
+diff --git a/programs/grdr-wsl-guest/src/main.rs b/programs/grdr-wsl-guest/src/main.rs
+index 95e28a017b5814ba68f7cd4a8966cfd2594818f8..f02f1817e0813f52a1804f87b6b1e70f8c330249 100644
+--- a/programs/grdr-wsl-guest/src/main.rs
++++ b/programs/grdr-wsl-guest/src/main.rs
+@@ -2,18 +2,24 @@
+ // SPDX-FileCopyrightText: The Guardrails ADR Authors
+ #![deny(clippy::arithmetic_side_effects)]
+ 
+-//! WSL2 guest enrollment helper. `grdr-wsl.dll` starts it inside the utility VM with
++//! WSL2 guest helper. `grdr-wsl.dll` starts it inside the utility VM with
+ //! `--enroll-stdin --vsock-port <port> --timeout-ms <ms> --session-id <id>` and writes the
+ //! single-use enrollment token to stdin. The helper forwards the token and the WSL session id
+-//! to the host daemon in one
+-//! `GWSL` frame over `AF_VSOCK` and exits; any fault is a non-zero exit so WSL keeps booting.
++//! to the host daemon in one `GWSL` frame over `AF_VSOCK`. Once the host accepted it, the
++//! helper tells the plug-in, keeps the connection and streams the events of the Linux sensor
++//! until the connection ends. Any fault is a non-zero exit so WSL keeps booting.
+ 
+ #[cfg(target_os = "linux")]
+ mod enroll;
++#[cfg(target_os = "linux")]
++mod stream;
+ 
+ #[cfg(target_os = "linux")]
+ fn main() -> std::process::ExitCode {
+-    enroll::run(std::env::args().skip(1))
++    match enroll::run(std::env::args().skip(1)) {
++        Ok(guest) => stream::run(guest),
++        Err(code) => code,
++    }
+ }
+ 
+ #[cfg(not(target_os = "linux"))]
+diff --git a/programs/grdr-wsl-guest/src/stream.rs b/programs/grdr-wsl-guest/src/stream.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a43b4879342613102fb807df9852776d78538bba
+--- /dev/null
++++ b/programs/grdr-wsl-guest/src/stream.rs
+@@ -0,0 +1,351 @@
++// SPDX-License-Identifier: Apache-2.0
++// SPDX-FileCopyrightText: The Guardrails ADR Authors
++#![deny(clippy::arithmetic_side_effects)]
++
++//! After the host accepted the enrolment the helper keeps its connection and sends what the
++//! Linux sensor sees. The helper runs in the root namespace of the WSL2 virtual machine, so
++//! procfs shows the processes of every distribution and container in it. A frame carries the
++//! WSL session id and nothing else the host could take on the guest's word: the host attaches
++//! the virtual machine and the distribution from its own record.
++
++use std::convert::Infallible;
++use std::fs::OpenOptions;
++use std::io::Write;
++use std::os::fd::AsRawFd;
++use std::process::ExitCode;
++use std::time::{Duration, Instant};
++
++use grdr_agents::AgentCatalogue;
++use grdr_model::ActionAttempt;
++use grdr_schema::limits::load_embedded_limits;
++use grdr_sensor_host::{SensorHost, SensorHostConfig};
++use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchRule};
++use grdr_windows_wire::wsl_stream::{WslStreamKind, encode_stream_frame};
++
++use crate::enroll::EnrolledGuest;
++
++const NULL_DEVICE: &str = "/dev/null";
++const FRAME_WINDOW: Duration = Duration::from_secs(1);
++/// The host counts frames in windows of its own, which can straddle two of ours. Holding to
++/// half its budget keeps any host window under it.
++const BUDGET_SHARE_DIVISOR: u32 = 2;
++const OVERSIZE_FIELD_SHARE: usize = 4;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum StreamFault {
++    Limits,
++    Catalogue,
++    Stdio,
++    Link,
++}
++
++#[derive(Debug, Clone, Copy)]
++struct StreamConfig {
++    max_payload: usize,
++    frames_per_window: u32,
++    heartbeat: Duration,
++    poll: Duration,
++}
++
++/// Admits at most `limit` frames per one-second window.
++struct Pacer {
++    window_start: Instant,
++    sent: u32,
++    limit: u32,
++}
++
++impl StreamFault {
++    const fn exit_code(self) -> u8 {
++        match self {
++            Self::Limits => 8,
++            Self::Catalogue => 9,
++            Self::Stdio => 10,
++            Self::Link => 11,
++        }
++    }
++
++    const fn detail(self) -> &'static str {
++        match self {
++            Self::Limits => "stream limits are unavailable",
++            Self::Catalogue => "the agent catalogue is unavailable",
++            Self::Stdio => "cannot detach from the plug-in's standard streams",
++            Self::Link => "the connection to the host daemon ended",
++        }
++    }
++}
++
++impl StreamConfig {
++    fn from_embedded() -> Result<Self, StreamFault> {
++        let limits = load_embedded_limits()
++            .map_err(|_| StreamFault::Limits)?
++            .endpoint
++            .windows_sensor;
++        Ok(Self {
++            max_payload: limits.wsl_stream_max_payload_bytes,
++            frames_per_window: limits
++                .wsl_stream_max_frames_per_s
++                .checked_div(BUDGET_SHARE_DIVISOR)
++                .unwrap_or(1)
++                .max(1),
++            heartbeat: Duration::from_millis(u64::from(limits.wsl_stream_heartbeat_ms)),
++            poll: Duration::from_millis(u64::from(limits.wsl_guest_poll_ms)),
++        })
++    }
++}
++
++impl Pacer {
++    fn new(limit: u32, now: Instant) -> Self {
++        Self {
++            window_start: now,
++            sent: 0,
++            limit,
++        }
++    }
++
++    /// `None` when a frame may go now, otherwise how long to wait for the next window.
++    fn admit(&mut self, now: Instant) -> Option<Duration> {
++        let elapsed = now.saturating_duration_since(self.window_start);
++        if elapsed >= FRAME_WINDOW {
++            self.window_start = now;
++            self.sent = 0;
++        }
++        if self.sent < self.limit {
++            self.sent = self.sent.saturating_add(1);
++            return None;
++        }
++        Some(FRAME_WINDOW.saturating_sub(elapsed))
++    }
++
++    fn wait_for_slot(&mut self) {
++        while let Some(wait) = self.admit(Instant::now()) {
++            std::thread::sleep(wait);
++        }
++    }
++}
++
++pub(crate) fn run(guest: EnrolledGuest) -> ExitCode {
++    match stream(guest) {
++        Ok(never) => match never {},
++        Err(fault) => {
++            eprintln!("GRDR-WINSENS-0008: {}", fault.detail());
++            ExitCode::from(fault.exit_code())
++        }
++    }
++}
++
++fn stream(mut guest: EnrolledGuest) -> Result<Infallible, StreamFault> {
++    detach_stdio()?;
++    let config = StreamConfig::from_embedded()?;
++    let mut sensors = start_sensors()?;
++    let mut pacer = Pacer::new(config.frames_per_window, Instant::now());
++    let mut next_heartbeat = Instant::now();
++    loop {
++        if Instant::now() >= next_heartbeat {
++            send(
++                &mut guest,
++                WslStreamKind::Heartbeat,
++                &[],
++                &config,
++                &mut pacer,
++            )?;
++            next_heartbeat = Instant::now()
++                .checked_add(config.heartbeat)
++                .unwrap_or_else(Instant::now);
++        }
++        let batch = usize::try_from(config.frames_per_window).unwrap_or(usize::MAX);
++        for attempt in sensors.poll(batch) {
++            if let Some(payload) = event_payload(attempt, config.max_payload) {
++                send(
++                    &mut guest,
++                    WslStreamKind::Event,
++                    &payload,
++                    &config,
++                    &mut pacer,
++                )?;
++            }
++        }
++        std::thread::sleep(config.poll);
++    }
++}
++
++fn send(
++    guest: &mut EnrolledGuest,
++    kind: WslStreamKind,
++    payload: &[u8],
++    config: &StreamConfig,
++    pacer: &mut Pacer,
++) -> Result<(), StreamFault> {
++    let frame = encode_stream_frame(kind, guest.session_id, payload, config.max_payload)
++        .map_err(|_| StreamFault::Link)?;
++    pacer.wait_for_slot();
++    guest
++        .stream
++        .write_all(&frame)
++        .and_then(|()| guest.stream.flush())
++        .map_err(|_| StreamFault::Link)
++}
++
++fn start_sensors() -> Result<SensorHost, StreamFault> {
++    let mut config = SensorHostConfig::observe(String::new(), String::new());
++    config.linux.catalogue = harness_catalogue()?;
++    Ok(SensorHost::start(config))
++}
++
++fn harness_catalogue() -> Result<HarnessCatalogue, StreamFault> {
++    let agents = AgentCatalogue::embedded().map_err(|_| StreamFault::Catalogue)?;
++    Ok(HarnessCatalogue::from_rules(
++        agents
++            .agents()
++            .iter()
++            .map(|agent| {
++                HarnessMatchRule::comm_exact(
++                    &agent.id,
++                    &agent.name,
++                    agent
++                        .routes
++                        .binaries
++                        .iter()
++                        .chain(&agent.routes.wsl_harnesses)
++                        .chain(&agent.aliases)
++                        .map(String::as_str),
++                )
++            })
++            .collect(),
++    ))
++}
++
++/// Serialises an event for the stream. An event over the payload budget keeps its identity and
++/// loses the middle of its long fields rather than being lost.
++fn event_payload(mut attempt: ActionAttempt, max_payload: usize) -> Option<Vec<u8>> {
++    let whole = serde_json::to_vec(&attempt).ok()?;
++    if whole.len() <= max_payload {
++        return Some(whole);
++    }
++    let keep = max_payload.checked_div(OVERSIZE_FIELD_SHARE).unwrap_or(0);
++    truncate_on_char_boundary(&mut attempt.target, keep);
++    truncate_on_char_boundary(&mut attempt.summary, keep);
++    attempt.secondary_actions.clear();
++    attempt.attributes.clear();
++    let shortened = serde_json::to_vec(&attempt).ok()?;
++    (shortened.len() <= max_payload).then_some(shortened)
++}
++
++fn truncate_on_char_boundary(text: &mut String, max_bytes: usize) {
++    let mut cut = max_bytes.min(text.len());
++    while !text.is_char_boundary(cut) {
++        cut = cut.saturating_sub(1);
++    }
++    text.truncate(cut);
++}
++
++/// The plug-in closes its end of the helper's standard streams once the host accepted the
++/// enrolment; the helper then points them at the null device so nothing it prints can fail.
++fn detach_stdio() -> Result<(), StreamFault> {
++    let null = OpenOptions::new()
++        .read(true)
++        .write(true)
++        .open(NULL_DEVICE)
++        .map_err(|_| StreamFault::Stdio)?;
++    for target in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
++        #[allow(
++            unsafe_code,
++            reason = "Point a standard descriptor at the null device with dup2."
++        )]
++        // SAFETY: null is an open descriptor and target is one of the three standard descriptors.
++        let rc = unsafe { libc::dup2(null.as_raw_fd(), target) };
++        if rc < 0 {
++            return Err(StreamFault::Stdio);
++        }
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use grdr_model::{ActionClass, ControlPoint, ProvenanceSource, SpanKind};
++    use grdr_windows_wire::wsl_stream::{WSL_STREAM_HEADER_BYTES, decode_stream_header};
++
++    use super::*;
++
++    fn attempt(target: &str) -> ActionAttempt {
++        ActionAttempt {
++            id: "id-1".to_string(),
++            session_id: "agent".to_string(),
++            device_id: String::new(),
++            device_name: String::new(),
++            agent_name: "claude".to_string(),
++            action_class: ActionClass::Exec,
++            control_point: ControlPoint::Sensor,
++            target: target.to_string(),
++            summary: target.to_string(),
++            timestamp: jiff::Timestamp::UNIX_EPOCH,
++            user_id: None,
++            user_display: None,
++            turn_index: 0,
++            span_id: None,
++            parent_span_id: None,
++            span_kind: SpanKind::default(),
++            duration_ms: 0,
++            provenance: ProvenanceSource::Observed,
++            secondary_actions: Vec::new(),
++            skill_used: None,
++            compaction: false,
++            workload: None,
++            attributes: Default::default(),
++        }
++    }
++
++    #[test]
++    fn an_event_within_the_budget_is_sent_whole() {
++        let payload = event_payload(attempt("ls -la"), 16_384).expect("payload");
++        let back: ActionAttempt = serde_json::from_slice(&payload).expect("json");
++        assert_eq!(back.target, "ls -la");
++    }
++
++    #[test]
++    fn an_oversized_event_is_shortened_not_lost_and_never_splits_a_character() {
++        let long = "é".repeat(20_000);
++        let payload = event_payload(attempt(&long), 4_096).expect("payload");
++        assert!(payload.len() <= 4_096);
++        let back: ActionAttempt = serde_json::from_slice(&payload).expect("json");
++        assert_eq!(back.id, "id-1");
++        assert!(back.target.len() < long.len());
++        assert!(back.target.chars().all(|c| c == 'é'));
++    }
++
++    #[test]
++    fn an_event_that_cannot_fit_even_shortened_is_dropped() {
++        assert!(event_payload(attempt("x"), 16).is_none());
++    }
++
++    #[test]
++    fn the_pacer_admits_its_budget_then_names_the_wait_for_the_next_window() {
++        let start = Instant::now();
++        let mut pacer = Pacer::new(2, start);
++        assert_eq!(pacer.admit(start), None);
++        assert_eq!(pacer.admit(start), None);
++        let wait = pacer
++            .admit(start + Duration::from_millis(400))
++            .expect("wait");
++        assert_eq!(wait, Duration::from_millis(600));
++        assert_eq!(pacer.admit(start + FRAME_WINDOW), None);
++    }
++
++    #[test]
++    fn a_heartbeat_frame_names_the_session_and_nothing_else() {
++        let bytes = encode_stream_frame(WslStreamKind::Heartbeat, 7, &[], 1024).expect("frame");
++        let mut header = [0u8; WSL_STREAM_HEADER_BYTES];
++        header.copy_from_slice(&bytes);
++        let parsed = decode_stream_header(&header, 1024).expect("header");
++        assert_eq!((parsed.session_id, parsed.payload_len), (7, 0));
++    }
++
++    #[test]
++    fn the_embedded_limits_and_catalogue_build_the_stream_configuration() {
++        let config = StreamConfig::from_embedded().expect("limits");
++        assert!(config.frames_per_window >= 1);
++        assert!(config.heartbeat > config.poll);
++        let catalogue = harness_catalogue().expect("catalogue");
++        assert!(!catalogue.rules.is_empty());
++    }
++}
+diff --git a/security/unsafe-register.toml b/security/unsafe-register.toml
+index 3c708a2a09bebb3f451f04615e19bcfe3b4263af..b228bcc7cacc63820e09bcda0aa02eefda5b26b0 100644
+--- a/security/unsafe-register.toml
++++ b/security/unsafe-register.toml
+@@ -2698,7 +2698,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
+ crate = "grdr-sensor-windows"
+ file = "crates/grdr-sensor-windows/src/win_wsl_host.rs"
+ symbol = "WslEnrollPipeServer::dispense_one"
+-lines = "168-260"
++lines = "169-263"
+ invariant = "Connects client, authenticates GetNamedPipeClientProcessId SID before taking token, writes single-use token <= 255 bytes, flushes, and disconnects."
+ owner = "endpoint"
+ verification = ["cargo test -p grdr-sensor-windows"]
+@@ -2707,7 +2707,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
+ crate = "grdr-sensor-windows"
+ file = "crates/grdr-sensor-windows/src/win_wsl_host.rs"
+ symbol = "verify_pid_matches_sid"
+-lines = "321-425"
++lines = "324-428"
+ invariant = "Opens client process and primary token in OwnedHandle, reads TokenUser SID, converts via ConvertSidToStringSidW, and frees result via LocalFree."
+ owner = "endpoint"
+ verification = ["cargo test -p grdr-sensor-windows"]
+@@ -3499,16 +3499,25 @@ verification = ["cargo test -p grdr-sensor-windows"]
+ crate = "grdr-sensor-windows"
+ file = "crates/grdr-sensor-windows/src/win_wsl_listener.rs"
+ symbol = "start_winsock"
+-lines = "115-131"
++lines = "71-87"
+ invariant = "data is a valid WSADATA the call fills in."
+ owner = "endpoint"
+ verification = ["cargo test -p grdr-sensor-windows"]
+ 
++[[entry]]
++crate = "grdr-sensor-windows"
++file = "crates/grdr-sensor-windows/src/win_wsl_listener.rs"
++symbol = "hyperv_sockets_available"
++lines = "90-106"
++invariant = "socket takes no pointers; the probe socket is closed once and never used."
++owner = "endpoint"
++verification = ["cargo test -p grdr-sensor-windows"]
++
+ [[entry]]
+ crate = "grdr-sensor-windows"
+ file = "crates/grdr-sensor-windows/src/win_wsl_listener.rs"
+ symbol = "register_guest_service"
+-lines = "140-202"
++lines = "115-177"
+ invariant = "key_w is NUL-terminated UTF-16 and key receives the opened handle."
+ owner = "endpoint"
+ verification = ["cargo test -p grdr-sensor-windows"]
+@@ -3517,7 +3526,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
+ crate = "grdr-sensor-windows"
+ file = "crates/grdr-sensor-windows/src/win_wsl_listener.rs"
+ symbol = "WslGuestListener::bind"
+-lines = "207-250"
++lines = "182-225"
+ invariant = "socket takes no pointers."
+ owner = "endpoint"
+ verification = ["cargo test -p grdr-sensor-windows"]
+@@ -3526,7 +3535,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
+ crate = "grdr-sensor-windows"
+ file = "crates/grdr-sensor-windows/src/win_wsl_listener.rs"
+ symbol = "WslGuestListener::wait_for_guest"
+-lines = "299-309"
++lines = "231-242"
+ invariant = "poll is a valid WSAPOLLFD array of one entry."
+ owner = "endpoint"
+ verification = ["cargo test -p grdr-sensor-windows"]
+@@ -3535,7 +3544,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
+ crate = "grdr-sensor-windows"
+ file = "crates/grdr-sensor-windows/src/win_wsl_listener.rs"
+ symbol = "WslGuestListener::accept_guest"
+-lines = "311-341"
++lines = "244-274"
+ invariant = "self.socket is a listening socket; null address outputs are allowed."
+ owner = "endpoint"
+ verification = ["cargo test -p grdr-sensor-windows"]
+@@ -3544,7 +3553,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
+ crate = "grdr-sensor-windows"
+ file = "crates/grdr-sensor-windows/src/win_wsl_listener.rs"
+ symbol = "WslGuestListener::drop"
+-lines = "345-351"
++lines = "288-294"
+ invariant = "self.socket was created by bind and is closed only here."
+ owner = "endpoint"
+ verification = ["cargo test -p grdr-sensor-windows"]
+@@ -3724,7 +3733,7 @@ verification = ["cargo test -p grdr-amsi"]
+ crate = "grdr-wsl-guest"
+ file = "programs/grdr-wsl-guest/src/enroll.rs"
+ symbol = "connect_host"
+-lines = "183-246"
++lines = "192-255"
+ invariant = "socket takes no pointers; a non-negative result is a fresh descriptor owned only here."
+ owner = "endpoint"
+ verification = ["cargo test -p grdr-wsl-guest"]
+@@ -3823,7 +3832,7 @@ verification = ["cargo test -p grdr-wsl-plugin"]
+ crate = "grdr-sensor-windows"
+ file = "crates/grdr-sensor-windows/src/win_wsl_host.rs"
+ symbol = "read_session_request"
+-lines = "265-314"
++lines = "268-317"
+ invariant = "pipe is the connected server pipe handle owned by the caller; the out-parameters are stack locals and the read buffer is four bytes."
+ owner = "endpoint"
+ verification = ["cargo test -p grdr-sensor-windows"]
