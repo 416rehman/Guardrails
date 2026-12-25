@@ -1,8 +1,9 @@
 apiVersion: v2
 name: grdr-node-sensor
-description: Guardrails ADR Kubernetes Linux node sensor DaemonSet and unprivileged agent sidecar templates
+description: Guardrails ADR Kubernetes Linux node sensor DaemonSet and
+  unprivileged agent sidecar templates
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "0.1.0"
 kubeVersion: ">=1.31.0-0"
 keywords:

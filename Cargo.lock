@@ -3397,7 +3397,7 @@ dependencies = [
 
 [[package]]
 name = "grdr"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -3459,7 +3459,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-acp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "grdr-core",
@@ -3488,7 +3488,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-agents"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-core",
  "grdr-crypto",
@@ -3508,7 +3508,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-amsi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-sensor-windows",
  "grdr-windows-wire",
@@ -3517,7 +3517,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-approve"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -3540,7 +3540,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "grdr-bus-log",
@@ -3559,7 +3559,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-blob"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "grdr-crypto",
@@ -3582,7 +3582,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-broker"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "grdr-core",
@@ -3605,7 +3605,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-bus-log"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-model",
  "grdr-ports",
@@ -3617,7 +3617,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-bus-nats"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "grdr-crypto",
@@ -3637,14 +3637,14 @@ dependencies = [
 
 [[package]]
 name = "grdr-cabi-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-schema",
 ]
 
 [[package]]
 name = "grdr-compat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3653,7 +3653,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-comply"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-crypto",
  "grdr-discover",
@@ -3668,7 +3668,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-conformance"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-agents",
  "grdr-broker",
@@ -3697,7 +3697,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "cedar-policy",
@@ -3720,7 +3720,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-crypto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -3737,7 +3737,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "grdr-broker",
@@ -3775,7 +3775,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-discover"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-crypto",
  "grdr-model",
@@ -3786,7 +3786,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-egress"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "grdr-schema",
@@ -3809,7 +3809,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "grdr-agents",
@@ -3832,7 +3832,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-export"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3854,11 +3854,11 @@ dependencies = [
 
 [[package]]
 name = "grdr-fastpath"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "grdr-hook"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -3879,7 +3879,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-hook-capture"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-agents",
  "grdr-crypto",
@@ -3890,7 +3890,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-identity"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3914,7 +3914,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-infer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "grdr-crypto",
@@ -3936,7 +3936,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-integrations"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3965,7 +3965,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-intel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-crypto",
  "grdr-model",
@@ -3980,7 +3980,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-interface-gen"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "grdr-agents",
@@ -3997,7 +3997,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-ipc-os"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-crypto",
  "grdr-model",
@@ -4012,7 +4012,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-jobs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-crypto",
  "grdr-model",
@@ -4027,7 +4027,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-keys"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -4052,7 +4052,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-keys-pkcs11"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -4071,7 +4071,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-kit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-crypto",
  "grdr-discover",
@@ -4099,7 +4099,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-lake"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arrow",
  "base64 0.23.1",
@@ -4126,7 +4126,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-llm-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-model",
  "grdr-schema",
@@ -4138,7 +4138,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "clap",
@@ -4178,7 +4178,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-mcp-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-model",
  "grdr-schema",
@@ -4190,7 +4190,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-mcp-relay"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -4212,7 +4212,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-messages"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-core",
  "grdr-model",
@@ -4224,7 +4224,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "grdr-crypto",
@@ -4243,7 +4243,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-os-clock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-model",
  "grdr-ports",
@@ -4257,7 +4257,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-os-keystore"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "core-foundation",
@@ -4274,7 +4274,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-os-service"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-model",
  "grdr-wire",
@@ -4288,7 +4288,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-peer-os"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "grdr-crypto",
@@ -4308,7 +4308,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-policy-ref"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-core",
  "grdr-fastpath",
@@ -4320,7 +4320,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-ports"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-compat",
  "grdr-model",
@@ -4335,7 +4335,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-ports-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-core",
  "grdr-crypto",
@@ -4348,7 +4348,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-schema",
  "prost",
@@ -4360,7 +4360,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-proxy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4410,7 +4410,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-rel-postgres"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "grdr-crypto",
@@ -4435,7 +4435,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-rel-sqlite"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-model",
  "grdr-ports",
@@ -4450,7 +4450,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-review"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cedar-policy",
  "grdr-crypto",
@@ -4464,7 +4464,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-run"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "grdr-agents",
@@ -4496,7 +4496,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-saas"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-compat",
  "grdr-crypto",
@@ -4513,7 +4513,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-sandbox-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-model",
  "grdr-schema",
@@ -4528,7 +4528,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-schema"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cedar-policy",
  "serde",
@@ -4539,7 +4539,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-schema-lint"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cedar-policy",
  "grdr-model",
@@ -4552,7 +4552,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-sensor-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-crypto",
  "grdr-model",
@@ -4572,7 +4572,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-sensor-linux"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aya",
  "bytes",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-sensor-macos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-cabi-testkit",
  "grdr-fastpath",
@@ -4613,7 +4613,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-sensor-windows"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-crypto",
  "grdr-fastpath",
@@ -4635,7 +4635,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4703,7 +4703,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-server-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-crypto",
  "grdr-model",
@@ -4720,7 +4720,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-session-join"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-crypto",
  "grdr-discover",
@@ -4732,7 +4732,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-store-local"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-core",
  "grdr-crypto",
@@ -4754,7 +4754,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-strings"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -4762,7 +4762,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-tray"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "futures-util",
@@ -4790,7 +4790,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-ui-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-core",
  "grdr-messages",
@@ -4808,7 +4808,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-update"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "grdr-crypto",
@@ -4824,7 +4824,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-updater"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -4852,7 +4852,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-uplink"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -4888,7 +4888,7 @@ version = "0.1.0"
 
 [[package]]
 name = "grdr-wire"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "grdr-crypto",
@@ -4908,7 +4908,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-wsl-guest"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-agents",
  "grdr-model",
@@ -4924,7 +4924,7 @@ dependencies = [
 
 [[package]]
 name = "grdr-wsl-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "grdr-sensor-windows",
  "grdr-windows-wire",
