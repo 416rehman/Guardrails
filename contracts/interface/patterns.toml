@@ -71,3 +71,155 @@ ui_primitives = ["GrdrIcon", "HarnessIcon", "Text"]
 tokens = ["accent.primary", "accent.soft", "bg.recessed"]
 states = ["ready"]
 renderers = ["web", "rune"]
+
+[[pattern]]
+id = "app-frame"
+component = "AppFrame"
+ui_primitives = ["AppShell", "SideNav", "MobileNav"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "area-nav"
+component = "AreaNav"
+ui_primitives = ["TabList", "Tab", "TabMenu"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "page-header"
+component = "PageHeader"
+ui_primitives = ["Heading", "Text", "Button"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "object-header"
+component = "ObjectHeader"
+ui_primitives = ["Breadcrumbs", "MetadataList", "Heading", "Button"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "object-tabs"
+component = "ObjectTabs"
+ui_primitives = ["TabList", "Tab", "Badge"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "settings-nav"
+component = "SettingsNav"
+ui_primitives = ["SideNav", "SideNavSection", "SideNavItem"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "side-panel"
+component = "SidePanel"
+ui_primitives = ["LayoutPanel", "Resizable", "Drawer"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "queue-layout"
+component = "QueueLayout"
+ui_primitives = ["Layout", "LayoutPanel", "Resizable"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "flow-layout"
+component = "FlowLayout"
+ui_primitives = ["ProgressBar", "Heading", "Text"]
+tokens = ["space-2", "space-4"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "workspace-layout"
+component = "WorkspaceLayout"
+ui_primitives = ["Layout", "LayoutPanel", "LayoutHeader"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "time-range-picker"
+component = "TimeRangePicker"
+ui_primitives = ["Selector"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "scope-switcher"
+component = "ScopeSwitcher"
+ui_primitives = ["Selector"]
+tokens = ["space-2", "space-3"]
+states = ["ready"]
+renderers = ["web"]
+
+[[pattern]]
+id = "overview-template"
+component = "OverviewTemplate"
+ui_primitives = ["Layout", "TileGrid", "Heading"]
+tokens = ["space-3", "space-4", "space-5"]
+states = ["loading", "ready", "empty", "partial", "stale", "lagging", "unreachable", "unavailable", "error", "read-only"]
+renderers = ["web"]
+
+[[pattern]]
+id = "collection-template"
+component = "CollectionTemplate"
+ui_primitives = ["Layout", "SidePanel", "Heading"]
+tokens = ["space-3", "space-4", "space-5"]
+states = ["loading", "ready", "empty", "partial", "stale", "lagging", "unreachable", "unavailable", "error", "read-only"]
+renderers = ["web"]
+
+[[pattern]]
+id = "queue-template"
+component = "QueueTemplate"
+ui_primitives = ["Layout", "QueueLayout", "Heading"]
+tokens = ["space-3", "space-4", "space-5"]
+states = ["loading", "ready", "empty", "partial", "stale", "lagging", "unreachable", "unavailable", "error", "read-only"]
+renderers = ["web"]
+
+[[pattern]]
+id = "object-template"
+component = "ObjectTemplate"
+ui_primitives = ["Layout", "ObjectHeader", "ObjectTabs"]
+tokens = ["space-3", "space-4", "space-5"]
+states = ["loading", "ready", "empty", "partial", "stale", "lagging", "unreachable", "unavailable", "error", "read-only"]
+renderers = ["web"]
+
+[[pattern]]
+id = "settings-template"
+component = "SettingsTemplate"
+ui_primitives = ["Layout", "SettingsNav", "Heading"]
+tokens = ["space-3", "space-4", "space-5"]
+states = ["loading", "ready", "empty", "partial", "stale", "lagging", "unreachable", "unavailable", "error", "read-only"]
+renderers = ["web"]
+
+[[pattern]]
+id = "workspace-template"
+component = "WorkspaceTemplate"
+ui_primitives = ["Layout", "WorkspaceLayout", "Heading"]
+tokens = ["space-3", "space-4", "space-5"]
+states = ["loading", "ready", "empty", "partial", "stale", "lagging", "unreachable", "unavailable", "error", "read-only"]
+renderers = ["web"]
+
+[[pattern]]
+id = "flow-template"
+component = "FlowTemplate"
+ui_primitives = ["Layout", "FlowLayout", "Heading"]
+tokens = ["space-3", "space-4", "space-5"]
+states = ["loading", "ready", "empty", "partial", "stale", "lagging", "unreachable", "unavailable", "error", "read-only"]
+renderers = ["web"]

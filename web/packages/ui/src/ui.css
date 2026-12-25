@@ -627,3 +627,9 @@
 [dir="rtl"] .grdr-hero-wave-img {
   transform: scaleX(-1);
 }
+
+.grdr-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(calc(var(--space-6) + var(--space-5)), 1fr));
+  gap: var(--space-3);
+}

@@ -1,0 +1,7 @@
+{
+  "pattern": "settings-template",
+  "state": {
+    "kind": "unavailable",
+    "reason": "requires-server"
+  }
+}
