@@ -23,6 +23,7 @@ pub(crate) struct RuleStateBackup {
     pending_approvals: Vec<crate::approval_ops::PendingApproval>,
     kill_switch: KillSwitchState,
     trusted_keys: Vec<TrustedKeyInfo>,
+    operator_pinned_keys: Vec<TrustedKeyInfo>,
     org_intel_packs: Vec<grdr_intel::SignedOrgIntelPack>,
     org_intel_watermarks: std::collections::BTreeMap<String, grdr_intel::OrgIntelWatermark>,
     server_pins_published: Option<Vec<String>>,
@@ -45,6 +46,7 @@ impl RuleStateBackup {
             pending_approvals: guard.pending_approvals.clone(),
             kill_switch: guard.kill_switch.clone(),
             trusted_keys: guard.trusted_keys.clone(),
+            operator_pinned_keys: guard.operator_pinned_keys.clone(),
             org_intel_packs: guard.org_intel_packs.clone(),
             org_intel_watermarks: guard.org_intel_watermarks.clone(),
             server_pins_published: guard.server_pins.published.clone(),
@@ -66,6 +68,7 @@ impl RuleStateBackup {
         guard.pending_approvals = self.pending_approvals;
         guard.kill_switch = self.kill_switch;
         guard.trusted_keys = self.trusted_keys;
+        guard.operator_pinned_keys = self.operator_pinned_keys;
         guard.org_intel_packs = self.org_intel_packs;
         guard.org_intel_watermarks = self.org_intel_watermarks;
         guard.server_pins.published = self.server_pins_published;

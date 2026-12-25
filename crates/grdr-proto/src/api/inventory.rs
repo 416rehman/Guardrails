@@ -389,6 +389,30 @@ pub struct AllowDeviceReenrolmentResponse {}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct FleetKeyRotation {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "deployment_id")]
+    pub deployment_id: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "old_key_id")]
+    pub old_key_id: String,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "new_key_id")]
+    pub new_key_id: String,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "new_public_key")]
+    pub new_public_key: String,
+    #[prost(string, tag = "5")]
+    #[serde(alias = "not_before")]
+    pub not_before: String,
+    #[prost(string, tag = "6")]
+    pub expires: String,
+    #[prost(string, tag = "7")]
+    pub signature: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DeviceCheckinResponse {
     #[prost(message, optional, tag = "1")]
     pub device: Option<Device>,
@@ -413,6 +437,9 @@ pub struct DeviceCheckinResponse {
     #[prost(message, repeated, tag = "9")]
     #[serde(alias = "org_intel_packs")]
     pub org_intel_packs: Vec<crate::common::SignedOrgIntelPack>,
+    #[prost(message, optional, tag = "10")]
+    #[serde(alias = "fleet_key_rotation")]
+    pub fleet_key_rotation: Option<FleetKeyRotation>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

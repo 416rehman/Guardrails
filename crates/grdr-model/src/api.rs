@@ -12,6 +12,7 @@ use crate::domain::{
     GrantScope, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel, Verdict,
 };
 use crate::error::{CODE_INVALID_INPUT, CodedError};
+use crate::fleet_key_rotation::FleetKeyRotation;
 use crate::identity::UserProfile;
 use crate::inventory_delta::InventoryDelta;
 use crate::key_purpose::KeyPurpose;
@@ -290,6 +291,9 @@ pub struct DeviceCheckinResponse {
     /// Signed organisation threat-intelligence packs distributed at check-in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub org_intel_packs: Vec<crate::org_intel::SignedOrgIntelPack>,
+    /// A successor to the fleet key that vouches for check-in replies, signed by that key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_key_rotation: Option<FleetKeyRotation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

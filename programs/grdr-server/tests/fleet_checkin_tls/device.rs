@@ -160,6 +160,7 @@ impl Device {
             &event.checkin_signature_b64,
             &cert,
         )
+        .map(|decoded| decoded.response)
     }
 }
 

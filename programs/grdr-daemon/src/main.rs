@@ -52,6 +52,7 @@ mod inventory_observations;
 mod inventory_probe;
 mod inventory_scan;
 mod ipc_server;
+mod key_rotation;
 mod ladder_codec;
 mod local_dispatch;
 mod local_queries;

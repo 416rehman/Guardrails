@@ -598,6 +598,7 @@ mod tests {
             tls_pins: Vec::new(),
             enrolment: None,
             org_intel_packs: Vec::new(),
+            fleet_key_rotation: None,
         };
         let checkin_bytes =
             serde_json::to_vec(&checkin_reply_to_proto(&checkin_resp)).expect("checkin json");
@@ -944,6 +945,7 @@ mod tests {
                     readers: Vec::new(),
                     locked_rules: Vec::new(),
                 }),
+                fleet_key_rotation: None,
             };
             let bytes = serde_json::to_vec(&checkin_reply_to_proto(&resp)).expect("checkin json");
             let req_binding = req
@@ -1284,6 +1286,7 @@ mod tests {
                         readers: Vec::new(),
                         locked_rules: Vec::new(),
                     }),
+                    fleet_key_rotation: None,
                 };
                 let bytes =
                     serde_json::to_vec(&checkin_reply_to_proto(&resp)).expect("checkin json");

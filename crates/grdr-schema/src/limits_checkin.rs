@@ -3,7 +3,7 @@
 
 //! Invariants of the check-in reply limits in `[uplink.schedule]`: how long a response signature
 //! lives, the longest life a device accepts, and how far a reply's server time may sit from the
-//! device clock.
+//! device clock. A fleet key rotation statement is valid for a positive span.
 
 use crate::limits_types::{LimitsError, UplinkScheduleLimits};
 
@@ -29,6 +29,12 @@ pub(crate) fn validate_checkin(s: &UplinkScheduleLimits) -> Result<(), LimitsErr
     if s.checkin_key_id_max_chars == 0 {
         return Err(bound(
             "uplink.schedule.checkin_key_id_max_chars",
+            "must be > 0",
+        ));
+    }
+    if s.fleet_key_rotation_max_validity_s == 0 {
+        return Err(bound(
+            "uplink.schedule.fleet_key_rotation_max_validity_s",
             "must be > 0",
         ));
     }
@@ -77,7 +83,12 @@ mod tests {
             checkin_key_id_max_chars: 0,
             ..shipped()
         };
+        let zero_rotation = UplinkScheduleLimits {
+            fleet_key_rotation_max_validity_s: 0,
+            ..shipped()
+        };
         for (broken, key) in [
+            (zero_rotation, "fleet_key_rotation_max_validity_s"),
             (zero_key_id, "checkin_key_id_max_chars"),
             (zero_ttl, "fleet_response_signature_ttl_s"),
             (long_ttl, "fleet_response_signature_ttl_s"),

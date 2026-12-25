@@ -17,6 +17,7 @@ Everyone who writes Rust in this repository, and anyone embedding the decision e
 - Inventory deltas (`inventory_delta`): per-item content hashes and a snapshot digest of a device's agents, MCP servers and artifacts, which the endpoint and the server both compute, so a check-in can carry only what changed and the server can prove it merged it correctly. `discovery_probe` holds the plain data the daemon and the engine exchange to discover agents.
 - Fleet-wide inventory totals and the agent protection rule (`inventory_summary`): an agent is sandboxed at AL3 or AL4, hooked when only its hook is installed, and discovery only otherwise.
 - Signing helpers for Receipts and a coded error type (`CodedError`).
+- What a trusted key may verify (`key_purpose`) and `FleetKeyRotation` (`fleet_key_rotation`): the statement a fleet key signs to name its successor, which a device takes from a check-in reply.
 - Bounded multi-layer payload decoding (`decode`, `decode_layers`, `deflate`), deterministic secret detection (`secret_markers`), and untrusted-text redaction (`redaction`, `log_safe`).
 - Schema-driven two-stage capture filtering (`capture_filter`) enforcing field dispositions (`withheld`, `redacted`, `digest_only`, `pseudonymous`, `full`) and emitting `Redaction` metadata.
 

@@ -377,6 +377,7 @@ impl AppState {
             tls_pins: self.tls_rotation.published_pins(),
             enrolment: Some(enrolment),
             org_intel_packs,
+            fleet_key_rotation: None,
         })
     }
 

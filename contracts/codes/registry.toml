@@ -228,6 +228,7 @@ GRDR-DAEM-0023 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/brows
 GRDR-DAEM-0024 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/inventory_scan.rs" }
 GRDR-DAEM-0025 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/cli_args.rs" }
 GRDR-DAEM-0026 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/catalogue_packs.rs" }
+GRDR-DAEM-0027 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/key_rotation.rs" }
 GRDR-DAEM-0028 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/fleet_root.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }

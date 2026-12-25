@@ -52,6 +52,8 @@ pub mod eval;
 #[cfg(feature = "runtime")]
 mod eval_rules;
 #[cfg(feature = "runtime")]
+pub mod fleet_key_rotation;
+#[cfg(feature = "runtime")]
 mod huffman;
 #[cfg(feature = "runtime")]
 pub mod identity;
@@ -134,6 +136,8 @@ pub use device_lifecycle::{DeviceLifecycle, DeviceStanding};
 #[cfg(feature = "runtime")]
 pub use domain::*;
 pub use error::*;
+#[cfg(feature = "runtime")]
+pub use fleet_key_rotation::*;
 #[cfg(feature = "runtime")]
 pub use identity::*;
 #[cfg(feature = "runtime")]

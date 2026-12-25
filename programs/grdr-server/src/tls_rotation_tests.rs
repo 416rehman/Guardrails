@@ -203,6 +203,7 @@ impl Replica {
         assert_eq!(status, StatusCode::OK, "{body}");
         decode_checkin_reply(&serde_json::to_vec(&body).expect("reply bytes"))
             .expect("reply")
+            .response
             .tls_pins
     }
 

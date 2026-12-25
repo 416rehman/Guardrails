@@ -1941,7 +1941,7 @@ async fn org_intel_rpc_lifecycle_role_ceiling_watermark_and_checkin() {
     assert_eq!(st, StatusCode::OK, "{reply_val}");
     let reply_bytes = serde_json::to_vec(&reply_val).unwrap();
     let decoded = grdr_wire::checkin_reply::decode_checkin_reply(&reply_bytes).unwrap();
-    assert_eq!(decoded.org_intel_packs.len(), 2);
+    assert_eq!(decoded.response.org_intel_packs.len(), 2);
 
     // 5. Deleting a pack removes it while preserving its watermark floor against rollback.
     let (st, _, _) = rpc_post_raw(
@@ -2289,6 +2289,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         grdr_wire::checkin_reply::decode_checkin_reply(&serde_json::to_vec(&reply_a).unwrap())
             .unwrap();
     let check_ids_a: Vec<&str> = decoded_a
+        .response
         .org_intel_packs
         .iter()
         .map(|p| p.id.as_str())
@@ -2305,6 +2306,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         grdr_wire::checkin_reply::decode_checkin_reply(&serde_json::to_vec(&reply_b).unwrap())
             .unwrap();
     let check_ids_b: Vec<&str> = decoded_b
+        .response
         .org_intel_packs
         .iter()
         .map(|p| p.id.as_str())

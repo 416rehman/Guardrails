@@ -1998,6 +1998,10 @@ components:
             $ref: '#/components/schemas/grdr.common.v1alpha1.SignedOrgIntelPack'
           title: org_intel_packs
           description: Signed organisation threat-intelligence packs delivered to this device.
+        fleetKeyRotation:
+          title: fleet_key_rotation
+          description: Successor to the fleet key, when one is being rotated in.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.FleetKeyRotation'
       title: DeviceCheckinResponse
       additionalProperties: false
       description: Response for DeviceCheckin.
@@ -2157,6 +2161,42 @@ components:
       title: EnrolDeviceResponse
       additionalProperties: false
       description: Initial registration response returned for EnrolDevice.
+    grdr.api.inventory.v1alpha1.FleetKeyRotation:
+      type: object
+      properties:
+        deploymentId:
+          type: string
+          title: deployment_id
+          description: Deployment the statement is for.
+        oldKeyId:
+          type: string
+          title: old_key_id
+          description: Identifier of the key that signed the statement and hands on.
+        newKeyId:
+          type: string
+          title: new_key_id
+          description: Identifier the successor key is trusted under.
+        newPublicKey:
+          type: string
+          title: new_public_key
+          description: Base64-encoded 32-byte Ed25519 verifying key of the successor.
+        notBefore:
+          type: string
+          title: not_before
+          description: RFC 3339 time from which the statement is valid.
+        expires:
+          type: string
+          title: expires
+          description: RFC 3339 time after which the statement is refused.
+        signature:
+          type: string
+          title: signature
+          description: Base64-encoded Ed25519 signature of the old key over the statement.
+      title: FleetKeyRotation
+      additionalProperties: false
+      description: |-
+        A successor to the fleet key that vouches for check-in replies, signed by the key it replaces.
+         The reply itself is signed by a short-lived response key, which cannot change the trusted keys.
     grdr.api.inventory.v1alpha1.GetConnectConfigRequest:
       type: object
       title: GetConnectConfigRequest

@@ -363,6 +363,7 @@ pub struct UplinkScheduleLimits {
     pub fleet_response_signature_max_ttl_s: u64,
     pub checkin_reply_max_skew_s: u64,
     pub checkin_key_id_max_chars: u32,
+    pub fleet_key_rotation_max_validity_s: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

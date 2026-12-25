@@ -88,7 +88,9 @@ async fn checkin(app: &Router, endpoint: &TestEndpoint) -> DeviceCheckinResponse
     let request = endpoint.request(CHECKIN_PATH, &endpoint.report("store-test"), None);
     let (status, body) = post(app, request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    decode_checkin_reply(&serde_json::to_vec(&body).unwrap()).unwrap()
+    decode_checkin_reply(&serde_json::to_vec(&body).unwrap())
+        .unwrap()
+        .response
 }
 
 fn decision() -> DecideInput {
