@@ -39,15 +39,13 @@ fn list_members(pgid: libc::pid_t) -> Option<Vec<libc::pid_t>> {
 }
 
 /// Reads the member count out of a `proc_listpgrppids` return value, or `None` when the call
-/// failed. libproc reports failure as 0 with the cause in `errno`, never as -1, so a 0 counts as
-/// an empty group only when `errno` stayed clear.
+/// failed. The call already returns pids, not bytes, and reports failure as 0 with the cause in
+/// `errno`, never as -1, so a 0 counts as an empty group only when `errno` stayed clear.
 fn listed_count(listed: libc::c_int, errno: Option<i32>) -> Option<usize> {
     if listed < 0 || (listed == 0 && errno != Some(0)) {
         return None;
     }
-    usize::try_from(listed)
-        .ok()?
-        .checked_div(size_of::<libc::pid_t>())
+    usize::try_from(listed).ok()
 }
 
 /// A member counts as live while a process with that pid is still in group `pgid`. A lookup that
@@ -105,8 +103,6 @@ fn last_errno() -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
-    use std::mem::size_of;
-
     use super::listed_count;
 
     #[test]
@@ -123,9 +119,9 @@ mod tests {
     }
 
     #[test]
-    fn count_comes_from_the_returned_bytes() {
-        let pid = i32::try_from(size_of::<libc::pid_t>()).expect("pid_t size fits i32");
-        assert_eq!(listed_count(3 * pid, Some(0)), Some(3));
-        assert_eq!(listed_count(2 * pid, Some(libc::ESRCH)), Some(2));
+    fn count_is_the_returned_number_of_pids() {
+        assert_eq!(listed_count(1, Some(0)), Some(1));
+        assert_eq!(listed_count(3, Some(0)), Some(3));
+        assert_eq!(listed_count(2, Some(libc::ESRCH)), Some(2));
     }
 }
