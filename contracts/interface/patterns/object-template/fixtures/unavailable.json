@@ -1,0 +1,7 @@
+{
+  "pattern": "object-template",
+  "state": {
+    "kind": "unavailable",
+    "reason": "requires-server"
+  }
+}

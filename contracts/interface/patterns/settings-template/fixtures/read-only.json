@@ -1,0 +1,6 @@
+{
+  "pattern": "settings-template",
+  "state": {
+    "kind": "read-only"
+  }
+}
