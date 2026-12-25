@@ -36,10 +36,10 @@ use crate::rpc::{
     AuditedResponse, CollectionPageSpec, PageParams, page_collection_ctx, run_rpc_ctx,
     run_rpc_scoped,
 };
-use crate::store::AppState;
 use crate::store::support_access_ops::OperatorCall;
 use crate::store::support_access_owner::OwnerDecision;
 use crate::store::support_policy::{Caller, CallerKind, SecondFactor};
+use crate::store::{AppState, AuditActor};
 
 const SUPPORT_SVC: &str = "/grdr.api.tenancy.v1alpha1.SupportAccessService/";
 const OPERATOR_SVC: &str = "/grdr.operator.v1alpha1.OperatorService/";
@@ -313,7 +313,7 @@ pub async fn get_organisation_overview(
                 accessed_organisation: Some(org),
                 on_audited: Some(Box::pin(async move {
                     audit_state
-                        .commit_support_read(prepared, &auth.principal_id, "overview")
+                        .commit_support_read(prepared, &AuditActor::from_auth(&auth)?, "overview")
                         .await
                 })),
             })
@@ -378,7 +378,7 @@ pub async fn list_organisation_audit_events(
                 accessed_organisation: Some(org),
                 on_audited: Some(Box::pin(async move {
                     audit_state
-                        .commit_support_read(prepared, &auth.principal_id, "audit_log")
+                        .commit_support_read(prepared, &AuditActor::from_auth(&auth)?, "audit_log")
                         .await
                 })),
             })

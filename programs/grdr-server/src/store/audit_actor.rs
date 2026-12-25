@@ -9,7 +9,7 @@ use grdr_model::{AuditActorKind, AuditEntry, CodedError};
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::auth::{AuthContext, PrincipalKind};
+use crate::auth::{AuthContext, AuthPlane, PrincipalKind};
 
 pub(crate) const SYSTEM_ACTOR: &str = "system";
 const UNAUTHENTICATED_ACTOR: &str = "unauthenticated";
@@ -35,7 +35,10 @@ impl AuditActor {
         }
         Ok(Self {
             id: auth.principal_id.clone(),
-            kind: kind_of(auth.kind),
+            kind: match auth.plane {
+                AuthPlane::Operator => AuditActorKind::Operator,
+                AuthPlane::Console | AuthPlane::Device => kind_of(auth.kind),
+            },
             acting_as: None,
         })
     }
@@ -69,30 +72,26 @@ impl AuditActor {
         self
     }
 
-    /// A person verified outside the console, such as the sender of a signed chat callback.
-    pub(crate) fn person(id: impl Into<String>) -> Self {
+    pub(crate) fn new(id: impl Into<String>, kind: AuditActorKind) -> Self {
         Self {
             id: id.into(),
-            kind: AuditActorKind::Person,
+            kind,
             acting_as: None,
         }
+    }
+
+    /// A person verified outside the console, such as the sender of a signed chat callback.
+    pub(crate) fn person(id: impl Into<String>) -> Self {
+        Self::new(id, AuditActorKind::Person)
     }
 
     /// An integration or automation acting under its own identity, such as a feed connector.
     pub(crate) fn service(id: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            kind: AuditActorKind::ServiceAccount,
-            acting_as: None,
-        }
+        Self::new(id, AuditActorKind::ServiceAccount)
     }
 
     pub(crate) fn device(id: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            kind: AuditActorKind::Device,
-            acting_as: None,
-        }
+        Self::new(id, AuditActorKind::Device)
     }
 
     /// A caller that presented no valid credential.

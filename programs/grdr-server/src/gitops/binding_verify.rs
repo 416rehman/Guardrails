@@ -37,6 +37,7 @@ pub enum PackChange<'a> {
     Console {
         org_id: &'a str,
         actor: &'a str,
+        actor_kind: grdr_model::AuditActorKind,
         author: &'a str,
         author_sponsor: Option<&'a str>,
         approver: Option<&'a str>,
@@ -248,6 +249,7 @@ pub async fn apply_packs_to_store(
         PackChange::Console {
             org_id,
             actor,
+            actor_kind,
             approver,
             source,
             source_ref,
@@ -257,7 +259,7 @@ pub async fn apply_packs_to_store(
         } => PolicyApplyAudit {
             org_id: Some(org_id),
             actor,
-            actor_kind: grdr_model::AuditActorKind::Person,
+            actor_kind: *actor_kind,
             approver: *approver,
             source: *source,
             source_ref: *source_ref,
@@ -273,7 +275,7 @@ pub async fn apply_packs_to_store(
         } => PolicyApplyAudit {
             org_id: None,
             actor: OPERATOR_GITOPS_ACTOR,
-            actor_kind: grdr_model::AuditActorKind::ServiceAccount,
+            actor_kind: grdr_model::AuditActorKind::Operator,
             approver: None,
             source: *source,
             source_ref: *source_ref,
@@ -323,7 +325,7 @@ pub async fn apply_packs_to_store(
     let previous_audit = store.audit.clone();
     let previous_findings = drift.then(|| store.findings.clone());
     let prev_rule_hits = store.rule_hits_by_org.clone();
-    store.audit.splice(..0, entries);
+    store.audit.splice(..0, entries.iter().cloned());
     app_state
         .audit_expiry(&store, jiff::Timestamp::now())
         .retain(&mut store.audit);
@@ -338,7 +340,7 @@ pub async fn apply_packs_to_store(
             &store.packs_by_org,
             Some(&store.rule_hits_by_org),
             Some(&store.rule_authors),
-            &store.audit,
+            &entries,
             maybe_finding.as_ref(),
         );
         if res.is_err() {
@@ -357,7 +359,7 @@ pub async fn apply_packs_to_store(
                 rule_hits_by_org: Some(&store.rule_hits_by_org),
                 rule_authors: Some(&store.rule_authors),
             },
-            &store.audit,
+            &entries,
             maybe_finding.as_ref(),
         );
         if res.is_err() {

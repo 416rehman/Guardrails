@@ -22,7 +22,7 @@ use super::super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::super::surfaces_exports::{OutboxMode, tenant_evidence_for_org};
 use super::super::surfaces_types::{DisclosureRecord, ReidLifecycle, ReidentificationRecord};
 use super::super::{AppState, AuditActor};
-use super::push_compliance_audit;
+use super::{push_compliance_audit, push_quorum_audit};
 
 impl AppState {
     /// Refuses approving a re-identification the caller asked for (D-55 invariant 2). A request
@@ -257,24 +257,24 @@ impl AppState {
             .iter()
             .map(|e| format!("{}({})", e.principal_id, e.proof_ref))
             .collect();
-        let audit_actor = if newly_resolved {
-            updated_rec.approvers.join(" + ")
+        let audit_actors = if newly_resolved {
+            updated_rec.approvers.clone()
         } else {
-            approver
+            vec![approver]
         };
-        push_compliance_audit(
+        push_quorum_audit(
             &mut guard,
             &auth.tenant_id,
             now,
             "privacy.reidentification.approved",
-            AuditActor::person(audit_actor),
-            auth.with_confirm_note(format!(
+            &audit_actors,
+            &auth.with_confirm_note(format!(
                 "Approval {}/{required} recorded for {} [quorum: {}]",
                 updated_rec.approvers.len(),
                 updated_rec.pseudonym_id,
                 evidence_list.join(", ")
             )),
-            updated_rec.request_id.clone(),
+            &updated_rec.request_id,
         );
         self.persist_store(&guard)?;
         auth.mark_confirm_audit_recorded();

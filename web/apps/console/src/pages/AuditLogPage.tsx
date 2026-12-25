@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useState } from "react";
-import { api, type AuditEntry } from "@grdr/api";
+import { api, AUDIT_ACTOR_KINDS, type AuditEntry } from "@grdr/api";
 import {
   CONSOLE_ROUTES,
   formatTimestamp,
@@ -28,7 +28,6 @@ import {
 import { CursorPagerBar } from "../components/PagerBar";
 import { useServerPage } from "../components/useServerPage";
 import {
-  AUDIT_ACTOR_KIND_OPTIONS,
   EMPTY_AUDIT_FILTERS,
   auditFilterExpression,
   auditPeriod,
@@ -153,7 +152,7 @@ function FilterBar({
           value={filters.actorKind}
           options={[
             { value: "all", label: t("console.audit.actor_kind.all") },
-            ...AUDIT_ACTOR_KIND_OPTIONS.map((kind) => ({
+            ...AUDIT_ACTOR_KINDS.map((kind) => ({
               value: kind,
               label: t(`console.audit.actor_kind.${kind}` as MessageKey),
             })),

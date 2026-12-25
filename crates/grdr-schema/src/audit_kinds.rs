@@ -12,7 +12,8 @@ use serde::Deserialize;
 
 pub const EMBEDDED_AUDIT_KINDS_JSON: &str = include_str!("../../../contracts/audit_kinds.json");
 
-/// How an entry is kept. Security entries are never merged away by routine activity.
+/// How an entry is kept. Only routine entries count against an organisation's routine bound;
+/// a security entry leaves the history by age alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditRetentionClass {
@@ -20,7 +21,7 @@ pub enum AuditRetentionClass {
     Routine,
 }
 
-/// What repeats of a routine kind are counted against.
+/// What repeats of a kind are counted against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditLimitSubject {
@@ -28,6 +29,8 @@ pub enum AuditLimitSubject {
     Device,
     /// The enrolment credential the device enrolled with.
     Credential,
+    /// The principal that acted.
+    Actor,
     /// The same actor reporting the same event about the same target.
     Source,
 }
@@ -44,7 +47,8 @@ pub struct AuditKindSpec {
     /// Console object kind the entry's target opens.
     #[serde(default)]
     pub target: Option<String>,
-    /// Repeats of this kind per subject beyond the budget become one entry with a count.
+    /// Repeats of this kind per subject beyond the budget are counted on one entry, whatever
+    /// its class: a count displaces nothing.
     #[serde(default)]
     pub limit_by: Option<AuditLimitSubject>,
 }
@@ -89,11 +93,6 @@ pub fn parse_audit_kinds(json: &str) -> Result<AuditKindManifest, AuditKindsErro
         if !seen.insert(name.clone()) {
             return Err(AuditKindsError(format!("{name} is declared twice")));
         }
-        if row.class == AuditRetentionClass::Security && row.limit_by.is_some() {
-            return Err(AuditKindsError(format!(
-                "{name} is a security kind and cannot set limit_by"
-            )));
-        }
     }
     Ok(manifest)
 }
@@ -107,6 +106,15 @@ impl AuditKindManifest {
     /// The row for `kind`: its exact row, else the longest matching prefix, else the
     /// undeclared default.
     pub fn spec_for(&self, kind: &str) -> &AuditKindSpec {
+        self.row_for(kind).unwrap_or(&UNDECLARED)
+    }
+
+    /// Whether a row names `kind`, exactly or by prefix.
+    pub fn declares(&self, kind: &str) -> bool {
+        self.row_for(kind).is_some()
+    }
+
+    fn row_for(&self, kind: &str) -> Option<&AuditKindSpec> {
         self.kinds
             .iter()
             .find(|row| row.kind.as_deref() == Some(kind))
@@ -116,7 +124,6 @@ impl AuditKindManifest {
                     .filter(|row| row.prefix.as_deref().is_some_and(|p| kind.starts_with(p)))
                     .max_by_key(|row| row.prefix.as_deref().map_or(0, str::len))
             })
-            .unwrap_or(&UNDECLARED)
     }
 }
 
@@ -135,7 +142,6 @@ mod tests {
     #[test]
     fn exact_rows_beat_prefix_rows_and_undeclared_kinds_are_security() {
         let manifest = audit_kinds_manifest().expect("embedded manifest parses");
-        assert_eq!(manifest.spec_for("device.enrolled").limit_by, None);
         assert_eq!(
             manifest.spec_for("device.token_denied").class,
             AuditRetentionClass::Routine
@@ -159,9 +165,26 @@ mod tests {
             r#"{"kinds":[{"kind":"a","prefix":"b","class":"security"}]}"#,
             r#"{"kinds":[{"kind":"a","class":"security"},{"kind":"a","class":"routine"}]}"#,
             r#"{"kinds":[{"kind":"a","class":"security","extra":1}]}"#,
-            r#"{"kinds":[{"kind":"a","class":"security","limit_by":"device"}]}"#,
         ] {
             assert!(parse_audit_kinds(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_security_kind_may_count_its_repeats() {
+        let manifest =
+            parse_audit_kinds(r#"{"kinds":[{"kind":"a","class":"security","limit_by":"device"}]}"#)
+                .expect("parses");
+        assert_eq!(
+            manifest.spec_for("a").limit_by,
+            Some(AuditLimitSubject::Device)
+        );
+    }
+
+    #[test]
+    fn an_enrolment_counts_repeats_by_credential() {
+        let spec = audit_kind_spec("device.enrolled");
+        assert_eq!(spec.class, AuditRetentionClass::Security);
+        assert_eq!(spec.limit_by, Some(AuditLimitSubject::Credential));
     }
 }

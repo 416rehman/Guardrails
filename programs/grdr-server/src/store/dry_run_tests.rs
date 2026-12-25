@@ -7,7 +7,7 @@ use grdr_model::{
 };
 use serde_json::Value;
 
-use super::{AppState, StorageBackend};
+use super::{AppState, AuditActor, StorageBackend};
 use crate::auth::{ApprovalProofMeta, DEFAULT_TENANT};
 use crate::routes::gitops::diff::compute_policy_diff;
 use crate::routes::gitops::types::PolicyChangeOp;
@@ -61,7 +61,7 @@ async fn approve_once(state: &AppState, approval_id: &str) {
                 scope: Some(GrantScope::Once),
                 note: None,
             },
-            "tester",
+            AuditActor::person("tester"),
             Some(ApprovalProofMeta {
                 proof_ref: "test:dry-run".into(),
                 proven_grade: required_grade,

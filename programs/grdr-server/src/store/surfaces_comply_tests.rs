@@ -2263,7 +2263,10 @@ async fn overdue_hold_blocks_trim_raises_finding_renews_releases_and_enforces_fl
                 ..Default::default()
             });
         }
-        crate::store::decision_state::trim_retained(&mut g);
+        crate::store::decision_state::trim_retained(
+            &mut g,
+            crate::store::decision_state::test_receipts_per_org_max(),
+        );
         assert!(g.attempts.iter().any(|a| a.id == "att-held-687"));
     }
 
@@ -2378,7 +2381,10 @@ async fn overdue_hold_blocks_trim_raises_finding_renews_releases_and_enforces_fl
             timestamp: now,
             ..Default::default()
         });
-        crate::store::decision_state::trim_retained(&mut g);
+        crate::store::decision_state::trim_retained(
+            &mut g,
+            crate::store::decision_state::test_receipts_per_org_max(),
+        );
         assert!(!g.attempts.iter().any(|a| a.id == "att-held-687"));
     }
 
@@ -2746,7 +2752,10 @@ async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
                 root_session_id: None,
             });
         }
-        crate::store::decision_state::trim_retained(&mut g);
+        crate::store::decision_state::trim_retained(
+            &mut g,
+            crate::store::decision_state::test_receipts_per_org_max(),
+        );
         assert!(g.attempts.iter().any(|a| a.id == "att-pseudo-687"));
         assert!(g.receipts.iter().any(|r| r.receipt_id == "rcp-pseudo-687"));
     }

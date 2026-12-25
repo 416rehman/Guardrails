@@ -11,6 +11,8 @@ mod aip;
 mod audit_export;
 #[cfg(test)]
 mod audit_history_tests;
+#[cfg(test)]
+mod audit_source_scan_tests;
 mod auth;
 mod auth_context;
 mod auth_principals;

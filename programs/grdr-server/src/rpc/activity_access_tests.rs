@@ -459,8 +459,12 @@ async fn reads_never_push_changes_out_of_the_audit_log() {
             audit.iter().any(|e| e.target == view),
             "a saved view change survives the reads"
         );
-        let reads = audit.iter().filter(|e| e.kind == "audit.access").count();
-        assert_eq!(reads, 601, "every read stays in the log");
+        let reads: u32 = audit
+            .iter()
+            .filter(|e| e.kind == "audit.access")
+            .map(|e| e.repeat_count.unwrap_or(1))
+            .sum();
+        assert_eq!(reads, 601, "every read is counted in the log");
     }
     drop(app);
     drop(state);
@@ -579,7 +583,13 @@ async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
                 claimed_session_id: None,
                 root_session_id: None,
             };
-            crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, at);
+            crate::store::record_attempt_and_receipt(
+                &mut data,
+                attempt,
+                receipt,
+                at,
+                crate::store::test_receipts_per_org_max(),
+            );
         }
         assert_eq!(data.receipts.len(), MAX_RETAINED_EVENTS);
         assert!(data.retained.unassigned.dropped_receipts > 0);
@@ -859,7 +869,13 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
             claimed_session_id: None,
             root_session_id: None,
         };
-        crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, now);
+        crate::store::record_attempt_and_receipt(
+            &mut data,
+            attempt,
+            receipt,
+            now,
+            crate::store::test_receipts_per_org_max(),
+        );
     }
 
     for (label, req) in [
@@ -1153,7 +1169,13 @@ async fn one_organisations_dropped_receipts_leave_others_coverage_alone() {
                 timestamp: now,
                 ..Default::default()
             };
-            crate::store::record_attempt_and_receipt(&mut data, attempt, far_receipt(i, now), now);
+            crate::store::record_attempt_and_receipt(
+                &mut data,
+                attempt,
+                far_receipt(i, now),
+                now,
+                crate::store::test_receipts_per_org_max(),
+            );
         }
         assert!(
             !data.receipts.iter().any(|r| r.decided_at == far_future),
@@ -1360,7 +1382,13 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
             claimed_session_id: None,
             root_session_id: None,
         };
-        crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, now);
+        crate::store::record_attempt_and_receipt(
+            &mut data,
+            attempt,
+            receipt,
+            now,
+            crate::store::test_receipts_per_org_max(),
+        );
     }
 
     let (status, other_list) = get_as(&app, OTHER_ORG, "/v1/sessions").await;
@@ -1630,13 +1658,12 @@ async fn noisy_organisation_audit_burst_never_evicts_other_organisations_audit_l
         state.audit_snapshot_for(&data, "org_other").unwrap()
     };
     for mine in [&in_memory_default, &persisted_default] {
-        assert!(
-            mine.iter()
-                .filter(|e| e.kind == crate::store::AUDIT_ACCESS)
-                .count()
-                >= 3,
-            "quiet org reads were evicted: {mine:?}"
-        );
+        let reads: u32 = mine
+            .iter()
+            .filter(|e| e.kind == crate::store::AUDIT_ACCESS)
+            .map(|e| e.repeat_count.unwrap_or(1))
+            .sum();
+        assert!(reads >= 3, "quiet org reads were evicted: {mine:?}");
         assert!(
             mine.iter().any(|e| e.kind == "activity.saved_view"),
             "quiet org saved view entry was evicted: {mine:?}"
@@ -1646,9 +1673,10 @@ async fn noisy_organisation_audit_burst_never_evicts_other_organisations_audit_l
         persisted_other
             .iter()
             .filter(|e| e.kind == crate::store::AUDIT_ACCESS)
-            .count(),
+            .map(|e| e.repeat_count.unwrap_or(1))
+            .sum::<u32>(),
         135,
-        "the noisy organisation keeps every entry too"
+        "the noisy organisation's reads are all counted too"
     );
     drop(app);
     drop(state);

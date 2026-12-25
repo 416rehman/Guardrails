@@ -6,7 +6,7 @@
 //! records for later delivery, and report the missing record. Ended grants and support audit
 //! entries leave by age even without new support activity.
 
-use grdr_model::AuditEntry;
+use grdr_model::{AuditActorKind, AuditEntry};
 use grdr_ports::operator_namespaces::SUPPORT_PENDING_AUDIT;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,7 @@ pub(crate) struct PendingSupportAudit {
     pub org_id: String,
     pub kind: String,
     pub actor: String,
+    pub actor_kind: AuditActorKind,
     pub target: String,
     pub text: String,
     pub recorded_at: Timestamp,
@@ -50,12 +51,12 @@ impl AppState {
         &self,
         org_id: &str,
         kind: &str,
-        actor: &str,
+        actor: &AuditActor,
         target: &str,
         text: String,
     ) -> Result<(), ApiError> {
         let operator = self
-            .record_operator_audit(actor, kind, &text, target)
+            .record_operator_audit(&actor.id, kind, &text, target)
             .await?;
         let copy = org_audit_entry(
             org_id,
@@ -83,26 +84,28 @@ impl AppState {
         &self,
         org_id: &str,
         kind: &str,
-        actor: &str,
+        actor: &AuditActor,
         target: &str,
         text: String,
         at: Timestamp,
     ) -> bool {
-        let (op_id, recorded_at) =
-            match self.record_operator_audit(actor, kind, &text, target).await {
-                Ok(operator) => (Some(operator.id), operator.recorded_at),
-                Err(err) => {
-                    tracing::error!(
-                        code = CODE_SUPPORT_AUDIT_MISSING,
-                        org = %org_id,
-                        target = %target,
-                        kind = %kind,
-                        chain_code = %err.code,
-                        "narrowing support change stood without an operator audit record"
-                    );
-                    (None, at)
-                }
-            };
+        let (op_id, recorded_at) = match self
+            .record_operator_audit(&actor.id, kind, &text, target)
+            .await
+        {
+            Ok(operator) => (Some(operator.id), operator.recorded_at),
+            Err(err) => {
+                tracing::error!(
+                    code = CODE_SUPPORT_AUDIT_MISSING,
+                    org = %org_id,
+                    target = %target,
+                    kind = %kind,
+                    chain_code = %err.code,
+                    "narrowing support change stood without an operator audit record"
+                );
+                (None, at)
+            }
+        };
         let summary = match op_id.as_deref() {
             Some(id) => format!("{text}; operator record {id}"),
             None => format!("{text}; operator audit record pending"),
@@ -134,7 +137,8 @@ impl AppState {
             id: format!("pa_{}", Uuid::now_v7().simple()),
             org_id: org_id.to_owned(),
             kind: kind.to_owned(),
-            actor: actor.to_owned(),
+            actor: actor.id.clone(),
+            actor_kind: actor.kind,
             target: target.to_owned(),
             text: text.clone(),
             recorded_at,
@@ -155,7 +159,7 @@ impl AppState {
         &self,
         org_id: &str,
         kind: &str,
-        actor: &str,
+        actor: &AuditActor,
         target: &str,
         text: String,
         operator: &OperatorAuditRecord,
@@ -164,7 +168,8 @@ impl AppState {
             id: format!("pa_{}", Uuid::now_v7().simple()),
             org_id: org_id.to_owned(),
             kind: kind.to_owned(),
-            actor: actor.to_owned(),
+            actor: actor.id.clone(),
+            actor_kind: actor.kind,
             target: target.to_owned(),
             text,
             recorded_at: operator.recorded_at,
@@ -237,7 +242,7 @@ impl AppState {
                     &pending.org_id,
                     pending.recorded_at,
                     &pending.kind,
-                    &pending.actor,
+                    &AuditActor::new(&pending.actor, pending.actor_kind),
                     &pending.target,
                     format!("{}; operator record {operator_record_id}", pending.text),
                 );
@@ -263,7 +268,7 @@ impl AppState {
                     &pending.org_id,
                     pending.recorded_at,
                     &pending.kind,
-                    &pending.actor,
+                    &AuditActor::new(&pending.actor, pending.actor_kind),
                     &pending.target,
                     format!("{}; operator record {}", pending.text, operator.id),
                 );
@@ -323,9 +328,9 @@ pub(super) fn org_audit_entry(
     org_id: &str,
     timestamp: Timestamp,
     kind: &str,
-    actor: &str,
+    actor: &AuditActor,
     target: &str,
     summary: String,
 ) -> AuditEntry {
-    AuditActor::person(actor).entry(timestamp, kind, target, summary, Some(org_id.to_owned()))
+    actor.entry(timestamp, kind, target, summary, Some(org_id.to_owned()))
 }

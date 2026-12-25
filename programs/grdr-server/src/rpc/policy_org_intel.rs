@@ -24,8 +24,8 @@ use grdr_proto::common::CollectionKind;
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::routes::gitops;
 use crate::rpc::{policy, revision_for_ctx, run_rpc_ctx};
-use crate::store::AppState;
 use crate::store::org_intel_ops::UpsertOrgIntelPackInput;
+use crate::store::{AppState, AuditActor};
 
 pub(crate) fn policy_routes() -> Router<AppState> {
     let lock = middleware::from_fn(gitops::enforce_gitops_lock_middleware);
@@ -120,7 +120,7 @@ pub async fn upsert_org_intel_pack(
             let input = parse_upsert_input(req)?;
             let now = Timestamp::now();
             let saved = state
-                .upsert_org_intel_pack(&auth.tenant_id, &auth.principal_id, input, now)
+                .upsert_org_intel_pack(&auth.tenant_id, &AuditActor::from_auth(&auth)?, input, now)
                 .await?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -145,7 +145,7 @@ pub async fn delete_org_intel_pack(
         request,
         |state, auth, req: DeleteOrgIntelPackRequest| async move {
             state
-                .delete_org_intel_pack(&auth.tenant_id, &auth.principal_id, &req.id)
+                .delete_org_intel_pack(&auth.tenant_id, &AuditActor::from_auth(&auth)?, &req.id)
                 .await?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -181,7 +181,7 @@ pub async fn register_org_intel_key(
                 )
             })?;
             let saved = state
-                .register_org_intel_key(&auth.tenant_id, &auth.principal_id, key)
+                .register_org_intel_key(&auth.tenant_id, &AuditActor::from_auth(&auth)?, key)
                 .await?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);

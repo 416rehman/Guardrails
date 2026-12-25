@@ -3122,6 +3122,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "console.audit.actor_kind.all" => Some("All accounts"),
         "console.audit.actor_kind.anonymous" => Some("Not signed in"),
         "console.audit.actor_kind.device" => Some("Device"),
+        "console.audit.actor_kind.operator" => Some("Provider staff"),
         "console.audit.actor_kind.person" => Some("Person"),
         "console.audit.actor_kind.service_account" => Some("Service account"),
         "console.audit.actor_kind.system" => Some("Server"),

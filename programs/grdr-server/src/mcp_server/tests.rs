@@ -1256,7 +1256,13 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
                 claimed_session_id: None,
                 root_session_id: None,
             };
-            crate::store::record_attempt_and_receipt(&mut guard, attempt, receipt, now);
+            crate::store::record_attempt_and_receipt(
+                &mut guard,
+                attempt,
+                receipt,
+                now,
+                crate::store::test_receipts_per_org_max(),
+            );
         }
     }
 

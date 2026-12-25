@@ -23,7 +23,7 @@ use super::holds_stage::{
     StageParams, StagedAction, ensure_step_up, hold_entry_from, hold_scope_summary,
     lake_hold_request_for, stage_hold_action_approval,
 };
-use super::push_compliance_audit;
+use super::{push_compliance_audit, push_quorum_audit};
 
 impl AppState {
     pub(crate) fn place_lake_hold(
@@ -160,18 +160,18 @@ impl AppState {
                 },
             );
         }
-        push_compliance_audit(
+        push_quorum_audit(
             &mut guard,
             &auth.tenant_id,
             now,
             "compliance.hold.released",
-            AuditActor::person(distinct_approvers.join(" + ")),
-            auth.with_confirm_note(format!(
+            &distinct_approvers,
+            &auth.with_confirm_note(format!(
                 "Released legal hold {} [quorum: {}]",
                 released.hold_id,
                 evidence_list.join(", ")
             )),
-            released.hold_id.clone(),
+            &released.hold_id,
         );
         // Persist released state before cascading erasures so ledger and lake stay idempotent on retry.
         if let Err(err) = self.persist_store(&guard) {
@@ -314,19 +314,19 @@ impl AppState {
                 },
             );
         }
-        push_compliance_audit(
+        push_quorum_audit(
             &mut guard,
             &auth.tenant_id,
             now,
             "compliance.hold.renewed",
-            AuditActor::person(distinct_approvers.join(" + ")),
-            auth.with_confirm_note(format!(
+            &distinct_approvers,
+            &auth.with_confirm_note(format!(
                 "Renewed legal hold {} until {} [quorum: {}]",
                 renewed.hold_id,
                 renewed.review_by,
                 evidence_list.join(", ")
             )),
-            renewed.hold_id.clone(),
+            &renewed.hold_id,
         );
         if let Err(err) = self.persist_store(&guard) {
             if placed_in_lake {

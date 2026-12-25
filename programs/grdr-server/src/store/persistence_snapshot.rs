@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{AuditEntry, CodedError, Device, Finding, PolicyPack, summarize_sessions};
 use grdr_ports::{OrgId, SingleCtx, TenantCtx, TenantUserRecord};
 
@@ -371,12 +370,15 @@ impl EmbeddedStorage {
         self.relational.delete_session_summary(&self.org_ctx, id)
     }
 
+    /// Writes a policy change and its audit `entries`. The entries join the shared audit log
+    /// first, by id and conditionally, so entries other writers added are kept; they are taken
+    /// out again when the policy write fails.
     pub(crate) fn persist_policy_audit(
         &self,
         packs: &[PolicyPack],
         removed_pack_ids: &[&str],
         extra_kv: &[(&str, &str)],
-        audit: &[AuditEntry],
+        entries: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
         self.claim_store_writer()?;
@@ -385,25 +387,24 @@ impl EmbeddedStorage {
             .filter(|pack| pack.signature.is_some())
             .cloned()
             .collect();
-        let audit_json = serde_json::to_string(audit).map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "The server could not serialize the policy audit history.",
-                "Retry the policy change.",
-            )
-        })?;
-        let mut kv_entries = Vec::with_capacity(extra_kv.len().saturating_add(1));
-        kv_entries.push((KV_NAMESPACE_STATE, AUDIT_KEY, audit_json.as_str()));
-        for &(key, val) in extra_kv {
-            kv_entries.push((KV_NAMESPACE_STATE, key, val));
-        }
-        self.relational.write_policy_audit(
+        let kv_entries: Vec<(&str, &str, &str)> = extra_kv
+            .iter()
+            .map(|&(key, val)| (KV_NAMESPACE_STATE, key, val))
+            .collect();
+        self.merge_audit(entries)?;
+        let written = self.relational.write_policy_audit(
             &self.org_ctx,
             &signed_packs,
             removed_pack_ids,
             &kv_entries,
             finding,
-        )
+        );
+        if written.is_err()
+            && let Err(err) = self.remove_audit_entries(entries)
+        {
+            tracing::warn!(code = %err.code, "policy audit entries not withdrawn after a failed write");
+        }
+        written
     }
 }
 

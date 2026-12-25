@@ -447,13 +447,18 @@ export interface PolicyAuditChange {
   after?: PolicyRuleSnapshot;
 }
 
-export type AuditActorKind =
-  | "person"
-  | "service_account"
-  | "agent_session"
-  | "device"
-  | "anonymous"
-  | "system";
+/** Every kind of principal an audit entry can name, in the order the filter lists them. */
+export const AUDIT_ACTOR_KINDS = [
+  "person",
+  "service_account",
+  "agent_session",
+  "device",
+  "operator",
+  "anonymous",
+  "system",
+] as const;
+
+export type AuditActorKind = (typeof AUDIT_ACTOR_KINDS)[number];
 
 export interface AuditEntry {
   id: string;

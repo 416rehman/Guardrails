@@ -526,13 +526,20 @@ idempotency_entries_per_tenant = 10000
 policy_changes_per_tenant = 1000
 managed_resources_per_collection = 10000
 mcp_proposals_per_tenant = 1000
-# Audit history is kept by age and the organisation retention setting, never by volume. These
-# bound only routine entries: per subject (device, enrolment credential or reporting source) a
-# window records this many entries and counts the rest on the window's first entry.
+# Audit history is kept by age and the organisation retention setting. Volume bounds only
+# repeats and routine entries, never a security entry: per subject (device, enrolment
+# credential, actor or reporting source) a window records this many entries of a repeating kind
+# and counts the rest on the last recorded one; one organisation keeps at most
+# audit_routine_per_org_max routine entries, the oldest leaving first.
 audit_subject_window_secs = 3600
 audit_routine_per_subject = 1
 audit_subject_windows_max = 100000
-audit_retention_sweep_secs = 3600
+audit_routine_per_org_max = 5000
+# The most decision receipts one organisation keeps in the review queue, whatever their verdicts.
+# The queue first drops routine Allow decisions past the newest 500; this bounds a flood of
+# Deny, StepUp or Watch decisions, evicting the lowest priority and oldest first, so one
+# organisation's flood never evicts another's review items.
+receipts_per_org_max = 2000
 
 # Calls one principal of one organisation may make to the methods of each rate class per
 # server.rest.rate_limit_window_secs, and all calls of one organisation together (design/23

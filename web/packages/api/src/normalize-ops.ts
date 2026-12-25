@@ -41,6 +41,7 @@ import {
   type RawRecord,
 } from "./normalize";
 import { normConfigOptionsList } from "./normalize-surfaces";
+import { AUDIT_ACTOR_KINDS } from "./types";
 import type {
   ApprovalRequest,
   ApprovalState,
@@ -313,15 +314,6 @@ function normRuleSnapshot(value: unknown): PolicyRuleSnapshot {
   const raw = rec(value);
   return { ...normRule(raw), cedar: optStr(raw.cedar) };
 }
-
-const AUDIT_ACTOR_KINDS: readonly AuditActorKind[] = [
-  "person",
-  "service_account",
-  "agent_session",
-  "device",
-  "anonymous",
-  "system",
-];
 
 function auditActorKind(value: string): AuditActorKind {
   return AUDIT_ACTOR_KINDS.find((kind) => kind === value) ?? "system";

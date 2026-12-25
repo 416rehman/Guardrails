@@ -10,7 +10,7 @@ use jiff::Timestamp;
 
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind};
 use crate::store::device_credentials::CODE_DEVICE_FORBIDDEN;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, AuditActor, StorageBackend};
 
 const TOKEN_PREFIX: &str = "grdr_wk_";
 const MIN_SECRET_BYTES: usize = 16;
@@ -332,7 +332,7 @@ async fn empty_actors_and_foreign_or_operator_realms_are_rejected() {
                     scope: None,
                     note: None,
                 },
-                "",
+                AuditActor::person(""),
                 None,
                 None,
                 |_| Ok(()),

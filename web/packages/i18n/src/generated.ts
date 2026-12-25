@@ -488,6 +488,7 @@ export const MESSAGES = {
   "console.audit.actor_kind.all": "All accounts",
   "console.audit.actor_kind.anonymous": "Not signed in",
   "console.audit.actor_kind.device": "Device",
+  "console.audit.actor_kind.operator": "Provider staff",
   "console.audit.actor_kind.person": "Person",
   "console.audit.actor_kind.service_account": "Service account",
   "console.audit.actor_kind.system": "Server",

@@ -15,7 +15,6 @@ use jiff::{SignedDuration, Timestamp};
 use crate::auth::{AuthContext, DEFAULT_TENANT};
 use crate::connect_error::ApiError;
 
-use super::AppState;
 use super::operator_realm::OperatorAuditRecord;
 use super::support_access::{
     Approval, Decision, GrantKind, GrantLifecycle, SupportGrantRecord, add_hours, conflict, denied,
@@ -27,6 +26,7 @@ use super::support_access_store::{
     replace_grant, reserve_request_slot, restore_grant, settings,
 };
 use super::support_policy::{Caller, SupportAction, SupportTarget, authorize};
+use super::{AppState, AuditActor};
 
 /// Whether a grant write rolls back when logging fails (`FailClosed`) or stands regardless (`MustStand`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,9 +88,9 @@ impl AppState {
         text: String,
     ) -> Result<Option<SupportGrantRecord>, ApiError> {
         let grant = &change.next;
-        let actor = change.auth.principal_id.as_str();
+        let actor = AuditActor::from_auth(change.auth)?;
         let operator = self
-            .record_operator_audit(actor, &change.kind, &text, &grant.id)
+            .record_operator_audit(&actor.id, &change.kind, &text, &grant.id)
             .await?;
         if let Some(verb) = change.notice
             && let Err(err) = self.raise_break_glass_notice(grant, verb).await
@@ -125,7 +125,7 @@ impl AppState {
         if grant.kind == GrantKind::BreakGlass {
             let (_, cfg) = settings(kv, &grant.org_id)?;
             if !cfg.break_glass_allowed {
-                self.abort_disallowed_break_glass(&written, &change, &operator, text)
+                self.abort_disallowed_break_glass(&written, &change, &actor, &operator, text)
                     .await;
                 return Err(denied(
                     "This organisation has turned operator break-glass off.",
@@ -137,7 +137,7 @@ impl AppState {
             &grant.org_id,
             operator.recorded_at,
             &change.kind,
-            actor,
+            &actor,
             &grant.id,
             format!("{text}; operator record {}", operator.id),
         );
@@ -154,7 +154,7 @@ impl AppState {
                 self.queue_pending_org_audit(
                     &grant.org_id,
                     &change.kind,
-                    actor,
+                    &actor,
                     &grant.id,
                     text,
                     &operator,
@@ -177,11 +177,11 @@ impl AppState {
         &self,
         written: &StoredGrant,
         change: &Change<'_>,
+        actor: &AuditActor,
         operator: &OperatorAuditRecord,
         text: String,
     ) {
         let grant = &written.record;
-        let actor = change.auth.principal_id.as_str();
         let previous = change.stored.map(|s| &s.record);
         if restore_grant(&self.operator_kv, written, previous).is_ok() {
             self.undo_fail_closed_prefix(grant, change.notice, operator)
@@ -231,7 +231,7 @@ impl AppState {
             .record_narrowing_support(
                 &grant.org_id,
                 &change.kind,
-                &change.auth.principal_id,
+                &AuditActor::from_auth(change.auth)?,
                 &grant.id,
                 text.clone(),
                 Timestamp::now(),

@@ -36,6 +36,8 @@ pub enum AuditActorKind {
     ServiceAccount,
     AgentSession,
     Device,
+    /// Provider staff acting through the Operator Plane, never a member of the organisation.
+    Operator,
     /// A caller that never authenticated, such as a device with a refused token.
     Anonymous,
     #[default]
@@ -50,6 +52,7 @@ impl AuditActorKind {
             Self::ServiceAccount => "service_account",
             Self::AgentSession => "agent_session",
             Self::Device => "device",
+            Self::Operator => "operator",
             Self::Anonymous => "anonymous",
             Self::System => "system",
         }

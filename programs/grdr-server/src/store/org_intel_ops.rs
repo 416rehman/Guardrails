@@ -13,7 +13,6 @@ use grdr_model::{CodedError, Finding, Mode};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
 
-use super::AppState;
 use super::org_intel_store::{
     KV_NAMESPACE_ORG_INTEL, SEAL_DOMAIN_WATERMARKS, expect_from_version, invalid_input,
     kv_storage_err, load_sealed_watermarks_for_org, org_pack_key, org_pack_prefix,
@@ -22,6 +21,7 @@ use super::org_intel_store::{
 };
 use super::org_intel_verify::verify_org_intel_kv_rows;
 use super::persistence::EmbeddedStorage;
+use super::{AppState, AuditActor};
 
 pub(crate) enum UpsertOrgIntelPackInput {
     Signed(SignedOrgIntelPack),
@@ -73,7 +73,7 @@ impl AppState {
     pub(crate) async fn upsert_org_intel_pack(
         &self,
         tenant_id: &str,
-        actor: &str,
+        actor: &AuditActor,
         input: UpsertOrgIntelPackInput,
         now: Timestamp,
     ) -> Result<SignedOrgIntelPack, CodedError> {
@@ -233,7 +233,7 @@ impl AppState {
     pub(crate) async fn delete_org_intel_pack(
         &self,
         tenant_id: &str,
-        actor: &str,
+        actor: &AuditActor,
         id: &str,
     ) -> Result<(), CodedError> {
         let org_id = OrgId::new(tenant_id)?;

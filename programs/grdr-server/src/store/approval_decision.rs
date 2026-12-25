@@ -42,7 +42,7 @@ impl AppState {
                 scope: Some(GrantScope::Once),
                 note: Some(note.to_owned()),
             },
-            principal,
+            AuditActor::person(principal),
             Some(proof),
             None,
             |grant| self.signing_key.sign_grant(grant),
@@ -57,11 +57,12 @@ impl AppState {
         auth: &AuthContext,
     ) -> Result<ApprovalRequest, CodedError> {
         let proof = auth.confirmation.approval_proof();
+        let decider = AuditActor::from_auth(auth)?;
         self.decide_approval_inner(
             &auth.tenant_id,
             approval_id,
             input,
-            &auth.principal_id,
+            decider,
             proof,
             Some(auth),
             |grant| self.signing_key.sign_grant(grant),
@@ -75,23 +76,14 @@ impl AppState {
         org_id: &str,
         approval_id: &str,
         input: DecideApprovalInput,
-        actor: &str,
+        decider: AuditActor,
         proof: Option<ApprovalProofMeta>,
         auth: Option<&AuthContext>,
         sign_fn: impl FnOnce(&mut Grant) -> Result<(), grdr_crypto::CryptoError>,
     ) -> Result<ApprovalRequest, CodedError> {
         super::device_credentials::ensure_tenant_realm(org_id)?;
-        let (audit_actor, actor) = match auth {
-            Some(ctx) => {
-                let resolved = AuditActor::from_auth(ctx)?;
-                let id = resolved.id.trim().to_owned();
-                (resolved, id)
-            }
-            None => {
-                let id = super::connect::require_non_empty_actor(actor, "Approval decision")?;
-                (AuditActor::person(&id), id)
-            }
-        };
+        let actor = super::connect::require_non_empty_actor(&decider.id, "Approval decision")?;
+        let audit_actor = decider;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let note = input.note.unwrap_or_default();

@@ -276,6 +276,7 @@ async fn routine_limiting_isolates_orgs_and_reanchors_missing_entry() {
 #[tokio::test]
 async fn a_policy_change_outlives_ten_thousand_routine_entries() {
     let state = state();
+    let routine_max = state.limits.server.rest.audit_routine_per_org_max;
     state
         .record_audit(alice().entry(
             hours_ago(2),
@@ -306,7 +307,7 @@ async fn a_policy_change_outlives_ten_thousand_routine_entries() {
     }
 
     let entries = listed(&state).await;
-    assert_eq!(entries.len(), 10_001);
+    assert_eq!(entries.len(), routine_max + 1);
     assert!(
         entries
             .iter()
@@ -317,6 +318,51 @@ async fn a_policy_change_outlives_ten_thousand_routine_entries() {
         exported
             .iter()
             .any(|line| line["entry"]["kind"] == "policy.rule.updated")
+    );
+}
+
+#[tokio::test]
+async fn one_organisations_routine_traffic_cannot_grow_the_history_other_organisations_write_into()
+{
+    let state = state();
+    let routine_max = state.limits.server.rest.audit_routine_per_org_max;
+    let noisy: Vec<AuditEntry> = (0..routine_max * 3)
+        .map(|i| {
+            AuditActor::person(format!("acc_{i}")).entry(
+                Timestamp::now(),
+                "audit.access",
+                "ListEvents",
+                "Read Activity",
+                Some("org_noisy".to_owned()),
+            )
+        })
+        .collect();
+    {
+        let mut data = state.inner.write().await;
+        state
+            .append_endpoint_audit(&mut data, &noisy)
+            .expect("append");
+    }
+    state
+        .audit_org_endpoint(
+            "org_quiet",
+            "policy.rule.updated",
+            &alice(),
+            "rule-1",
+            "Changed a rule",
+        )
+        .await
+        .expect("record");
+
+    let data = state.inner.read().await;
+    let noisy_kept = state.audit_snapshot_for(&data, "org_noisy").expect("noisy");
+    let quiet_kept = state.audit_snapshot_for(&data, "org_quiet").expect("quiet");
+    assert_eq!(noisy_kept.len(), routine_max);
+    assert_eq!(quiet_kept.len(), 1);
+    assert_eq!(
+        state.audit_snapshot(&data).expect("all").len(),
+        routine_max + 1,
+        "a write rewrites a log bounded by routine_max per organisation plus security entries"
     );
 }
 
@@ -440,30 +486,6 @@ async fn a_change_with_no_signed_in_principal_is_refused_and_not_recorded() {
         findings.first().map(|f| f.lifecycle),
         Some(FindingLifecycle::Open)
     );
-}
-
-#[test]
-fn no_audit_entry_in_the_store_is_written_under_a_literal_actor() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store");
-    let mut offenders = Vec::new();
-    for item in std::fs::read_dir(dir).expect("store folder") {
-        let path = item.expect("entry").path();
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "tests.rs" {
-            continue;
-        }
-        let source = std::fs::read_to_string(&path).expect("source");
-        let production = source.split("#[cfg(test)]").next().unwrap_or_default();
-        for (number, line) in production.lines().enumerate() {
-            if line.contains("actor: \"") || line.contains("\"console-operator\"") {
-                offenders.push(format!("{name}:{}", number + 1));
-            }
-        }
-    }
-    assert!(offenders.is_empty(), "literal actors: {offenders:?}");
 }
 
 #[tokio::test]

@@ -9,6 +9,8 @@ mod approval_decision;
 mod approval_decision_tests;
 mod approval_policy;
 pub(crate) mod audit_actor;
+#[cfg(test)]
+mod audit_durable_tests;
 mod audit_limiter;
 mod audit_retention;
 mod browser;
@@ -28,6 +30,8 @@ mod dry_run;
 mod dry_run_tests;
 #[cfg(test)]
 pub(crate) use decision_state::record_attempt_and_receipt;
+#[cfg(test)]
+pub(crate) use decision_state::test_receipts_per_org_max;
 pub(crate) mod defaults_source;
 mod deployment_credentials;
 pub(crate) mod detection_packs;

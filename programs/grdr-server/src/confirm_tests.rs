@@ -1192,15 +1192,26 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
 
     {
         let g = state.inner.read().await;
-        let audit = g.audit.first().expect("quorum hold audit");
-        assert!(audit.actor.contains("bob@acme.example"), "{}", audit.actor);
-        assert!(audit.actor.contains("dave@acme.example"), "{}", audit.actor);
-        assert!(
-            audit.actor.contains("council-rep@acme.example"),
-            "{}",
-            audit.actor
+        let recorded: Vec<_> = g
+            .audit
+            .iter()
+            .filter(|e| e.kind == "compliance.hold.created")
+            .collect();
+        let mut actors: Vec<&str> = recorded.iter().map(|e| e.actor.as_str()).collect();
+        actors.sort_unstable();
+        assert_eq!(
+            actors,
+            [
+                "bob@acme.example",
+                "council-rep@acme.example",
+                "dave@acme.example"
+            ],
+            "one entry per approver"
         );
-        assert!(audit.summary.contains("passkey:"), "{}", audit.summary);
+        assert!(
+            recorded.iter().all(|e| e.summary.contains("passkey:")),
+            "{recorded:?}"
+        );
     }
 
     // Verify ApproveReidentification with three distinct step-up principals (bob, dave, carol).
@@ -1323,16 +1334,22 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
 
     {
         let g = state.inner.read().await;
-        let audit = g.audit.first().expect("reid audit");
-        assert!(audit.actor.contains("bob@acme.example"), "{}", audit.actor);
-        assert!(audit.actor.contains("dave@acme.example"), "{}", audit.actor);
-        assert!(
-            audit.actor.contains("carol@acme.example"),
-            "{}",
-            audit.actor
-        );
-        assert!(audit.summary.contains("ed25519:"), "{}", audit.summary);
-        assert!(audit.summary.contains("passkey:"), "{}", audit.summary);
+        let reid: Vec<_> = g
+            .audit
+            .iter()
+            .filter(|e| e.summary.contains("ed25519:"))
+            .collect();
+        for approver in [
+            "bob@acme.example",
+            "dave@acme.example",
+            "carol@acme.example",
+        ] {
+            let entry = reid
+                .iter()
+                .find(|e| e.actor == approver)
+                .unwrap_or_else(|| panic!("no reid audit entry for {approver}: {reid:?}"));
+            assert!(entry.summary.contains("passkey:"), "{}", entry.summary);
+        }
     }
 }
 

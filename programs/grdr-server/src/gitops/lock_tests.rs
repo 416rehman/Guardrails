@@ -1630,6 +1630,7 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
         PackChange::Console {
             org_id: "org-beta",
             actor: "alice",
+            actor_kind: grdr_model::AuditActorKind::Person,
             author: "alice",
             author_sponsor: None,
             approver: Some("carol"),
@@ -1716,6 +1717,7 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
         PackChange::Console {
             org_id: "org-beta",
             actor: "alice",
+            actor_kind: grdr_model::AuditActorKind::Person,
             author: "alice",
             author_sponsor: None,
             approver: Some("carol"),
@@ -1788,6 +1790,7 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
         PackChange::Console {
             org_id: "org-beta",
             actor: "alice",
+            actor_kind: grdr_model::AuditActorKind::Person,
             author: "alice",
             author_sponsor: None,
             approver: Some("carol"),

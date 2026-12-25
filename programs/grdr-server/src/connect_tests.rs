@@ -59,7 +59,9 @@ use grdr_proto::common::{
 
 use crate::auth::ServerSecurityConfig;
 use crate::routes;
-use crate::store::{AppState, BackendTrust, StorageBackend, validate_backend_endpoints};
+use crate::store::{
+    AppState, AuditActor, BackendTrust, StorageBackend, validate_backend_endpoints,
+};
 
 async fn rpc_post_json<Req: Serialize, Resp: DeserializeOwned>(
     app: &Router,
@@ -2596,7 +2598,7 @@ async fn org_intel_watermark_blocks_equivocation_deleted_replay_and_cas_conflict
     let first = state
         .upsert_org_intel_pack(
             tenant,
-            "acc-alice",
+            &AuditActor::person("acc-alice"),
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                 id: "org.eq".into(),
                 version: 1,
@@ -2613,7 +2615,7 @@ async fn org_intel_watermark_blocks_equivocation_deleted_replay_and_cas_conflict
     let replay_same = state
         .upsert_org_intel_pack(
             tenant,
-            "acc-alice",
+            &AuditActor::person("acc-alice"),
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Signed(first.clone()),
             jiff::Timestamp::now(),
         )
@@ -2624,7 +2626,7 @@ async fn org_intel_watermark_blocks_equivocation_deleted_replay_and_cas_conflict
     let err_eq = state
         .upsert_org_intel_pack(
             tenant,
-            "acc-alice",
+            &AuditActor::person("acc-alice"),
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                 id: "org.eq".into(),
                 version: 1,
@@ -2640,13 +2642,13 @@ async fn org_intel_watermark_blocks_equivocation_deleted_replay_and_cas_conflict
 
     // Deleting version 1 blocks both identical replay and equivocation at version 1.
     state
-        .delete_org_intel_pack(tenant, "acc-alice", "org.eq")
+        .delete_org_intel_pack(tenant, &AuditActor::person("acc-alice"), "org.eq")
         .await
         .unwrap();
     let err_del_same = state
         .upsert_org_intel_pack(
             tenant,
-            "acc-alice",
+            &AuditActor::person("acc-alice"),
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Signed(first),
             jiff::Timestamp::now(),
         )
@@ -2658,7 +2660,7 @@ async fn org_intel_watermark_blocks_equivocation_deleted_replay_and_cas_conflict
     let v2 = state
         .upsert_org_intel_pack(
             tenant,
-            "acc-alice",
+            &AuditActor::person("acc-alice"),
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                 id: "org.eq".into(),
                 version: 2,
@@ -2677,7 +2679,7 @@ async fn org_intel_watermark_blocks_equivocation_deleted_replay_and_cas_conflict
     let err_fail = state
         .upsert_org_intel_pack(
             tenant,
-            "acc-alice",
+            &AuditActor::person("acc-alice"),
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                 id: "org.eq".into(),
                 version: 3,

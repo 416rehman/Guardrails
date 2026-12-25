@@ -17,10 +17,6 @@ use super::surfaces_comply_helpers::build_retention_summary;
 use super::surfaces_suppressions::finding_is_suppressed;
 use super::{MAX_RETAINED_EVENTS, StoreData};
 
-/// Hard ceiling on retained review items in memory so adversarial Deny/StepUp/Watch floods stay
-/// bounded without displacing review items during routine Allow traffic.
-const EMERGENCY_RETAINED_RECEIPTS_MAX: usize = MAX_RETAINED_EVENTS.saturating_mul(4);
-
 fn drop_priority(receipt: &DecisionReceipt) -> u8 {
     match (receipt.verdict, receipt.mode_applied) {
         (Verdict::Allow, Some(Mode::Watch)) => 0,
@@ -36,6 +32,7 @@ pub(crate) fn record_attempt_and_receipt(
     attempt: ActionAttempt,
     receipt: DecisionReceipt,
     now: Timestamp,
+    receipts_per_org_max: usize,
 ) {
     let org_id = guard
         .org_for_record(&attempt.session_id, &attempt.device_id)
@@ -44,7 +41,7 @@ pub(crate) fn record_attempt_and_receipt(
 
     guard.attempts.push(attempt);
     guard.receipts.push(receipt);
-    trim_retained(guard);
+    trim_retained(guard, receipts_per_org_max);
 }
 
 pub(crate) fn record_receipt_side_effects(
@@ -173,9 +170,41 @@ fn is_record_held(
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_receipts_per_org_max() -> usize {
+    grdr_schema::limits::embedded_limits()
+        .map_or(usize::MAX, |limits| limits.server.rest.receipts_per_org_max)
+}
+
+/// The receipts to evict so that no organisation keeps more than `ceiling`, lowest drop priority
+/// and oldest first; one organisation's flood never evicts another's review items.
+fn emergency_evictions(
+    guard: &StoreData,
+    held_ids: &HashSet<String>,
+    ceiling: usize,
+) -> HashSet<usize> {
+    type Candidate = (u8, Timestamp, usize);
+    let mut per_org: BTreeMap<&str, (usize, Vec<Candidate>)> = BTreeMap::new();
+    for (index, receipt) in guard.receipts.iter().enumerate() {
+        let (count, candidates) = per_org.entry(owner_of(guard, receipt)).or_default();
+        *count = count.saturating_add(1);
+        if !held_ids.contains(&receipt.receipt_id) {
+            candidates.push((drop_priority(receipt), receipt.decided_at, index));
+        }
+    }
+    let mut evict = HashSet::new();
+    for (count, mut candidates) in per_org.into_values() {
+        let overflow = count.saturating_sub(ceiling);
+        candidates.sort_unstable();
+        evict.extend(candidates.into_iter().take(overflow).map(|(_, _, i)| i));
+    }
+    evict
+}
+
 /// Keeps the newest routine decisions within `MAX_RETAINED_EVENTS`, every review item inside its
-/// organisation's decision retention window, and every record pinned by an active legal hold.
-pub(crate) fn trim_retained(guard: &mut StoreData) {
+/// organisation's decision retention window, every record pinned by an active legal hold, and
+/// each organisation within `receipts_per_org_max` whatever the verdicts.
+pub(crate) fn trim_retained(guard: &mut StoreData, receipts_per_org_max: usize) {
     let enforce_holds = has_any_active_hold(guard);
     if guard.receipts.len() > MAX_RETAINED_EVENTS {
         let now = Timestamp::now();
@@ -226,24 +255,8 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
             guard.receipts = current;
             dropped.extend(aged);
         }
-        if guard.receipts.len() > EMERGENCY_RETAINED_RECEIPTS_MAX {
-            let overflow = guard
-                .receipts
-                .len()
-                .saturating_sub(EMERGENCY_RETAINED_RECEIPTS_MAX);
-            let mut order: Vec<(usize, u8, Timestamp)> = guard
-                .receipts
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| !held_ids.contains(&r.receipt_id))
-                .map(|(i, r)| (i, drop_priority(r), r.decided_at))
-                .collect();
-            order.sort_by_key(|(_, prio, at)| (*prio, *at));
-            let evict: HashSet<usize> = order
-                .into_iter()
-                .take(overflow)
-                .map(|(i, _, _)| i)
-                .collect();
+        let evict = emergency_evictions(guard, &held_ids, receipts_per_org_max);
+        if !evict.is_empty() {
             let mut kept = Vec::with_capacity(guard.receipts.len().saturating_sub(evict.len()));
             for (i, receipt) in std::mem::take(&mut guard.receipts).into_iter().enumerate() {
                 if evict.contains(&i) {
@@ -425,7 +438,7 @@ mod tests {
             push(n, Verdict::Allow, None);
         }
 
-        trim_retained(&mut data);
+        trim_retained(&mut data, test_receipts_per_org_max());
 
         let kept: Vec<&str> = data
             .receipts
@@ -447,7 +460,8 @@ mod tests {
     #[test]
     fn emergency_ceiling_caps_review_item_flood_and_prefers_keeping_denies() {
         let mut data = StoreData::default();
-        let total = EMERGENCY_RETAINED_RECEIPTS_MAX + 50;
+        let ceiling = test_receipts_per_org_max();
+        let total = ceiling + 50;
         for n in 0..total {
             let (verdict, mode) = if n < 100 {
                 (Verdict::Allow, Some(Mode::Watch))
@@ -459,9 +473,9 @@ mod tests {
             data.receipts.push(receipt);
         }
 
-        trim_retained(&mut data);
+        trim_retained(&mut data, ceiling);
 
-        assert_eq!(data.receipts.len(), EMERGENCY_RETAINED_RECEIPTS_MAX);
+        assert_eq!(data.receipts.len(), ceiling);
         assert!(
             data.receipts
                 .iter()
@@ -470,5 +484,40 @@ mod tests {
                 == total - 100
         );
         assert_eq!(data.retained.unassigned.dropped_receipts, 50);
+    }
+
+    #[test]
+    fn one_organisations_review_flood_never_evicts_another_organisations_review_items() {
+        let mut data = StoreData::default();
+        let ceiling = test_receipts_per_org_max();
+        data.respond
+            .device_orgs
+            .insert("dev_flood".into(), "org_flood".into());
+        data.respond
+            .device_orgs
+            .insert("dev_quiet".into(), "org_quiet".into());
+        for n in 0..(ceiling + 50) {
+            let (attempt, mut receipt) = pair(n, Verdict::Deny, Some(Mode::Block));
+            receipt.device_id = "dev_flood".into();
+            data.attempts.push(attempt);
+            data.receipts.push(receipt);
+        }
+        for n in 0..3 {
+            let (attempt, mut receipt) = pair(ceiling + 100 + n, Verdict::Deny, Some(Mode::Block));
+            receipt.device_id = "dev_quiet".into();
+            data.attempts.push(attempt);
+            data.receipts.push(receipt);
+        }
+
+        trim_retained(&mut data, ceiling);
+
+        let kept_for = |device: &str| {
+            data.receipts
+                .iter()
+                .filter(|r| r.device_id == device)
+                .count()
+        };
+        assert_eq!(kept_for("dev_flood"), ceiling);
+        assert_eq!(kept_for("dev_quiet"), 3);
     }
 }

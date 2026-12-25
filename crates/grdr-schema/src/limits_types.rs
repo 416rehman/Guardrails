@@ -451,7 +451,8 @@ pub struct ServerRestLimits {
     pub audit_subject_window_secs: u64,
     pub audit_routine_per_subject: u32,
     pub audit_subject_windows_max: usize,
-    pub audit_retention_sweep_secs: u64,
+    pub audit_routine_per_org_max: usize,
+    pub receipts_per_org_max: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -49,6 +49,29 @@ pub(crate) fn push_compliance_audit(
     );
 }
 
+/// Records a quorum decision once per approver, so a history filtered on either approver finds it.
+pub(crate) fn push_quorum_audit(
+    guard: &mut super::StoreData,
+    org_id: &str,
+    now: Timestamp,
+    kind: &str,
+    approvers: &[String],
+    summary: &str,
+    target: &str,
+) {
+    for approver in approvers {
+        push_compliance_audit(
+            guard,
+            org_id,
+            now,
+            kind,
+            AuditActor::person(approver),
+            summary.to_owned(),
+            target.to_owned(),
+        );
+    }
+}
+
 impl AppState {
     pub async fn create_legal_hold(
         &self,
@@ -296,7 +319,7 @@ impl AppState {
                 matter_ref: pending.matter_ref.clone(),
                 reason: pending.reason.clone(),
                 created_by: pending.created_by.clone(),
-                approvers: distinct_approvers,
+                approvers: distinct_approvers.clone(),
                 created_at: created_ts,
                 review_by: review_ts,
                 notice: HoldNotice::Immediate,
@@ -340,19 +363,19 @@ impl AppState {
             );
         }
 
-        push_compliance_audit(
+        push_quorum_audit(
             &mut guard,
             &pending.organisation,
             now,
             "compliance.hold.created",
-            AuditActor::person(approver_pair),
-            auth.with_confirm_note(format!(
+            &distinct_approvers,
+            &auth.with_confirm_note(format!(
                 "Activated legal hold {} on {} [quorum: {}]",
                 hold.hold_id,
                 pending.target_ref,
                 evidence_list.join(", ")
             )),
-            hold.hold_id.clone(),
+            &hold.hold_id,
         );
         if let Err(err) = self.persist_store(&guard) {
             if placed_in_lake

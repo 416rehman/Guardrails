@@ -11,7 +11,7 @@ use grdr_ports::OrgId;
 use jiff::Timestamp;
 
 use super::kv::{DurableKv, Expect, KvError, TenantKvView};
-use super::{AppState, AuditActor, MAX_RETAINED_EVENTS};
+use super::{AppState, AuditActor};
 
 pub(super) const KV_NAMESPACE_ORG_INTEL: &str = "org_intel";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
@@ -263,41 +263,21 @@ impl AppState {
     pub(super) async fn record_org_intel_audit(
         &self,
         org_id: &OrgId,
-        actor: &str,
+        actor: &AuditActor,
         now: Timestamp,
         kind: &str,
         target: &str,
         summary: String,
     ) -> Result<(), CodedError> {
-        let actor_label = if actor.trim().is_empty() {
-            "console-admin"
-        } else {
-            actor.trim()
-        };
+        let entry = actor.entry(now, kind, target, summary, Some(org_id.as_str().to_owned()));
         let mut guard = self.inner.write().await;
-        let snapshot_before = guard.audit.clone();
-        guard.audit.insert(
-            0,
-            AuditActor::person(actor_label).entry(
-                now,
-                kind,
-                target,
-                summary,
-                Some(org_id.as_str().to_owned()),
-            ),
-        );
-        guard.audit.truncate(MAX_RETAINED_EVENTS);
-        if let Err(err) = self.persist_store(&guard) {
-            guard.audit = snapshot_before;
-            return Err(err);
-        }
-        Ok(())
+        self.append_endpoint_audit(&mut guard, &[entry])
     }
 
     pub(crate) async fn register_org_intel_key(
         &self,
         tenant_id: &str,
-        actor: &str,
+        actor: &AuditActor,
         key: TrustedKeyInfo,
     ) -> Result<TrustedKeyInfo, CodedError> {
         let org_id = OrgId::new(tenant_id)?;

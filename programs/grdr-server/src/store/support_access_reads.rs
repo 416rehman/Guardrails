@@ -3,6 +3,7 @@
 
 //! Read-path support access queries and atomic first-read audit accounting (`design/21` sections 8 and 17).
 
+use grdr_model::AuditActorKind;
 use grdr_proto::api::operator_support::ListSupportGrantsResponse;
 use jiff::Timestamp;
 
@@ -41,13 +42,14 @@ impl AppState {
             .filter(|record| record.kind.starts_with("support."))
             .take(self.limits.server.operator.max_audit_entries)
             .map(|record| {
-                let mut entry = AuditActor::person(record.actor.clone()).entry(
-                    record.recorded_at,
-                    record.kind.clone(),
-                    record.target.clone(),
-                    record.summary.clone(),
-                    None,
-                );
+                let mut entry = AuditActor::new(record.actor.clone(), AuditActorKind::Operator)
+                    .entry(
+                        record.recorded_at,
+                        record.kind.clone(),
+                        record.target.clone(),
+                        record.summary.clone(),
+                        None,
+                    );
                 entry.id = record.id.clone();
                 entry
             })
@@ -101,7 +103,7 @@ impl AppState {
     pub(crate) async fn commit_support_read(
         &self,
         prepared: PreparedSupportRead,
-        principal_id: &str,
+        actor: &AuditActor,
         what: &str,
     ) -> Result<(), ApiError> {
         let (kv, s, grant) = (&self.operator_kv, &prepared.stored, &prepared.stored.record);
@@ -110,9 +112,9 @@ impl AppState {
             return Ok(());
         }
         let kind = format!("{}.read", grant.kind.audit_prefix());
-        let text = summary(principal_id, "read", grant);
+        let text = summary(&actor.id, "read", grant);
         if let Err(err) = self
-            .record_support(&grant.org_id, &kind, principal_id, &grant.id, text.clone())
+            .record_support(&grant.org_id, &kind, actor, &grant.id, text.clone())
             .await
         {
             undo_counted_read(kv, s, what, &counted);

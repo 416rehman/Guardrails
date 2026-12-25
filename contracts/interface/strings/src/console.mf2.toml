@@ -719,6 +719,12 @@ max = 32
 risk = "normal"
 msg = "Device"
 
+["console.audit.actor_kind.operator"]
+desc = "Audit log: the entry was made by provider staff through the Operator Plane, not by a member of the organisation"
+max = 32
+risk = "normal"
+msg = "Provider staff"
+
 ["console.audit.actor_kind.anonymous"]
 desc = "Audit log: the entry is about a caller that was not signed in"
 max = 32

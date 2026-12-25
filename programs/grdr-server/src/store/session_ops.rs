@@ -70,7 +70,13 @@ impl AppState {
                     "Check the server signing key and retry.",
                 )
             })?;
-            record_attempt_and_receipt(&mut staged, attempt.clone(), receipt.clone(), now);
+            record_attempt_and_receipt(
+                &mut staged,
+                attempt.clone(),
+                receipt.clone(),
+                now,
+                self.limits.server.rest.receipts_per_org_max,
+            );
             let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
             let detect_report = self.detect.evaluate(
                 &mut staged,
@@ -340,7 +346,7 @@ impl AppState {
                     storage.claim_store_writer()?;
                     storage.quarantine_detect_states(&detect_report.quarantined)?;
                 }
-                trim_retained(&mut staged);
+                trim_retained(&mut staged, self.limits.server.rest.receipts_per_org_max);
                 staged_dedup.commit(self)?;
                 if let Err(err) = self.persist_store_snapshot(&staged) {
                     self.rollback_ingest_store(&guard, &staged, &staged_dedup);

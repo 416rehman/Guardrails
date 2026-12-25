@@ -28,16 +28,6 @@ export const EMPTY_AUDIT_FILTERS: AuditFilters = {
   until: undefined,
 };
 
-/** The actor kinds a person can filter by, in the order the filter lists them. */
-export const AUDIT_ACTOR_KIND_OPTIONS: readonly AuditActorKind[] = [
-  "person",
-  "service_account",
-  "agent_session",
-  "device",
-  "anonymous",
-  "system",
-];
-
 function localMidnight(day: string, offsetDays: number): string | undefined {
   const [year, month, date] = day.split("-").map(Number);
   if (!year || !month || !date) return undefined;

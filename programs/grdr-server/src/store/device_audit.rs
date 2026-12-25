@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use grdr_model::{AuditActorKind, AuditEntry, CodedError};
 use grdr_proto::common::CollectionKind;
-use grdr_schema::audit_kinds::{AuditLimitSubject, AuditRetentionClass, audit_kind_spec};
+use grdr_schema::audit_kinds::{AuditLimitSubject, audit_kind_spec};
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
@@ -155,6 +155,13 @@ impl EmbeddedStorage {
         self.merge_audit_trimmed(entries, |_| {})
     }
 
+    /// Takes back entries a failed write had added, by id.
+    pub(super) fn remove_audit_entries(&self, entries: &[AuditEntry]) -> Result<(), CodedError> {
+        let ids: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        self.mutate_audit(|audit| audit.retain(|entry| !ids.contains(entry.id.as_str())))
+            .map(drop)
+    }
+
     pub(super) fn upsert_audit_entry(
         &self,
         entry: &AuditEntry,
@@ -179,7 +186,12 @@ impl AppState {
 
     /// The age rules every organisation's history is kept by right now.
     pub(crate) fn audit_expiry(&self, data: &StoreData, now: Timestamp) -> AuditExpiry {
-        AuditExpiry::new(data, now, self.support_audit_cutoff(now).ok())
+        AuditExpiry::new(
+            data,
+            now,
+            self.support_audit_cutoff(now).ok(),
+            self.limits.server.rest.audit_routine_per_org_max,
+        )
     }
 
     fn raw_audit_snapshot(&self, data: &StoreData) -> Result<Vec<AuditEntry>, CodedError> {
@@ -327,7 +339,7 @@ impl AppState {
     /// Stores `entries` after the routine limits, drops what has left its retention window, and
     /// keeps the durable and in-memory logs the same.
     fn write_audit(&self, data: &mut StoreData, entries: &[AuditEntry]) -> Result<(), CodedError> {
-        let limited = self.limit_routine(data, entries);
+        let limited = self.limit_repeats(data, entries);
         let expiry = self.audit_expiry(data, Timestamp::now());
         let trim = |audit: &mut Vec<AuditEntry>| expiry.retain(audit);
         if let Some(storage) = &self.storage {
@@ -342,9 +354,9 @@ impl AppState {
         Ok(())
     }
 
-    /// Applies the per-subject limits of routine kinds. An entry over its subject's budget is
-    /// counted on that subject's last recorded entry and not stored.
-    fn limit_routine(&self, data: &StoreData, entries: &[AuditEntry]) -> Limited {
+    /// Applies the per-subject limits of the kinds that declare one. An entry over its
+    /// subject's budget is counted on that subject's last recorded entry and not stored.
+    fn limit_repeats(&self, data: &StoreData, entries: &[AuditEntry]) -> Limited {
         let rest = &self.limits.server.rest;
         let bounds = WindowBounds {
             window: SignedDuration::from_secs(
@@ -359,10 +371,8 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for entry in entries {
-            let spec = audit_kind_spec(&entry.kind);
-            let Some(subject) = (spec.class == AuditRetentionClass::Routine)
-                .then_some(spec.limit_by)
-                .flatten()
+            let Some(subject) = audit_kind_spec(&entry.kind)
+                .limit_by
                 .map(|by| self.limit_subject(by, entry))
             else {
                 limited.record.push(entry.clone());
@@ -413,6 +423,7 @@ impl AppState {
     fn limit_subject(&self, by: AuditLimitSubject, entry: &AuditEntry) -> String {
         match by {
             AuditLimitSubject::Device => entry.target.clone(),
+            AuditLimitSubject::Actor => entry.actor.clone(),
             AuditLimitSubject::Credential => self
                 .credentials()
                 .ok()

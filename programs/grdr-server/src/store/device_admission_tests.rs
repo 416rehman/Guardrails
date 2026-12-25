@@ -20,7 +20,7 @@ use crate::bff::OPERATOR_TENANT;
 use crate::device_auth::{require_device_administrator, require_tenant_console};
 use crate::device_auth_tests::{TestEndpoint, post};
 use crate::store::device_admission::CODE_ADMISSION_STATE;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, AuditActor, StorageBackend};
 
 const CONSOLE_TOKEN: &str = "admission-console-token";
 const OPERATOR_TOKEN: &str = "admission-operator-token";
@@ -1547,7 +1547,7 @@ async fn revoked_or_reenrolment_allowed_pending_devices_leave_waiting_queue_and_
 }
 
 #[tokio::test]
-async fn a_thousand_enrolments_under_one_key_are_all_retained_and_displace_nothing() {
+async fn a_thousand_enrolments_under_one_key_become_one_counted_entry_and_displace_nothing() {
     let fleet = Fleet::new();
     let token = fleet.key(DEFAULT_TENANT, false, 1_000).await;
     fleet
@@ -1575,10 +1575,10 @@ async fn a_thousand_enrolments_under_one_key_are_all_retained_and_displace_nothi
         .collect();
     assert_eq!(
         enrolled.len(),
-        1_000,
-        "every security enrolment is retained"
+        1,
+        "repeat enrolments are counted, not stored"
     );
-    assert!(enrolled.iter().all(|e| e.repeat_count.is_none()));
+    assert_eq!(enrolled[0].repeat_count, Some(1_000));
     assert!(
         audit
             .iter()
@@ -1717,7 +1717,7 @@ impl Fleet {
         self.state
             .upsert_org_intel_pack(
                 DEFAULT_TENANT,
-                "acc-admin",
+                &AuditActor::person("acc-admin"),
                 crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                     id: id.into(),
                     version: 1,

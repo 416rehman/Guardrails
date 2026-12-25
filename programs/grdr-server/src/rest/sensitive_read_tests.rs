@@ -716,7 +716,8 @@ async fn connect_and_rest_activity_reads_keep_kv_and_audit_entries_atomic() {
             .unwrap()
             .into_iter()
             .filter(|e| e.kind == crate::store::AUDIT_ACCESS)
-            .count()
+            .map(|e| e.repeat_count.unwrap_or(1))
+            .sum::<u32>()
     };
 
     install_access_audit_failure_trigger(&dir);

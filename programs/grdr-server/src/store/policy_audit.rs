@@ -46,7 +46,7 @@ impl AppState {
         packs: &[PolicyPack],
         removed_pack_ids: &[&str],
         kv: PolicyAuditKv<'_>,
-        audit: &[AuditEntry],
+        entries: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
         let Some(storage) = &self.storage else {
@@ -90,7 +90,7 @@ impl AppState {
         if let Some(raw) = rule_authors_json.as_deref() {
             extra_kv.push((super::persistence::KV_KEY_RULE_AUTHORS, raw));
         }
-        storage.persist_policy_audit(packs, removed_pack_ids, &extra_kv, audit, finding)
+        storage.persist_policy_audit(packs, removed_pack_ids, &extra_kv, entries, finding)
     }
 
     pub(crate) fn persist_org_policy_audit(
@@ -98,7 +98,7 @@ impl AppState {
         packs_by_org: &BTreeMap<String, Vec<PolicyPack>>,
         rule_hits_by_org: Option<&BTreeMap<String, BTreeMap<String, RuleHitCounters>>>,
         rule_authors: Option<&BTreeMap<String, RuleAuthor>>,
-        audit: &[AuditEntry],
+        entries: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
         self.persist_policy_audit(
@@ -109,7 +109,7 @@ impl AppState {
                 rule_hits_by_org,
                 rule_authors,
             },
-            audit,
+            entries,
             finding,
         )
     }
@@ -179,7 +179,7 @@ impl AppState {
         let prev_audit = data.audit.clone();
         let prev_packs_by_org = data.packs_by_org.clone();
         let prev_rule_hits = data.rule_hits_by_org.clone();
-        data.audit.insert(0, entry);
+        data.audit.insert(0, entry.clone());
         self.audit_expiry(data, Timestamp::now())
             .retain(&mut data.audit);
         {
@@ -200,7 +200,7 @@ impl AppState {
             &data.packs_by_org,
             Some(&data.rule_hits_by_org),
             Some(&data.rule_authors),
-            &data.audit,
+            std::slice::from_ref(&entry),
             None,
         );
         if let Err(err) = persisted {

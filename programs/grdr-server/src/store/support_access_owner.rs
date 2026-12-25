@@ -15,7 +15,6 @@ use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::routes::gitops::GitopsStore;
 
-use super::AppState;
 use super::support_access::{
     Approval, Decision, GrantKind, GrantLifecycle, add_hours, conflict, denied, not_found,
 };
@@ -26,6 +25,7 @@ use super::support_access_store::{
     try_put_settings,
 };
 use super::support_policy::{Caller, authorize_owner_approval};
+use super::{AppState, AuditActor};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnerDecision {
@@ -197,12 +197,13 @@ impl AppState {
         seen: Option<u64>,
         current: &SupportSettings,
     ) -> Result<(), ApiError> {
-        let actor = &auth.principal_id;
+        let actor = AuditActor::from_auth(auth)?;
         let text = auth.with_confirm_note(format!(
-            "{actor} allowed operator break-glass for organisation {org}"
+            "{} allowed operator break-glass for organisation {org}",
+            actor.id
         ));
         let operator = self
-            .record_operator_audit(actor, "support.settings.updated", &text, org)
+            .record_operator_audit(&actor.id, "support.settings.updated", &text, org)
             .await?;
         let next = SupportSettings {
             break_glass_allowed: true,
@@ -218,7 +219,7 @@ impl AppState {
             org,
             operator.recorded_at,
             "support.settings.updated",
-            actor,
+            &actor,
             org,
             format!("{text}; operator record {}", operator.id),
         );
@@ -234,7 +235,7 @@ impl AppState {
                 self.queue_pending_org_audit(
                     org,
                     "support.settings.updated",
-                    actor,
+                    &actor,
                     org,
                     text,
                     &operator,
@@ -259,7 +260,7 @@ impl AppState {
         auth: &AuthContext,
         now: Timestamp,
     ) -> Result<(), ApiError> {
-        let actor = &auth.principal_id;
+        let actor = AuditActor::from_auth(auth)?;
         let next = SupportSettings {
             break_glass_allowed: false,
         };
@@ -279,13 +280,14 @@ impl AppState {
             return Err(raced());
         }
         let text = auth.with_confirm_note(format!(
-            "{actor} turned off operator break-glass for organisation {org}"
+            "{} turned off operator break-glass for organisation {org}",
+            actor.id
         ));
         let both_logged = self
             .record_narrowing_support(
                 org,
                 "support.settings.updated",
-                actor,
+                &actor,
                 org,
                 text.clone(),
                 now,

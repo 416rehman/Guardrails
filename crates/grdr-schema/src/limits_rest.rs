@@ -62,7 +62,8 @@ pub(crate) fn parse_rest(sections: &SectionMap<'_>) -> Result<ServerRestLimits, 
         audit_subject_window_secs: req_u64(sections, SECTION, "audit_subject_window_secs")?,
         audit_routine_per_subject: req_u32(sections, SECTION, "audit_routine_per_subject")?,
         audit_subject_windows_max: req_usize(sections, SECTION, "audit_subject_windows_max")?,
-        audit_retention_sweep_secs: req_u64(sections, SECTION, "audit_retention_sweep_secs")?,
+        audit_routine_per_org_max: req_usize(sections, SECTION, "audit_routine_per_org_max")?,
+        receipts_per_org_max: req_usize(sections, SECTION, "receipts_per_org_max")?,
     })
 }
 
@@ -292,10 +293,16 @@ pub(crate) fn validate_rest(rest: &ServerRestLimits) -> Result<(), LimitsError> 
             10_000_000,
         ),
         (
-            "audit_retention_sweep_secs",
-            rest.audit_retention_sweep_secs,
-            60,
-            86_400,
+            "receipts_per_org_max",
+            as_u64(rest.receipts_per_org_max),
+            500,
+            10_000_000,
+        ),
+        (
+            "audit_routine_per_org_max",
+            as_u64(rest.audit_routine_per_org_max),
+            100,
+            10_000_000,
         ),
     ] {
         let full = format!("{SECTION}.{key}");

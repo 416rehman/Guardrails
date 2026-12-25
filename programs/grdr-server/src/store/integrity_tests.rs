@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::device_auth_tests::{TestEndpoint, post};
 
 use super::persistence::KV_NAMESPACE_STATE;
-use super::{AppState, StorageBackend};
+use super::{AppState, AuditActor, StorageBackend};
 
 struct StateDir(PathBuf);
 
@@ -380,7 +380,7 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
     state
         .upsert_org_intel_pack(
             crate::auth::DEFAULT_TENANT,
-            "acc-admin",
+            &AuditActor::person("acc-admin"),
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                 id: "org.quarantine.test".into(),
                 version: 1,
@@ -415,7 +415,7 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
     state
         .upsert_org_intel_pack(
             org_b.as_str(),
-            "acc-b",
+            &AuditActor::person("acc-b"),
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                 id: "org.b.pack".into(),
                 version: 1,
@@ -517,7 +517,7 @@ async fn list_org_intel_packs_withholds_tombstoned_and_equivocating_watermarks()
         state
             .upsert_org_intel_pack(
                 tenant,
-                "acc-admin",
+                &AuditActor::person("acc-admin"),
                 super::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                     id: id.into(),
                     version: 1,

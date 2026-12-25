@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! When an audit entry may leave the history: by age alone, never by how many entries there are.
-//! An organisation's audit window is its retention setting (`audit_days`); an active legal hold
-//! on the audit class keeps what it covers; support access records leave on their own,
-//! operator-set window (`AppState::support_audit_cutoff`).
+//! When an audit entry may leave the history: by age, and for routine kinds by an organisation's
+//! volume bound. A security entry leaves by age alone. An organisation's audit window is its
+//! retention setting (`audit_days`); an active legal hold on the audit class keeps what it
+//! covers; support access records leave on their own, operator-set window
+//! (`AppState::support_audit_cutoff`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use grdr_comply::HoldLifecycle;
 use grdr_model::AuditEntry;
+use grdr_schema::audit_kinds::{AuditRetentionClass, audit_kind_spec};
 use jiff::{SignedDuration, Timestamp};
 
 use super::StoreData;
@@ -41,10 +43,16 @@ pub(crate) struct AuditExpiry {
     default: OrgExpiry,
     per_org: BTreeMap<String, OrgExpiry>,
     support_cutoff: Option<Timestamp>,
+    routine_per_org_max: usize,
 }
 
 impl AuditExpiry {
-    pub(crate) fn new(data: &StoreData, now: Timestamp, support_cutoff: Option<Timestamp>) -> Self {
+    pub(crate) fn new(
+        data: &StoreData,
+        now: Timestamp,
+        support_cutoff: Option<Timestamp>,
+        routine_per_org_max: usize,
+    ) -> Self {
         let defaults = &data.defaults.config.retention;
         let default = OrgExpiry {
             cutoff: cutoff_of(defaults.audit_days, now),
@@ -84,6 +92,7 @@ impl AuditExpiry {
             default,
             per_org,
             support_cutoff,
+            routine_per_org_max,
         }
     }
 
@@ -102,9 +111,48 @@ impl AuditExpiry {
             .keeps(entry.timestamp)
     }
 
+    /// Drops entries past their window, then each organisation's oldest routine entries beyond
+    /// its bound.
     pub(crate) fn retain(&self, audit: &mut Vec<AuditEntry>) {
         audit.retain(|entry| self.keeps(entry));
+        self.cap_routine(audit);
     }
+
+    fn cap_routine(&self, audit: &mut Vec<AuditEntry>) {
+        let mut routine_per_org: HashMap<Option<&str>, usize> = HashMap::new();
+        for entry in audit.iter().filter(|entry| is_routine(entry)) {
+            let count = routine_per_org.entry(entry.org_id.as_deref()).or_default();
+            *count = count.saturating_add(1);
+        }
+        let mut surplus: HashMap<Option<String>, usize> = routine_per_org
+            .into_iter()
+            .filter_map(|(org, count)| {
+                let over = count.checked_sub(self.routine_per_org_max)?;
+                (over > 0).then(|| (org.map(str::to_owned), over))
+            })
+            .collect();
+        if surplus.is_empty() {
+            return;
+        }
+        audit.sort_unstable_by(|a, b| (a.timestamp, &a.id).cmp(&(b.timestamp, &b.id)));
+        audit.retain(|entry| {
+            if !is_routine(entry) {
+                return true;
+            }
+            match surplus.get_mut(&entry.org_id) {
+                Some(over) if *over > 0 => {
+                    *over = over.saturating_sub(1);
+                    false
+                }
+                _ => true,
+            }
+        });
+        audit.sort_unstable_by(|a, b| (b.timestamp, &b.id).cmp(&(a.timestamp, &a.id)));
+    }
+}
+
+fn is_routine(entry: &AuditEntry) -> bool {
+    audit_kind_spec(&entry.kind).class == AuditRetentionClass::Routine
 }
 
 /// The instant before which an entry may leave; `None` when the window is unbounded.
@@ -120,6 +168,8 @@ fn cutoff_of(days: u32, now: Timestamp) -> Option<Timestamp> {
 mod tests {
     use super::*;
     use grdr_model::AuditActorKind;
+
+    const ROUTINE_MAX: usize = 100;
 
     fn entry(kind: &str, at: Timestamp) -> AuditEntry {
         AuditEntry {
@@ -137,11 +187,16 @@ mod tests {
         }
     }
 
+    fn in_org(mut entry: AuditEntry, org: &str) -> AuditEntry {
+        entry.org_id = Some(org.to_owned());
+        entry
+    }
+
     #[test]
-    fn age_alone_removes_entries_and_volume_never_does() {
+    fn age_alone_removes_security_entries_and_volume_never_does() {
         let data = StoreData::default();
         let now = Timestamp::now();
-        let expiry = AuditExpiry::new(&data, now, None);
+        let expiry = AuditExpiry::new(&data, now, None, ROUTINE_MAX);
         let window_days = i64::from(data.defaults.config.retention.audit_days);
         let old = now
             .checked_sub(SignedDuration::from_secs(
@@ -149,12 +204,48 @@ mod tests {
             ))
             .expect("old");
         let mut audit: Vec<AuditEntry> = (0..10_000)
-            .map(|_| entry("device.token_denied", now))
+            .map(|n| {
+                let mut e = entry("policy.rule.updated", now);
+                e.id = format!("aud_{n}");
+                e
+            })
             .collect();
         audit.push(entry("policy.rule.updated", old));
-        audit.push(entry("policy.rule.updated", now));
         expiry.retain(&mut audit);
-        assert_eq!(audit.len(), 10_001);
+        assert_eq!(audit.len(), 10_000);
+    }
+
+    #[test]
+    fn routine_entries_beyond_an_organisations_bound_leave_oldest_first_and_only_there() {
+        let data = StoreData::default();
+        let now = Timestamp::now();
+        let expiry = AuditExpiry::new(&data, now, None, ROUTINE_MAX);
+        let at = |n: usize| {
+            now.checked_sub(SignedDuration::from_secs(i64::try_from(n).expect("small")))
+                .expect("past instant")
+        };
+        let mut audit = Vec::new();
+        for n in 0..(ROUTINE_MAX + 10) {
+            let mut e = in_org(entry("audit.access", at(n)), "org_a");
+            e.id = format!("a_{n}");
+            audit.push(e);
+        }
+        audit.push(in_org(entry("audit.access", at(0)), "org_b"));
+        audit.push(in_org(entry("policy.rule.updated", at(1_000_000)), "org_a"));
+        expiry.retain(&mut audit);
+        let org_a_routine = audit
+            .iter()
+            .filter(|e| e.org_id.as_deref() == Some("org_a") && e.kind == "audit.access")
+            .count();
+        assert_eq!(org_a_routine, ROUTINE_MAX);
+        assert!(audit.iter().any(|e| e.id == "a_0"));
+        assert!(
+            !audit
+                .iter()
+                .any(|e| e.id == format!("a_{}", ROUTINE_MAX + 9))
+        );
+        assert!(audit.iter().any(|e| e.org_id.as_deref() == Some("org_b")));
+        assert!(audit.iter().any(|e| e.kind == "policy.rule.updated"));
     }
 
     #[test]
@@ -164,7 +255,7 @@ mod tests {
         let yesterday = now
             .checked_sub(SignedDuration::from_secs(SECONDS_PER_DAY))
             .expect("yesterday");
-        let expiry = AuditExpiry::new(&data, now, Some(now));
+        let expiry = AuditExpiry::new(&data, now, Some(now), ROUTINE_MAX);
         assert!(!expiry.keeps(&entry("support.access.approved", yesterday)));
         assert!(expiry.keeps(&entry("policy.rule.updated", yesterday)));
     }

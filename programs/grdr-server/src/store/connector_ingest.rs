@@ -92,7 +92,7 @@ impl AppState {
                 taken = taken.saturating_add(1);
             }
             if taken > 0 {
-                trim_retained(&mut guard);
+                trim_retained(&mut guard, self.limits.server.rest.receipts_per_org_max);
                 self.persist_store(&guard)?;
             }
             recorded = recorded.saturating_add(taken);

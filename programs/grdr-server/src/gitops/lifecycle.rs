@@ -6,7 +6,7 @@ use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::step_up::require_step_up;
 use crate::store::AppState;
-use grdr_model::PolicyAuditSource;
+use grdr_model::{AuditActorKind, PolicyAuditSource};
 
 use super::binding::{PackChange, apply_packs_to_store, failed_precondition};
 use super::operations::{agent_propose_only_err, gitops_locked_err};
@@ -347,6 +347,13 @@ impl GitopsStore {
             PackChange::Console {
                 org_id: &rec.tenant_id,
                 actor: &rec.proposer_id,
+                actor_kind: match rec.proposer_kind {
+                    ProposerKind::Human => AuditActorKind::Person,
+                    ProposerKind::Gitops | ProposerKind::Terraform => {
+                        AuditActorKind::ServiceAccount
+                    }
+                    ProposerKind::AgentSession => AuditActorKind::AgentSession,
+                },
                 author: &rec.proposer_id,
                 author_sponsor: rec.proposer_sponsor.as_deref(),
                 approver,
