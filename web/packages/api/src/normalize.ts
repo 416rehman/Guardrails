@@ -9,6 +9,7 @@ import {
   ASSURANCE_LEVEL_VALUES,
   CONTROL_POINT_VALUES,
   CONTROL_STRENGTH_VALUES,
+  DEVICE_LIFECYCLE_VALUES,
   FINDING_SEVERITY_VALUES,
   INSTALL_PROFILE_VALUES,
   MODE_VALUES,
@@ -31,6 +32,7 @@ import type {
   AssuranceLevel,
   DecisionReceipt,
   Device,
+  DeviceLifecycle,
   DiscoveredAgent,
   InstallProfile,
   McpServerEntry,
@@ -215,6 +217,7 @@ export function normDevice(raw: RawRecord): Device {
     user_id: optStr(raw.userId ?? raw.user_id),
     user_display: optStr(raw.userDisplay ?? raw.user_display),
     last_seen: str(raw.lastSeen ?? raw.last_seen),
+    lifecycle: enumWireValue(DEVICE_LIFECYCLE_VALUES, raw.lifecycle, "active") as DeviceLifecycle,
   };
 }
 

@@ -243,7 +243,7 @@ mod tests {
     #[tokio::test]
     async fn a_fresh_server_reports_no_completed_step_anywhere() {
         let state = AppState::init(StorageBackend::Memory, false).expect("state");
-        let overview = state.overview("org-default").await;
+        let overview = state.overview("org-default").await.expect("overview");
         assert!(!overview.setup_steps.is_empty());
         assert!(overview.setup_steps.iter().all(|s| !s.done));
         let workspace = state.get_compliance_workspace("org-default").await;
@@ -259,7 +259,7 @@ mod tests {
     #[tokio::test]
     async fn a_fresh_server_shows_no_machines_not_a_coverage_figure() {
         let state = AppState::init(StorageBackend::Memory, false).expect("state");
-        let overview = state.overview("org-default").await;
+        let overview = state.overview("org-default").await.expect("overview");
         let tile = overview
             .tiles
             .iter()

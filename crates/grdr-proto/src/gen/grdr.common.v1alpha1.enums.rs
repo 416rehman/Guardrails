@@ -1877,6 +1877,186 @@ impl ::buffa::Enumeration for InstallProfile {
         ]
     }
 }
+/// Where an enrolled device stands: waiting for approval, reporting, silent past the stale
+/// threshold, or retired.
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
+pub enum DeviceLifecycle {
+    /// Unspecified device lifecycle.
+    DEVICE_LIFECYCLE_UNSPECIFIED = 0i32,
+    /// Enrolled and waiting for an administrator to approve it.
+    DEVICE_LIFECYCLE_PENDING = 1i32,
+    /// Approved and checking in within the stale threshold.
+    DEVICE_LIFECYCLE_ACTIVE = 2i32,
+    /// Approved but silent for longer than the stale threshold.
+    DEVICE_LIFECYCLE_STALE = 3i32,
+    /// Retired by an administrator or by leaving; its credentials no longer work.
+    DEVICE_LIFECYCLE_RETIRED = 4i32,
+}
+impl DeviceLifecycle {
+    ///Idiomatic alias for [`Self::DEVICE_LIFECYCLE_UNSPECIFIED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Unspecified: Self = Self::DEVICE_LIFECYCLE_UNSPECIFIED;
+    ///Idiomatic alias for [`Self::DEVICE_LIFECYCLE_PENDING`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Pending: Self = Self::DEVICE_LIFECYCLE_PENDING;
+    ///Idiomatic alias for [`Self::DEVICE_LIFECYCLE_ACTIVE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Active: Self = Self::DEVICE_LIFECYCLE_ACTIVE;
+    ///Idiomatic alias for [`Self::DEVICE_LIFECYCLE_STALE`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Stale: Self = Self::DEVICE_LIFECYCLE_STALE;
+    ///Idiomatic alias for [`Self::DEVICE_LIFECYCLE_RETIRED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Retired: Self = Self::DEVICE_LIFECYCLE_RETIRED;
+}
+impl ::core::default::Default for DeviceLifecycle {
+    fn default() -> Self {
+        Self::DEVICE_LIFECYCLE_UNSPECIFIED
+    }
+}
+impl ::serde::Serialize for DeviceLifecycle {
+    fn serialize<S: ::serde::Serializer>(
+        &self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        s.serialize_str(::buffa::Enumeration::proto_name(self))
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for DeviceLifecycle {
+    fn deserialize<D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        struct _V;
+        impl ::serde::de::Visitor<'_> for _V {
+            type Value = DeviceLifecycle;
+            fn expecting(
+                &self,
+                f: &mut ::core::fmt::Formatter<'_>,
+            ) -> ::core::fmt::Result {
+                f.write_str(
+                    concat!(
+                        "a string, integer, or null for ", stringify!(DeviceLifecycle)
+                    ),
+                )
+            }
+            fn visit_str<E: ::serde::de::Error>(
+                self,
+                v: &str,
+            ) -> ::core::result::Result<DeviceLifecycle, E> {
+                <DeviceLifecycle as ::buffa::Enumeration>::from_proto_name(v)
+                    .ok_or_else(|| { ::serde::de::Error::unknown_variant(v, &[]) })
+            }
+            fn visit_i64<E: ::serde::de::Error>(
+                self,
+                v: i64,
+            ) -> ::core::result::Result<DeviceLifecycle, E> {
+                let v32 = i32::try_from(v)
+                    .map_err(|_| {
+                        ::serde::de::Error::custom(
+                            ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                        )
+                    })?;
+                <DeviceLifecycle as ::buffa::Enumeration>::from_i32(v32)
+                    .ok_or_else(|| {
+                        ::serde::de::Error::custom(
+                            ::buffa::alloc::format!("unknown enum value {v32}"),
+                        )
+                    })
+            }
+            fn visit_u64<E: ::serde::de::Error>(
+                self,
+                v: u64,
+            ) -> ::core::result::Result<DeviceLifecycle, E> {
+                let v32 = i32::try_from(v)
+                    .map_err(|_| {
+                        ::serde::de::Error::custom(
+                            ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                        )
+                    })?;
+                <DeviceLifecycle as ::buffa::Enumeration>::from_i32(v32)
+                    .ok_or_else(|| {
+                        ::serde::de::Error::custom(
+                            ::buffa::alloc::format!("unknown enum value {v32}"),
+                        )
+                    })
+            }
+            fn visit_unit<E: ::serde::de::Error>(
+                self,
+            ) -> ::core::result::Result<DeviceLifecycle, E> {
+                ::core::result::Result::Ok(::core::default::Default::default())
+            }
+        }
+        d.deserialize_any(_V)
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for DeviceLifecycle {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+impl ::buffa::Enumeration for DeviceLifecycle {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => ::core::option::Option::Some(Self::DEVICE_LIFECYCLE_UNSPECIFIED),
+            1i32 => ::core::option::Option::Some(Self::DEVICE_LIFECYCLE_PENDING),
+            2i32 => ::core::option::Option::Some(Self::DEVICE_LIFECYCLE_ACTIVE),
+            3i32 => ::core::option::Option::Some(Self::DEVICE_LIFECYCLE_STALE),
+            4i32 => ::core::option::Option::Some(Self::DEVICE_LIFECYCLE_RETIRED),
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::DEVICE_LIFECYCLE_UNSPECIFIED => "DEVICE_LIFECYCLE_UNSPECIFIED",
+            Self::DEVICE_LIFECYCLE_PENDING => "DEVICE_LIFECYCLE_PENDING",
+            Self::DEVICE_LIFECYCLE_ACTIVE => "DEVICE_LIFECYCLE_ACTIVE",
+            Self::DEVICE_LIFECYCLE_STALE => "DEVICE_LIFECYCLE_STALE",
+            Self::DEVICE_LIFECYCLE_RETIRED => "DEVICE_LIFECYCLE_RETIRED",
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "DEVICE_LIFECYCLE_UNSPECIFIED" => {
+                ::core::option::Option::Some(Self::DEVICE_LIFECYCLE_UNSPECIFIED)
+            }
+            "DEVICE_LIFECYCLE_PENDING" => {
+                ::core::option::Option::Some(Self::DEVICE_LIFECYCLE_PENDING)
+            }
+            "DEVICE_LIFECYCLE_ACTIVE" => {
+                ::core::option::Option::Some(Self::DEVICE_LIFECYCLE_ACTIVE)
+            }
+            "DEVICE_LIFECYCLE_STALE" => {
+                ::core::option::Option::Some(Self::DEVICE_LIFECYCLE_STALE)
+            }
+            "DEVICE_LIFECYCLE_RETIRED" => {
+                ::core::option::Option::Some(Self::DEVICE_LIFECYCLE_RETIRED)
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::DEVICE_LIFECYCLE_UNSPECIFIED,
+            Self::DEVICE_LIFECYCLE_PENDING,
+            Self::DEVICE_LIFECYCLE_ACTIVE,
+            Self::DEVICE_LIFECYCLE_STALE,
+            Self::DEVICE_LIFECYCLE_RETIRED,
+        ]
+    }
+}
 /// Approval grade required to grant an Ask/StepUp request.
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

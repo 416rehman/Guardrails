@@ -34,6 +34,8 @@ pub mod __buffa {
         reg.register_json_any(super::__ROTATE_DEVICE_KEY_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__REVOKE_DEVICE_REQUEST_JSON_ANY);
         reg.register_json_any(super::__REVOKE_DEVICE_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__RETIRE_DEVICE_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__RETIRE_DEVICE_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__ALLOW_DEVICE_REENROLMENT_REQUEST_JSON_ANY);
         reg.register_json_any(super::__ALLOW_DEVICE_REENROLMENT_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__DEVICE_CHECKIN_RESPONSE_JSON_ANY);

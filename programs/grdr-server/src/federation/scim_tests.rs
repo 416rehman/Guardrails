@@ -768,6 +768,10 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
     )
     .await;
     assert_eq!(st_c2, StatusCode::OK);
+    state
+        .approve_device_admission(crate::auth::DEFAULT_TENANT, "dev_user_spoof", "admin")
+        .await
+        .expect("approve dev_user_spoof");
 
     // Cannot bind cross-tenant device_id
     let (st_cross_dev, _, _) = send_scim_json(

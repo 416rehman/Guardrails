@@ -9,8 +9,9 @@ use axum::http::Request;
 use axum::response::Response;
 use grdr_model::proto_conv::proto_to_key;
 use grdr_proto::api::inventory::{
-    AllowDeviceReenrolmentRequest, AllowDeviceReenrolmentResponse, RevokeDeviceRequest,
-    RevokeDeviceResponse, RotateDeviceKeyRequest, RotateDeviceKeyResponse,
+    AllowDeviceReenrolmentRequest, AllowDeviceReenrolmentResponse, RetireDeviceRequest,
+    RetireDeviceResponse, RevokeDeviceRequest, RevokeDeviceResponse, RotateDeviceKeyRequest,
+    RotateDeviceKeyResponse,
 };
 use grdr_proto::common::CollectionKind;
 use grdr_wire::device_request::ROTATE_DEVICE_KEY_PATH;
@@ -22,6 +23,9 @@ use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{run_rpc, run_rpc_ctx};
 use crate::store::AppState;
 use crate::store::device_credentials::{forbidden, invalid_proof};
+use crate::store::device_retirement::{Retirer, normalize_retire_device_ids};
+
+const RETIRE_DEVICE_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/RetireDevice";
 
 fn parse_device_key(
     raw: grdr_proto::common::TrustedKeyInfo,
@@ -107,6 +111,35 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
                 .await?;
             auth.mark_confirm_audit_recorded();
             Ok((RevokeDeviceResponse::default(), None))
+        },
+    )
+    .await
+}
+
+pub async fn retire_device(State(state): State<AppState>, request: Request<Body>) -> Response {
+    run_rpc_ctx(
+        RETIRE_DEVICE_PATH,
+        state,
+        request,
+        |state, auth, req: RetireDeviceRequest| async move {
+            let device_ids = normalize_retire_device_ids(
+                &req.device_ids,
+                state.limits.server.enrolment.retire_batch_max,
+            )?;
+            for id in &device_ids {
+                require_device_admin_for(&state, &auth, id).await?;
+            }
+            let retired = state
+                .retire_devices(&auth.tenant_id, &device_ids, &Retirer::Member(&auth))
+                .await?;
+            state.bump_revision(CollectionKind::Devices);
+            Ok((
+                RetireDeviceResponse {
+                    retired_device_ids: retired,
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await

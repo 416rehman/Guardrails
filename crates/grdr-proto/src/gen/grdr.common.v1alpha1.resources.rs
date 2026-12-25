@@ -2404,6 +2404,15 @@ pub struct Device {
         CheckinRefusal,
         ::buffa::Inline<CheckinRefusal>,
     >,
+    /// Where the device stands: pending, active, stale or retired. Set when the server lists devices.
+    ///
+    /// Field 17: `lifecycle`
+    #[serde(
+        rename = "lifecycle",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub lifecycle: ::buffa::EnumValue<DeviceLifecycle>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -2427,6 +2436,7 @@ impl ::core::fmt::Debug for Device {
             .field("last_seen", &self.last_seen)
             .field("public_key", &self.public_key)
             .field("last_refusal", &self.last_refusal)
+            .field("lifecycle", &self.lifecycle)
             .finish()
     }
 }
@@ -2557,6 +2567,12 @@ impl ::buffa::Message for Device {
                 += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        {
+            let val = self.lifecycle.to_i32();
+            if val != 0 {
+                size += 2u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -2642,6 +2658,12 @@ impl ::buffa::Message for Device {
                 buf,
             );
             self.last_refusal.write_to(__cache, buf);
+        }
+        {
+            let val = self.lifecycle.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(17u32, val, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -2801,6 +2823,15 @@ impl ::buffa::Message for Device {
                     ctx,
                 )?;
             }
+            17u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.lifecycle = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -2825,6 +2856,7 @@ impl ::buffa::Message for Device {
         self.last_seen.clear();
         self.public_key = ::buffa::MessageField::none();
         self.last_refusal = ::buffa::MessageField::none();
+        self.lifecycle = ::buffa::EnumValue::from(0);
         self.__buffa_unknown_fields.clear();
     }
 }

@@ -69,6 +69,10 @@ pub struct ServerEnrolmentLimits {
     pub token_ttl_hours: u32,
     pub verify_rate_per_min_per_ip: u32,
     pub device_request_nonces: u32,
+    pub retire_batch_max: usize,
+    pub stale_after_days_max: u32,
+    pub retire_after_stale_days_max: u32,
+    pub silent_sweep_interval_secs: u64,
     pub deployment_id_max_chars: usize,
 }
 

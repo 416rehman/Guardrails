@@ -7,10 +7,10 @@ use grdr_proto::common as pb;
 use crate::error::CodedError;
 use crate::{
     ActionClass, ApprovalGrade, AssuranceLevel, BrowserDlpClass, ControlPoint, ControlStrength,
-    DeploymentKeyStatus, GrantScope, IdentityMode, InstallProfile, IntegrationCategory,
-    IntegrationHealthState, KillAction, KillScope, MdmFormat, Mode, OnFailure, OrgIntelSignerRole,
-    ProvenanceSource, RiskTier, SchemaDataClass, ServerHealth, SessionLabel, SpanKind, TamperGrade,
-    Verdict, Visibility,
+    DeploymentKeyStatus, DeviceLifecycle, GrantScope, IdentityMode, InstallProfile,
+    IntegrationCategory, IntegrationHealthState, KillAction, KillScope, MdmFormat, Mode, OnFailure,
+    OrgIntelSignerRole, ProvenanceSource, RiskTier, SchemaDataClass, ServerHealth, SessionLabel,
+    SpanKind, TamperGrade, Verdict, Visibility,
 };
 
 pub use super::enums_ops::*;
@@ -227,6 +227,15 @@ pub fn proto_to_install_profile(val: EnumValue<pb::InstallProfile>) -> InstallPr
         Some(pb::InstallProfile::INSTALL_PROFILE_PROTECTED) => InstallProfile::Protected,
         _ => InstallProfile::User,
     }
+}
+
+pub fn device_lifecycle_to_proto(val: DeviceLifecycle) -> EnumValue<pb::DeviceLifecycle> {
+    EnumValue::Known(match val {
+        DeviceLifecycle::Pending => pb::DeviceLifecycle::DEVICE_LIFECYCLE_PENDING,
+        DeviceLifecycle::Active => pb::DeviceLifecycle::DEVICE_LIFECYCLE_ACTIVE,
+        DeviceLifecycle::Stale => pb::DeviceLifecycle::DEVICE_LIFECYCLE_STALE,
+        DeviceLifecycle::Retired => pb::DeviceLifecycle::DEVICE_LIFECYCLE_RETIRED,
+    })
 }
 
 /// The profile a request names; `None` when it names none, so the server default applies.

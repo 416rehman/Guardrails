@@ -2111,6 +2111,11 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
             "{tok}: {}",
             rev_denied.body
         );
+        let rev_body = rev_denied.body.to_string();
+        assert!(
+            rev_body.contains(grdr_model::error::CODE_NOT_FOUND) && !rev_body.contains(&ep.id),
+            "{tok}: {rev_body}"
+        );
         let reenrol_denied = call(
             &app,
             tok,
@@ -2124,6 +2129,12 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
             StatusCode::NOT_FOUND,
             "{tok}: {}",
             reenrol_denied.body
+        );
+        let reenrol_body = reenrol_denied.body.to_string();
+        assert!(
+            reenrol_body.contains(grdr_model::error::CODE_NOT_FOUND)
+                && !reenrol_body.contains(&ep.id),
+            "{tok}: {reenrol_body}"
         );
     }
 

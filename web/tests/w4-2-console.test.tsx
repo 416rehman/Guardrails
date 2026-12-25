@@ -29,6 +29,7 @@ function makeDevice(overrides: Partial<Device> & { id: string; hostname: string 
     agents: [],
     mcp_servers: [],
     last_seen: "2026-11-27T10:00:00Z",
+    lifecycle: "active",
     ...overrides,
   };
 }
