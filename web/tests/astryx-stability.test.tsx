@@ -12,8 +12,9 @@ const astryxDir = join(uiDir, "node_modules", "@astryxdesign", "core");
 const recorded = readFileSync(join(uiDir, "stability.toml"), "utf8");
 
 function recordedValue(key: string): string {
-  const match = new RegExp(`^${key} = "([^"]+)"`, "m").exec(recorded);
-  return match?.[1] ?? "";
+  const prefix = `${key} = "`;
+  const line = recorded.split("\n").find((candidate) => candidate.startsWith(prefix));
+  return line?.slice(prefix.length).split('"')[0] ?? "";
 }
 
 function recordedComponents(): { name: string; experimental: string[] }[] {
